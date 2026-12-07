@@ -48,7 +48,9 @@ export const make = ElectronShell.of({
     }),
   copyImage: (png) =>
     Effect.sync(() => {
-      const image = Electron.nativeImage.createFromBuffer(Buffer.from(png));
+      const image = Electron.nativeImage.createFromBuffer(
+        Buffer.from(png.buffer, png.byteOffset, png.byteLength),
+      );
       if (image.isEmpty()) return false;
       Electron.clipboard.writeImage(image);
       return true;
