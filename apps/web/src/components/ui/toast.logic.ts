@@ -113,3 +113,26 @@ export function shouldRenderThreadScopedToast(
 
   return activeThreadRef?.threadId === toastThreadId;
 }
+
+/** How long a toast stays up unless its caller asks for something else. */
+export const TOAST_TIMEOUT_MS = 3_000;
+/**
+ * The one longer tier: errors (a message worth reading, and copying) and the
+ * result of a slow git action (often with a follow-up button) stay up twice as
+ * long.
+ */
+export const TOAST_LONG_TIMEOUT_MS = 6_000;
+
+/**
+ * The auto-dismiss delay for a toast: the caller's own timeout when it set one
+ * (0 keeps it up until closed), otherwise the default for its type. Loading
+ * toasts never auto-dismiss.
+ */
+export function resolveToastTimeoutMs(
+  type: string | undefined,
+  requestedTimeoutMs: number | undefined,
+): number {
+  if (type === "loading") return 0;
+  if (requestedTimeoutMs !== undefined) return Math.max(0, requestedTimeoutMs);
+  return type === "error" ? TOAST_LONG_TIMEOUT_MS : TOAST_TIMEOUT_MS;
+}

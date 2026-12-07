@@ -2,8 +2,10 @@
 
 import { Toast } from "@base-ui/react/toast";
 import {
+  useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
   type ComponentPropsWithoutRef,
@@ -31,6 +33,7 @@ import { useComposerDraftStore } from "~/composerDraftStore";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import {
   buildVisibleToastLayout,
+  resolveToastTimeoutMs,
   shouldHideCollapsedToastContent,
   shouldRenderThreadScopedToast,
 } from "./toast.logic";
@@ -42,7 +45,6 @@ export type ThreadToastData = {
   leadingIcon?: ReactNode;
   tooltipStyle?: boolean;
   onClose?: (() => void) | undefined;
-  dismissAfterVisibleMs?: number;
   hideCopyButton?: boolean;
   additionalActions?: ReadonlyArray<{
     id: string;
@@ -73,10 +75,48 @@ export type ThreadToastData = {
     | "secondary";
 };
 
-const toastManager = Toast.createToastManager<ThreadToastData>();
-const anchoredToastManager = Toast.createToastManager<ThreadToastData>();
-type ToastId = ReturnType<typeof toastManager.add>;
-const threadToastVisibleTimeoutRemainingMs = new Map<ToastId, number>();
+type ToastManager = ReturnType<typeof Toast.createToastManager<ThreadToastData>>;
+type ToastId = ReturnType<ToastManager["add"]>;
+
+/**
+ * The caller's own timeout, kept on the toast object (Base UI keeps unknown
+ * fields across add and update); absent means "the default for its type".
+ */
+type AppTimedToast = { appTimeoutMs?: number | undefined };
+
+/**
+ * The app runs toast timers itself instead of Base UI, whose timers also pause
+ * while the window is unfocused: a toast should be gone when you come back to
+ * the app, not still counting down. Callers keep passing `timeout` as usual;
+ * this keeps it as `appTimeoutMs` and hands Base UI `timeout: 0` (no timer of
+ * its own). A loading toast drops any timeout, so when it later turns into a
+ * success or error it gets that type's default unless the update sets one.
+ */
+function withAppToastTimers(manager: ToastManager): ToastManager {
+  return {
+    ...manager,
+    add(options) {
+      const appTimeoutMs = options.type === "loading" ? undefined : options.timeout;
+      return manager.add({ ...options, timeout: 0, appTimeoutMs } as typeof options);
+    },
+    update(id, updates) {
+      if (updates.type === "loading") {
+        manager.update(id, { ...updates, timeout: 0, appTimeoutMs: undefined } as typeof updates);
+      } else if (updates.timeout !== undefined) {
+        manager.update(id, {
+          ...updates,
+          timeout: 0,
+          appTimeoutMs: updates.timeout,
+        } as typeof updates);
+      } else {
+        manager.update(id, updates);
+      }
+    },
+  };
+}
+
+const toastManager = withAppToastTimers(Toast.createToastManager<ThreadToastData>());
+const anchoredToastManager = withAppToastTimers(Toast.createToastManager<ThreadToastData>());
 
 const TOAST_ICONS = {
   error: CircleAlertIcon,
@@ -446,87 +486,130 @@ function useActiveThreadRefFromRoute(): ScopedThreadRef | null {
   }, [activeDraftSession, routeTarget]);
 }
 
-function ThreadToastVisibleAutoDismiss({
-  toastId,
-  dismissAfterVisibleMs,
-}: {
-  toastId: ToastId;
-  dismissAfterVisibleMs: number | undefined;
-}) {
+type ToastTimer = {
+  key: string;
+  remainingMs: number;
+  startedAtMs: number | null;
+  handle: ReturnType<typeof setTimeout> | null;
+};
+
+/**
+ * Auto-dismisses every toast in a provider (rendered or not), pausing only
+ * while the stack is held open: pointer over it, or keyboard focus inside.
+ * Unlike Base UI's own timers, these keep running while the app is unfocused.
+ */
+function useAppToastTimers(
+  manager: ToastManager,
+  toasts: ReadonlyArray<Toast.Root.ToastObject<ThreadToastData>>,
+  held: boolean,
+) {
+  const timersRef = useRef(new Map<ToastId, ToastTimer>());
+
   useEffect(() => {
-    if (!dismissAfterVisibleMs || dismissAfterVisibleMs <= 0) return;
-    if (typeof window === "undefined" || typeof document === "undefined") return;
-
-    let remainingMs = threadToastVisibleTimeoutRemainingMs.get(toastId) ?? dismissAfterVisibleMs;
-    let startedAtMs: number | null = null;
-    let timeoutId: number | null = null;
-    let closed = false;
-
-    const clearTimer = () => {
-      if (timeoutId === null) return;
-      window.clearTimeout(timeoutId);
-      timeoutId = null;
+    const timers = timersRef.current;
+    const stop = (timer: ToastTimer) => {
+      if (timer.handle !== null) clearTimeout(timer.handle);
+      timer.handle = null;
     };
-
-    const closeToast = () => {
-      if (closed) return;
-      closed = true;
-      threadToastVisibleTimeoutRemainingMs.delete(toastId);
-      toastManager.close(toastId);
-    };
-
-    const pause = () => {
-      if (startedAtMs === null) return;
-      remainingMs = Math.max(0, remainingMs - (Date.now() - startedAtMs));
-      startedAtMs = null;
-      clearTimer();
-      threadToastVisibleTimeoutRemainingMs.set(toastId, remainingMs);
-    };
-
-    const start = () => {
-      if (closed || startedAtMs !== null) return;
-      if (remainingMs <= 0) {
-        closeToast();
-        return;
+    const live = new Set<ToastId>();
+    for (const toast of toasts) {
+      if (toast.transitionStatus === "ending") continue;
+      live.add(toast.id);
+      const timeoutMs = resolveToastTimeoutMs(toast.type, (toast as AppTimedToast).appTimeoutMs);
+      // A new type or timeout (e.g. loading -> success) restarts the countdown.
+      const key = `${toast.type}:${timeoutMs}`;
+      const existing = timers.get(toast.id);
+      if (existing?.key === key) continue;
+      if (existing) stop(existing);
+      if (timeoutMs <= 0) {
+        timers.delete(toast.id);
+        continue;
       }
-      startedAtMs = Date.now();
-      clearTimer();
-      timeoutId = window.setTimeout(() => {
-        remainingMs = 0;
-        startedAtMs = null;
-        closeToast();
-      }, remainingMs);
-    };
-
-    const syncTimer = () => {
-      const shouldRun = document.visibilityState === "visible" && document.hasFocus();
-      if (shouldRun) {
-        start();
-        return;
+      timers.set(toast.id, { key, remainingMs: timeoutMs, startedAtMs: null, handle: null });
+    }
+    for (const [id, timer] of timers) {
+      if (!live.has(id)) {
+        stop(timer);
+        timers.delete(id);
+        continue;
       }
-      pause();
-    };
+      if (held) {
+        if (timer.startedAtMs !== null) {
+          timer.remainingMs = Math.max(0, timer.remainingMs - (Date.now() - timer.startedAtMs));
+          timer.startedAtMs = null;
+        }
+        stop(timer);
+      } else if (timer.handle === null) {
+        timer.startedAtMs = Date.now();
+        timer.handle = setTimeout(() => {
+          timers.delete(id);
+          manager.close(id);
+        }, timer.remainingMs);
+      }
+    }
+  }, [held, manager, toasts]);
 
-    syncTimer();
-    document.addEventListener("visibilitychange", syncTimer);
-    window.addEventListener("focus", syncTimer);
-    window.addEventListener("blur", syncTimer);
-
+  useEffect(() => {
+    const timers = timersRef.current;
     return () => {
-      document.removeEventListener("visibilitychange", syncTimer);
-      window.removeEventListener("focus", syncTimer);
-      window.removeEventListener("blur", syncTimer);
-      pause();
-      clearTimer();
+      for (const timer of timers.values()) {
+        if (timer.handle !== null) clearTimeout(timer.handle);
+      }
+      timers.clear();
     };
-  }, [dismissAfterVisibleMs, toastId]);
+  }, []);
+}
 
-  return null;
+/**
+ * Whether the stack is held open: the pointer is over it, or keyboard focus is
+ * inside it (as Base UI does, only focus-visible counts). Tracked from the
+ * viewport's own events rather than Base UI's `data-expanded`, which can stay
+ * set after the window loses focus mid-transition.
+ */
+function useToastViewportHeld(): [(element: HTMLDivElement | null) => void, boolean] {
+  const [held, setHeld] = useState(false);
+  const detachRef = useRef<(() => void) | null>(null);
+  const viewportRef = useCallback((element: HTMLDivElement | null) => {
+    detachRef.current?.();
+    detachRef.current = null;
+    if (!element) return;
+    let hovering = false;
+    let keyboardFocused = false;
+    const sync = () => setHeld(hovering || keyboardFocused);
+    const onEnter = () => {
+      hovering = true;
+      sync();
+    };
+    const onLeave = () => {
+      hovering = false;
+      sync();
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      keyboardFocused = event.target instanceof Element && event.target.matches(":focus-visible");
+      sync();
+    };
+    const onFocusOut = (event: FocusEvent) => {
+      if (event.relatedTarget instanceof Node && element.contains(event.relatedTarget)) return;
+      keyboardFocused = false;
+      sync();
+    };
+    element.addEventListener("mouseenter", onEnter);
+    element.addEventListener("mouseleave", onLeave);
+    element.addEventListener("focusin", onFocusIn);
+    element.addEventListener("focusout", onFocusOut);
+    detachRef.current = () => {
+      element.removeEventListener("mouseenter", onEnter);
+      element.removeEventListener("mouseleave", onLeave);
+      element.removeEventListener("focusin", onFocusIn);
+      element.removeEventListener("focusout", onFocusOut);
+    };
+  }, []);
+  return [viewportRef, held];
 }
 
 function ToastProvider({ children, position = "top-right", ...props }: ToastProviderProps) {
   return (
-    <Toast.Provider toastManager={toastManager} {...props}>
+    <Toast.Provider toastManager={toastManager} {...props} timeout={0}>
       {children}
       <Toasts position={position} />
     </Toast.Provider>
@@ -541,19 +624,13 @@ function Toasts({ position }: { position: ToastPosition }) {
     shouldRenderThreadScopedToast(toast.data, activeThreadRef),
   );
   const visibleToastLayout = buildVisibleToastLayout(visibleToasts);
-
-  useEffect(() => {
-    const activeToastIds = new Set(toasts.map((toast) => toast.id));
-    for (const toastId of threadToastVisibleTimeoutRemainingMs.keys()) {
-      if (!activeToastIds.has(toastId)) {
-        threadToastVisibleTimeoutRemainingMs.delete(toastId);
-      }
-    }
-  }, [toasts]);
+  const [viewportRef, held] = useToastViewportHeld();
+  useAppToastTimers(toastManager, toasts, held);
 
   return (
     <Toast.Portal data-slot="toast-portal">
       <Toast.Viewport
+        ref={viewportRef}
         className={cn(
           "fixed z-100 mx-auto flex w-[calc(100%-var(--toast-inset)*2)] max-w-90 [--toast-header-offset:52px] [--toast-inset:--spacing(4)] sm:[--toast-inset:--spacing(8)]",
           // Vertical positioning
@@ -652,10 +729,6 @@ function Toasts({ position }: { position: ToastPosition }) {
               }
               toast={toast}
             >
-              <ThreadToastVisibleAutoDismiss
-                dismissAfterVisibleMs={toast.data?.dismissAfterVisibleMs}
-                toastId={toast.id}
-              />
               <div className={toastCornerDismissClass}>
                 <button
                   aria-label="Dismiss notification"
@@ -699,7 +772,7 @@ function Toasts({ position }: { position: ToastPosition }) {
 
 function AnchoredToastProvider({ children, ...props }: Toast.Provider.Props) {
   return (
-    <Toast.Provider toastManager={anchoredToastManager} {...props}>
+    <Toast.Provider toastManager={anchoredToastManager} {...props} timeout={0}>
       {children}
       <AnchoredToasts />
     </Toast.Provider>
@@ -709,10 +782,16 @@ function AnchoredToastProvider({ children, ...props }: Toast.Provider.Props) {
 function AnchoredToasts() {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
   const activeThreadRef = useActiveThreadRefFromRoute();
+  const [viewportRef, held] = useToastViewportHeld();
+  useAppToastTimers(anchoredToastManager, toasts, held);
 
   return (
     <Toast.Portal data-slot="toast-portal-anchored">
-      <Toast.Viewport className="outline-none" data-slot="toast-viewport-anchored">
+      <Toast.Viewport
+        className="outline-none"
+        data-slot="toast-viewport-anchored"
+        ref={viewportRef}
+      >
         {toasts
           .filter((toast) => shouldRenderThreadScopedToast(toast.data, activeThreadRef))
           .map((toast) => {

@@ -170,7 +170,7 @@ export function SkillLibraryEditor({
       const canonical = await onSave({ ...draft, name: draft.name.trim(), assignment, providers });
       navigationAfterSave.current = true;
       setBaseline(textOf(draft));
-      toastManager.add({ type: "success", title: "Skill saved", timeout: 2000 });
+      toastManager.add({ type: "success", title: "Skill saved" });
       if (!draft.id) onCreated?.(canonical.id);
     });
   const discard = () => {
@@ -209,7 +209,6 @@ export function SkillLibraryEditor({
                   toastManager.add({
                     type: "success",
                     title: "Skill copied to library",
-                    timeout: 3000,
                   });
                 })
               }

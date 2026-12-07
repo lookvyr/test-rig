@@ -14,13 +14,6 @@ export { snoozeWakeLabel, type SnoozePreset };
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
-/**
- * How long the "Snoozed until …" confirmation stays up. Short, like the app's
- * other success toasts; Undo stays reachable because the toast's timer pauses
- * while the pointer is over it.
- */
-export const SNOOZE_TOAST_TIMEOUT_MS = 3_000;
-
 function timeOfDayLabel(date: Date, timestampFormat: TimestampFormat): string {
   return formatShortTimestamp(date.toISOString(), timestampFormat);
 }

@@ -2,8 +2,11 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { assert, describe, it } from "vite-plus/test";
 import {
   buildVisibleToastLayout,
+  resolveToastTimeoutMs,
   shouldHideCollapsedToastContent,
   shouldRenderThreadScopedToast,
+  TOAST_LONG_TIMEOUT_MS,
+  TOAST_TIMEOUT_MS,
 } from "./toast.logic";
 
 describe("shouldHideCollapsedToastContent", () => {
@@ -166,5 +169,27 @@ describe("shouldRenderThreadScopedToast", () => {
       ),
       true,
     );
+  });
+});
+
+describe("resolveToastTimeoutMs", () => {
+  it("uses the 3s default for ordinary toasts", () => {
+    assert.equal(resolveToastTimeoutMs("success", undefined), TOAST_TIMEOUT_MS);
+    assert.equal(resolveToastTimeoutMs("warning", undefined), TOAST_TIMEOUT_MS);
+    assert.equal(resolveToastTimeoutMs(undefined, undefined), TOAST_TIMEOUT_MS);
+  });
+
+  it("keeps errors up longer", () => {
+    assert.equal(resolveToastTimeoutMs("error", undefined), TOAST_LONG_TIMEOUT_MS);
+  });
+
+  it("honours a caller's own timeout, including 0 for stay-until-closed", () => {
+    assert.equal(resolveToastTimeoutMs("success", 1_000), 1_000);
+    assert.equal(resolveToastTimeoutMs("error", 0), 0);
+  });
+
+  it("never auto-dismisses a loading toast", () => {
+    assert.equal(resolveToastTimeoutMs("loading", undefined), 0);
+    assert.equal(resolveToastTimeoutMs("loading", 5_000), 0);
   });
 });

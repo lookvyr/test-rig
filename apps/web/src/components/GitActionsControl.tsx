@@ -77,6 +77,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { Textarea } from "~/components/ui/textarea";
 import { stackedThreadToast, toastManager, type ThreadToastData } from "~/components/ui/toast";
+import { TOAST_LONG_TIMEOUT_MS } from "~/components/ui/toast.logic";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { useOpenInPreferredEditor } from "~/editorPreferences";
 import {
@@ -1516,11 +1517,8 @@ export default function GitActionsControl({
         };
       }
 
-      const successToastData = {
-        ...scopedToastData,
-        dismissAfterVisibleMs: 10_000,
-      };
-
+      // The long tier: the result of a slow action, often with a follow-up
+      // button (open the PR, push next).
       if (toastActionProps) {
         toastManager.update(
           resolvedProgressToastId,
@@ -1528,9 +1526,9 @@ export default function GitActionsControl({
             type: "success",
             title: actionResult.toast.title,
             description: actionResult.toast.description,
-            timeout: 0,
+            timeout: TOAST_LONG_TIMEOUT_MS,
             actionProps: toastActionProps,
-            data: successToastData,
+            ...(scopedToastData !== undefined ? { data: scopedToastData } : {}),
           }),
         );
       } else {
@@ -1538,8 +1536,8 @@ export default function GitActionsControl({
           type: "success",
           title: actionResult.toast.title,
           description: actionResult.toast.description,
-          timeout: 0,
-          data: successToastData,
+          timeout: TOAST_LONG_TIMEOUT_MS,
+          ...(scopedToastData !== undefined ? { data: scopedToastData } : {}),
         });
       }
     },
