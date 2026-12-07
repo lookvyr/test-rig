@@ -527,7 +527,13 @@ export class GhosttyTerminalSurface {
   private composing = false;
   private focused = false;
   private resizeNotified = false;
-  private canvasConfigured = false;
+  // The ratio the context transform was installed for; 0 until the first fit.
+  private canvasRatio = 0;
+  // The canvas box in exact device pixels, as the browser will composite it.
+  // Layout can give the canvas a fractional CSS size (a dragged panel edge
+  // lands on a half pixel at 2x), and a backing store sized from rounded CSS
+  // pixels is then resampled to fit, which blurs every glyph.
+  private canvasDevicePixels: { width: number; height: number } | null = null;
   private theme: GhosttyTheme;
   private readonly suppressedKeyCodes = new Set<string>();
   private pasteShortcutToken = 0;
@@ -564,12 +570,23 @@ export class GhosttyTerminalSurface {
     this.fontFamily = fontFamily;
     this.requestedFontFamily = options.font?.family;
     this.fontSize = terminalFontSize(options.font?.size);
-    this.resizeObserver = new ResizeObserver(() => this.fit());
+    this.resizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const size = entry.target === canvas ? entry.devicePixelContentBoxSize?.[0] : undefined;
+        if (size) this.canvasDevicePixels = { width: size.inlineSize, height: size.blockSize };
+      }
+      this.fit();
+    });
     this.installEvents();
     this.watchDevicePixelRatio();
     this.reducedMotionMedia?.addEventListener("change", this.onReducedMotionChange);
     document.fonts.addEventListener("loadingdone", this.onFontsLoaded);
     this.resizeObserver.observe(mount);
+    try {
+      this.resizeObserver.observe(canvas, { box: "device-pixel-content-box" });
+    } catch {
+      // Engines without device-pixel boxes (Safari) use the rounded fallback in fit().
+    }
   }
 
   static async create(
@@ -742,21 +759,23 @@ export class GhosttyTerminalSurface {
     const height = this.mount.clientHeight;
     if (width <= 0 || height <= 0) return false;
     const ratio = window.devicePixelRatio || 1;
-    const pixelWidth = Math.max(1, Math.round(width * ratio));
-    const pixelHeight = Math.max(1, Math.round(height * ratio));
+    const pixels = this.canvasDevicePixels ?? this.estimateCanvasDevicePixels(ratio);
+    const pixelWidth = Math.max(1, pixels.width);
+    const pixelHeight = Math.max(1, pixels.height);
     let shouldRender = false;
     // The DPR transform must be installed even when the target size happens to
     // equal the canvas default 300x150 backing store, so the first fit always
-    // schedules a canvas configuration.
+    // schedules a canvas configuration. A ratio change (zoom, moving screens)
+    // can leave the device-pixel size unchanged and still needs a new transform.
     if (
       this.canvas.width !== pixelWidth ||
       this.canvas.height !== pixelHeight ||
-      !this.canvasConfigured
+      this.canvasRatio !== ratio
     ) {
       this.canvas.width = pixelWidth;
       this.canvas.height = pixelHeight;
       this.context.setTransform(ratio, 0, 0, ratio, 0, 0);
-      this.canvasConfigured = true;
+      this.canvasRatio = ratio;
       this.forceFullRender = true;
       this.scrollbarDirty = true;
       shouldRender = true;
@@ -779,6 +798,21 @@ export class GhosttyTerminalSurface {
     // composites the old backing store stretched into the new element box.
     if (shouldRender) this.renderFrame();
     return true;
+  }
+
+  /**
+   * Used until the observer reports exact device pixels, and in engines that
+   * cannot (Safari). clientWidth/Height round to whole CSS pixels, so read the
+   * unrounded used size instead.
+   */
+  private estimateCanvasDevicePixels(ratio: number): { width: number; height: number } {
+    const style = getComputedStyle(this.canvas);
+    const width = Number.parseFloat(style.width);
+    const height = Number.parseFloat(style.height);
+    return {
+      width: Math.round((Number.isFinite(width) ? width : this.mount.clientWidth) * ratio),
+      height: Math.round((Number.isFinite(height) ? height : this.mount.clientHeight) * ratio),
+    };
   }
 
   /**
