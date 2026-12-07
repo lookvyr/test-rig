@@ -171,6 +171,7 @@ import {
 import {
   pickSnoozePreset,
   resolveSnoozePresets,
+  SNOOZE_TOAST_TIMEOUT_MS,
   snoozeWakeDescription,
   snoozeWakeLabel,
 } from "./Sidebar.snooze";
@@ -2556,7 +2557,7 @@ export default function SidebarV2() {
           stackedThreadToast({
             type: "success",
             title: `Snoozed until ${snoozeWakeDescription(preset.snoozedUntil, new Date(), timestampFormat)}`,
-            timeout: 5_000,
+            timeout: SNOOZE_TOAST_TIMEOUT_MS,
             actionProps: {
               children: "Undo",
               onClick: () => attemptUnsnooze(threadRef),
@@ -2672,7 +2673,7 @@ export default function SidebarV2() {
                   failedCount > 0
                     ? `${failedCount} thread${failedCount === 1 ? "" : "s"} couldn't be snoozed.`
                     : undefined,
-                timeout: 5_000,
+                timeout: SNOOZE_TOAST_TIMEOUT_MS,
                 actionProps: {
                   children: "Undo",
                   onClick: () => {

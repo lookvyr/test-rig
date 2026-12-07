@@ -19,6 +19,7 @@ import { useCallback } from "react";
 import {
   pickSnoozePreset,
   resolveSnoozePresets,
+  SNOOZE_TOAST_TIMEOUT_MS,
   snoozeWakeDescription,
 } from "../components/Sidebar.snooze";
 import {
@@ -157,7 +158,7 @@ export function useThreadActionMenu(input: {
             stackedThreadToast({
               type: "success",
               title: `Snoozed until ${snoozeWakeDescription(preset.snoozedUntil, new Date(), timestampFormat)}`,
-              timeout: 5_000,
+              timeout: SNOOZE_TOAST_TIMEOUT_MS,
               actionProps: {
                 children: "Undo",
                 onClick: () => {
