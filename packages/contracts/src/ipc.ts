@@ -740,8 +740,23 @@ export const DesktopPreviewRecordingSaveInputSchema = Schema.Struct({
   data: Schema.Uint8Array,
 });
 
+/** What the desktop app can put on the system clipboard from the main process. */
+export const DesktopClipboardWriteSchema = Schema.Union([
+  Schema.Struct({ text: Schema.String }),
+  Schema.Struct({ png: Schema.Uint8Array }),
+]);
+export type DesktopClipboardWrite = typeof DesktopClipboardWriteSchema.Type;
+
 export interface DesktopBridge {
   pasteAsText?: () => Promise<void>;
+  /**
+   * Writes the clipboard from the main process, which works even when the
+   * window isn't focused (a native context menu on an inactive macOS window
+   * leaves it unfocused, and the web clipboard API then rejects). Resolves
+   * false when the content can't be written, such as undecodable image bytes.
+   * Optional: older desktop builds lack it.
+   */
+  writeClipboard?: (content: DesktopClipboardWrite) => Promise<boolean>;
   getAppBranding: () => DesktopAppBranding | null;
   // One bootstrap per pool instance currently registered with bootstrap
   // info (omits instances whose backend hasn't produced a config yet).

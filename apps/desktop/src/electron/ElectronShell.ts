@@ -25,6 +25,8 @@ export class ElectronShell extends Context.Service<
   {
     readonly openExternal: (rawUrl: unknown) => Effect.Effect<boolean>;
     readonly copyText: (text: string) => Effect.Effect<void>;
+    /** False when the bytes aren't an image Electron can decode. */
+    readonly copyImage: (png: Uint8Array) => Effect.Effect<boolean>;
   }
 >()("@t3tools/desktop/electron/ElectronShell") {}
 
@@ -43,6 +45,13 @@ export const make = ElectronShell.of({
   copyText: (text) =>
     Effect.sync(() => {
       Electron.clipboard.writeText(text);
+    }),
+  copyImage: (png) =>
+    Effect.sync(() => {
+      const image = Electron.nativeImage.createFromBuffer(Buffer.from(png));
+      if (image.isEmpty()) return false;
+      Electron.clipboard.writeImage(image);
+      return true;
     }),
 });
 

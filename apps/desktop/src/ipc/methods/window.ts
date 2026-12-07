@@ -1,6 +1,7 @@
 import {
   ContextMenuItemSchema,
   DesktopAppBrandingSchema,
+  DesktopClipboardWriteSchema,
   DesktopEnvironmentBootstrapSchema,
   DesktopThemeSchema,
   PickedThemeFileSchema,
@@ -318,6 +319,18 @@ export const pickThemeFiles = DesktopIpc.makeIpcMethod({
         Effect.orElseSucceed((): PickedThemeFile => ({ name, size: 0, text: "" })),
       );
     });
+  }),
+});
+
+export const writeClipboard = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.WRITE_CLIPBOARD_CHANNEL,
+  payload: DesktopClipboardWriteSchema,
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.window.writeClipboard")(function* (content) {
+    const shell = yield* ElectronShell.ElectronShell;
+    if ("png" in content) return yield* shell.copyImage(content.png);
+    yield* shell.copyText(content.text);
+    return true;
   }),
 });
 

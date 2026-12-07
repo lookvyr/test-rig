@@ -62,6 +62,16 @@ function useMediaActions(source: MediaActionSource) {
     await downloadMedia(await actionUrl(), mediaFileName(source));
   }, [actionUrl, source]);
   const copyImage = useCallback(async () => {
+    const writeClipboard = window.desktopBridge?.writeClipboard;
+    if (writeClipboard) {
+      // The web clipboard needs a focused document, which a native context
+      // menu on an inactive desktop window doesn't give us.
+      const png = new Uint8Array(await (await readMediaPng(await actionUrl())).arrayBuffer());
+      if (!(await writeClipboard({ png }))) {
+        throw new Error("The image could not be copied. Try saving it instead.");
+      }
+      return;
+    }
     if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
       throw new Error(
         "Image copying is unavailable. Use a secure browser connection or save the image.",
@@ -171,9 +181,10 @@ export function MediaActions({
       const noun = source.kind === "image" ? "image" : "video";
       const unavailable = source.src === null && source.asset === undefined;
       const canCopyImage =
-        typeof navigator !== "undefined" &&
-        Boolean(navigator.clipboard?.write) &&
-        typeof ClipboardItem !== "undefined";
+        Boolean(window.desktopBridge?.writeClipboard) ||
+        (typeof navigator !== "undefined" &&
+          Boolean(navigator.clipboard?.write) &&
+          typeof ClipboardItem !== "undefined");
       const items: ContextMenuItem<MediaActionId>[] = [];
       if (reference?.kind === "file") {
         items.push({ id: "copy-full-path", label: "Copy full path" });

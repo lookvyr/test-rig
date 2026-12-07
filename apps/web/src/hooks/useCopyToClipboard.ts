@@ -25,6 +25,19 @@ export class ClipboardWriteError extends Schema.TaggedError<ClipboardWriteError>
 }
 
 export async function writeTextToClipboard(value: string, target = "text") {
+  // Desktop copies go through the main process: the web clipboard rejects when
+  // the window isn't focused, as after a native context menu on an inactive window.
+  const writeClipboard =
+    typeof window === "undefined" ? undefined : window.desktopBridge?.writeClipboard;
+  if (writeClipboard) {
+    if (!value) return false;
+    try {
+      await writeClipboard({ text: value });
+      return true;
+    } catch (cause) {
+      throw new ClipboardWriteError({ target, cause });
+    }
+  }
   if (
     typeof window === "undefined" ||
     typeof navigator === "undefined" ||
