@@ -156,6 +156,8 @@ it.effect("creates one Scratch project, even for concurrent first requests", () 
         { concurrency: "unbounded" },
       );
       const again = yield* scratch.ensureScratchProject;
+      assert.isTrue(yield* scratch.isScratchProject(again.projectId));
+      assert.isFalse(yield* scratch.isScratchProject(ProjectId.make("different-project")));
       assert.deepEqual(
         new Set(racers.map((result) => result.projectId)),
         new Set([again.projectId]),

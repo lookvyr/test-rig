@@ -44,6 +44,7 @@ export interface CreateProjectInput extends CommandMetadata {
   readonly createWorkspaceRootIfMissing?: boolean;
   readonly defaultModelSelection?: ModelSelection | null;
   readonly scripts?: ReadonlyArray<ProjectScript>;
+  readonly trackedFolders?: ReadonlyArray<ProjectAddedFolder>;
 }
 
 export interface UpdateProjectInput extends CommandMetadata {
@@ -52,6 +53,9 @@ export interface UpdateProjectInput extends CommandMetadata {
   readonly workspaceRoot?: string;
   readonly defaultModelSelection?: ModelSelection | null;
   readonly scripts?: ReadonlyArray<ProjectScript>;
+  readonly trackedFolders?: ReadonlyArray<ProjectAddedFolder>;
+  readonly pinned?: boolean;
+  readonly archived?: boolean;
   /** Folders from outside the project folder to add; merged with the list the server has. */
   readonly addFolders?: ReadonlyArray<ProjectAddedFolder>;
   /** Paths of added folders to take out. Never deletes files. */
@@ -355,6 +359,7 @@ export const createProject = Effect.fn("EnvironmentCommands.createProject")(func
       ? {}
       : { defaultModelSelection: input.defaultModelSelection }),
     ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
+    ...(input.trackedFolders === undefined ? {} : { trackedFolders: input.trackedFolders }),
   });
 });
 
@@ -371,6 +376,9 @@ export const updateProject = Effect.fn("EnvironmentCommands.updateProject")(func
       ? {}
       : { defaultModelSelection: input.defaultModelSelection }),
     ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
+    ...(input.trackedFolders === undefined ? {} : { trackedFolders: input.trackedFolders }),
+    ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
+    ...(input.archived === undefined ? {} : { archived: input.archived }),
     ...(input.addFolders === undefined ? {} : { addFolders: input.addFolders }),
     ...(input.removeFolders === undefined ? {} : { removeFolders: input.removeFolders }),
   });

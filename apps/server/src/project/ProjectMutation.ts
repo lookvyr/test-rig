@@ -22,6 +22,9 @@ export const projectMutationOperation = Effect.fn("projectMutationOperation")(fu
         ...(mutation.defaultModelSelection === undefined
           ? {}
           : { defaultModelSelection: mutation.defaultModelSelection }),
+        ...(mutation.trackedFolders === undefined
+          ? {}
+          : { trackedFolders: mutation.trackedFolders }),
         ...(mutation.scripts === undefined ? {} : { scripts: mutation.scripts }),
       });
 
@@ -34,7 +37,12 @@ export const projectMutationOperation = Effect.fn("projectMutationOperation")(fu
         ...(mutation.defaultModelSelection === undefined
           ? {}
           : { defaultModelSelection: mutation.defaultModelSelection }),
+        ...(mutation.trackedFolders === undefined
+          ? {}
+          : { trackedFolders: mutation.trackedFolders }),
         ...(mutation.scripts === undefined ? {} : { scripts: mutation.scripts }),
+        ...(mutation.pinned === undefined ? {} : { pinned: mutation.pinned }),
+        ...(mutation.archived === undefined ? {} : { archived: mutation.archived }),
         ...(mutation.addFolders === undefined ? {} : { addFolders: mutation.addFolders }),
         ...(mutation.removeFolders === undefined ? {} : { removeFolders: mutation.removeFolders }),
       });

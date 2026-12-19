@@ -29,6 +29,7 @@ import {
   archiveThread,
   interruptThreadTurn,
   createProject,
+  updateProject,
   settleThread,
   stopThreadSession,
   startThreadTurn,
@@ -199,6 +200,25 @@ describe("environment commands", () => {
         initialGroupId: "launch",
       });
     }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),
+  );
+
+  it.effect(
+    "sends explicit project organization changes, including restore and cleared folders",
+    () =>
+      Effect.gen(function* () {
+        const dispatched: unknown[] = [];
+        const supervisor = yield* makeSupervisor(dispatched);
+        const projectId = ProjectId.make("shop");
+        for (const patch of [
+          { pinned: true, archived: true },
+          { pinned: false, archived: false, trackedFolders: [] },
+        ]) {
+          yield* updateProject({ projectId, ...patch }).pipe(
+            Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          );
+          expect(dispatched.at(-1)).toMatchObject({ type: "project.update", projectId, ...patch });
+        }
+      }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),
   );
 
   it.effect("adds generated command metadata", () =>

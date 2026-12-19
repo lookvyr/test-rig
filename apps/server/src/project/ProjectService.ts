@@ -189,6 +189,8 @@ export const make = Effect.gen(function* () {
     autoPull: row.autoPull,
     projectIcon: row.projectIcon,
     scripts: row.scripts,
+    ...(row.pinnedAt == null ? {} : { pinnedAt: row.pinnedAt }),
+    ...(row.archivedAt == null ? {} : { archivedAt: row.archivedAt }),
     ...(row.addedFolders.length === 0 ? {} : { addedFolders: row.addedFolders }),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -376,8 +378,19 @@ export const make = Effect.gen(function* () {
         workspaceRoot: input.workspaceRoot,
         createIfMissing: input.createWorkspaceRootIfMissing ?? false,
       });
+      const addedFolders =
+        input.trackedFolders === undefined
+          ? undefined
+          : yield* nextAddedFolders({
+              projectId: input.projectId,
+              workspaceRoot,
+              current: [],
+              add: input.trackedFolders,
+              remove: [],
+            });
       yield* commit({
         type: "project.create",
+        ...(addedFolders === undefined ? {} : { addedFolders }),
         commandId: input.commandId,
         projectId: input.projectId,
         title: input.title,
@@ -479,6 +492,8 @@ export const make = Effect.gen(function* () {
         ...(input.defaultModelSelection === undefined
           ? {}
           : { defaultModelSelection: input.defaultModelSelection }),
+        ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
+        ...(input.archived === undefined ? {} : { archived: input.archived }),
         ...(input.autoPull === undefined ? {} : { autoPull: input.autoPull }),
         ...(input.projectIcon === undefined ? {} : { projectIcon: input.projectIcon }),
         ...(input.faviconPath === undefined ? {} : { faviconPath: input.faviconPath }),
@@ -487,8 +502,20 @@ export const make = Effect.gen(function* () {
           : { defaultThreadEnvMode: input.defaultThreadEnvMode }),
         ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
       } as const;
+      if (
+        input.trackedFolders !== undefined &&
+        (input.addFolders !== undefined || input.removeFolders !== undefined)
+      ) {
+        return yield* new ProjectInvalidError({
+          projectId: input.projectId,
+          detail:
+            "Use trackedFolders alone to replace all extra folders, or use addFolders and removeFolders for incremental changes.",
+        });
+      }
       const changesFolders =
-        (input.addFolders?.length ?? 0) > 0 || (input.removeFolders?.length ?? 0) > 0;
+        input.trackedFolders !== undefined ||
+        (input.addFolders?.length ?? 0) > 0 ||
+        (input.removeFolders?.length ?? 0) > 0;
       // Checked against the row under the lock: another update may have moved the project or
       // changed its folders meanwhile.
       yield* commit(
@@ -500,8 +527,8 @@ export const make = Effect.gen(function* () {
                 : nextAddedFolders({
                     projectId: input.projectId,
                     workspaceRoot: command.workspaceRoot ?? current.workspaceRoot,
-                    current: current.addedFolders,
-                    add: input.addFolders ?? [],
+                    current: input.trackedFolders === undefined ? current.addedFolders : [],
+                    add: input.trackedFolders ?? input.addFolders ?? [],
                     remove: input.removeFolders ?? [],
                   }).pipe(
                     Effect.map((addedFolders) =>

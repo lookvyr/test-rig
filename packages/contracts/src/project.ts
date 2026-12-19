@@ -169,6 +169,8 @@ export const Project = Schema.Struct({
   scripts: Schema.Array(ProjectScript),
   // Optional so cached snapshots from older servers still decode.
   addedFolders: Schema.optional(ProjectAddedFolders),
+  pinnedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  archivedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   deletedAt: Schema.NullOr(IsoDateTime),
@@ -197,6 +199,7 @@ export const ProjectCreatePayload = Schema.Struct({
   createWorkspaceRootIfMissing: Schema.optional(Schema.Boolean),
   defaultModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   scripts: Schema.optional(Schema.Array(ProjectScript)),
+  trackedFolders: Schema.optional(ProjectAddedFolders),
 });
 export type ProjectCreatePayload = typeof ProjectCreatePayload.Type;
 
@@ -209,6 +212,19 @@ export const ProjectUpdatePayload = Schema.Struct({
   faviconPath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   defaultThreadEnvMode: Schema.optional(Schema.NullOr(ThreadEnvMode)),
   scripts: Schema.optional(Schema.Array(ProjectScript)),
+  pinned: Schema.optional(Schema.Boolean),
+  archived: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Hide this project in the sidebar while keeping all threads and files. Set false to restore it.",
+    }),
+  ),
+  trackedFolders: Schema.optional(
+    ProjectAddedFolders.annotate({
+      description:
+        "Replace all extra folders with this list of absolute paths. Pass [] to clear. Omit addFolders and removeFolders when using this field.",
+    }),
+  ),
   // Applied to the list as the server has it when the update commits, so two clients' edits do
   // not undo each other.
   addFolders: Schema.optional(ProjectAddedFolders),

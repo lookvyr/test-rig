@@ -239,6 +239,77 @@ it.layer(TestLayer)("ProjectService", (it) => {
     }),
   );
 
+  it.effect("keeps pin, archive and replaced folders independent of deletion", () =>
+    Effect.gen(function* () {
+      const service = yield* ProjectService.ProjectService;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const parent = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "project-organization-" }),
+      );
+      const root = `${parent}/shop`;
+      const docs = { path: `${parent}/docs`, name: "Docs" };
+      const infra = { path: `${parent}/infra`, name: "Infrastructure" };
+      for (const path of [root, docs.path, infra.path]) yield* fileSystem.makeDirectory(path);
+      const projectId = ProjectId.make("project:organization");
+      const created = yield* service.create({
+        commandId: CommandId.make("project:organization:create"),
+        projectId,
+        title: "Shop",
+        workspaceRoot: root,
+        trackedFolders: [docs],
+      });
+      assert.deepEqual(created.addedFolders, [docs]);
+      const pinned = yield* service.update({
+        commandId: CommandId.make("project:organization:pin"),
+        projectId,
+        pinned: true,
+      });
+      assert.isString(pinned.pinnedAt);
+      const archived = yield* service.update({
+        commandId: CommandId.make("project:organization:archive"),
+        projectId,
+        pinned: true,
+        archived: true,
+        trackedFolders: [infra],
+      });
+      assert.equal(archived.pinnedAt, pinned.pinnedAt);
+      assert.isString(archived.archivedAt);
+      assert.isNull(archived.deletedAt);
+      const shell = Option.getOrThrow(yield* service.getShell(projectId));
+      assert.equal(shell.pinnedAt, archived.pinnedAt);
+      assert.equal(shell.archivedAt, archived.archivedAt);
+      assert.deepEqual(shell.addedFolders, [infra]);
+
+      for (const edit of [
+        { trackedFolders: [docs], addFolders: [infra] },
+        { trackedFolders: [{ path: "relative", name: "bad" }] },
+      ]) {
+        const error = yield* service
+          .update({
+            commandId: CommandId.make("project:organization:invalid"),
+            projectId,
+            ...edit,
+          })
+          .pipe(Effect.flip);
+        assert.equal(error._tag, "ProjectInvalidError");
+      }
+      const persisted = Option.getOrThrow(yield* service.getById(projectId));
+      assert.deepEqual(persisted.addedFolders, [infra]);
+      const restored = yield* service.update({
+        commandId: CommandId.make("project:organization:restore"),
+        projectId,
+        archived: false,
+        pinned: false,
+        trackedFolders: [],
+      });
+      assert.isNull(restored.pinnedAt ?? null);
+      assert.isNull(restored.archivedAt ?? null);
+      assert.deepEqual(restored.addedFolders ?? [], []);
+      for (const path of [root, docs.path, infra.path])
+        assert.isTrue(yield* fileSystem.exists(path));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("adds and removes outside folders against the list the project has", () =>
     Effect.gen(function* () {
       const service = yield* ProjectService.ProjectService;

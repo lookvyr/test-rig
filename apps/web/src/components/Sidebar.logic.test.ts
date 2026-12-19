@@ -1535,6 +1535,19 @@ describe("sortProjectsForSidebar", () => {
 });
 
 describe("sortScopedProjectsForSidebar", () => {
+  it("pins ahead of both manual and activity order and skips archived projects", () => {
+    const base = { environmentId: "local", title: "App", createdAt: "2026-01-01T00:00:00.000Z" };
+    const visible = { ...base, id: "app", updatedAt: "2026-10-01T00:00:00.000Z" };
+    const pinned = { ...base, id: "library", pinnedAt: base.createdAt };
+    const archived = { ...base, id: "old", pinnedAt: base.createdAt, archivedAt: base.createdAt };
+    for (const sortOrder of ["manual", "updated_at", "created_at"] as const) {
+      expect(sortScopedProjectsForSidebar([visible, archived, pinned], [], sortOrder)).toEqual([
+        pinned,
+        visible,
+      ]);
+    }
+  });
+
   it("keeps identical project ids in different environments separate", () => {
     const remoteEnvironmentId = EnvironmentId.make("environment-remote");
     const sharedProjectId = ProjectId.make("shared-project");

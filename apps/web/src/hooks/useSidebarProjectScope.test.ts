@@ -44,6 +44,16 @@ it("falls back to all when the last selected group disappears", () => {
   expect(resolveSidebarProjectScope(groups, []).projectIdsByEnvironment).toBeUndefined();
 });
 
+it("restricts rows, search and settled pages to visible projects with All selected", () => {
+  const scope = resolveSidebarProjectScope(groups.slice(1), [], true);
+  expect(scope.scopedProjectKeys).toBeNull();
+  expect(scope.visibleProjectKeys).toEqual(new Set(["local:docs", "remote:docs"]));
+  expect(scope.projectIdsByEnvironment).toEqual({ local: [docs], remote: [docs] });
+  const empty = resolveSidebarProjectScope([], [], true);
+  expect(empty.visibleProjectKeys).toEqual(new Set());
+  expect(empty.projectIdsByEnvironment).toEqual({});
+});
+
 it("starts New in the viewed member only when it belongs to the one filtered group", () => {
   const single = resolveSidebarProjectScope(groups, ["app"]);
   expect(resolveScopedNewThreadProjectRef(single.scopedProjectGroup, remoteApp)).toEqual(remoteApp);

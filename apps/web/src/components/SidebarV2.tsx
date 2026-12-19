@@ -48,6 +48,8 @@ import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
   AlarmClockIcon,
   AlarmClockOffIcon,
+  ArchiveIcon,
+  ArchiveRestoreIcon,
   CheckIcon,
   CircleAlertIcon,
   CircleCheckIcon,
@@ -213,7 +215,16 @@ import {
   DialogTitle,
 } from "./ui/dialog";
 import { Input } from "./ui/input";
-import { Menu, MenuPopup, MenuCheckboxItem, MenuTrigger } from "./ui/menu";
+import {
+  Menu,
+  MenuPopup,
+  MenuCheckboxItem,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuSeparator,
+  MenuTrigger,
+} from "./ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { SidebarContent, SidebarGroup, SidebarMenuButton, useSidebar } from "./ui/sidebar";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
@@ -1552,6 +1563,10 @@ const inboxReturns = createInboxReturnTracker();
 export default function SidebarV2() {
   const modalPage = useLocation({ select: (location) => isAppModalPage(location.pathname) });
   const projects = useProjects();
+  const archivedProjects = useMemo(
+    () => projects.filter((project) => project.archivedAt != null),
+    [projects],
+  );
   const projectOrder = useUiStateStore((store) => store.projectOrder);
   const [{ text: threadSearchQuery, now: searchNow }, setThreadSearch] = useState({
     text: "",
@@ -1736,10 +1751,11 @@ export default function SidebarV2() {
     projectScopeKey,
     setProjectScopeKeys,
     scopedProjectKeys,
+    visibleProjectKeys,
     scopedProjectGroup,
     scopedProjectGroups,
     projectIdsByEnvironment,
-  } = useSidebarProjectScope(projectGroups);
+  } = useSidebarProjectScope(projectGroups, archivedProjects.length > 0);
   const scopeLabel = scopedProjectGroups.map((project) => project.displayName).join(", ");
   // Scope flips drop the selection: rows selected under the old scope may be
   // hidden now, and bulk actions must never count or touch invisible rows.
@@ -1885,6 +1901,39 @@ export default function SidebarV2() {
     [updateProject],
   );
 
+  const organizeProject = useCallback(
+    async (
+      member: (typeof projects)[number],
+      patch: { pinned: boolean } | { archived: boolean },
+    ) => {
+      const result = await updateProject({
+        environmentId: member.environmentId,
+        input: { projectId: member.id, ...patch },
+      });
+      if (result._tag === "Failure") {
+        if (!isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: `Failed to update "${member.title}"`,
+              description: error instanceof Error ? error.message : "An error occurred.",
+            }),
+          );
+        }
+        return;
+      }
+      setProjectActionsTarget((target) =>
+        target?.memberProjects.some(
+          (project) => project.id === member.id && project.environmentId === member.environmentId,
+        )
+          ? null
+          : target,
+      );
+    },
+    [updateProject],
+  );
+
   const updateProjectGroupingPreference = useCallback(
     (member: SidebarProjectGroupMember, selection: SidebarProjectGroupingMode | "inherit") => {
       const overrideKey = deriveProjectGroupingOverrideKey(member);
@@ -1952,8 +2001,8 @@ export default function SidebarV2() {
           thread.archivedAt === null &&
           thread.lineage.relationshipToParent !== "subagent" &&
           !thread.sideOfThreadId &&
-          (scopedProjectKeys === null ||
-            scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)),
+          (visibleProjectKeys === null ||
+            visibleProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)),
       );
       const pinned: EnvironmentThreadShell[] = [];
       const active: EnvironmentThreadShell[] = [];
@@ -2010,7 +2059,7 @@ export default function SidebarV2() {
         settledThreads: sortSettledThreadsForSidebarV2(settled),
         snoozeNow: preciseNow,
       };
-    }, [scopedProjectKeys, serverConfigs, snoozeWakeTick, threads, workingShelfEnabled]);
+    }, [visibleProjectKeys, serverConfigs, snoozeWakeTick, threads, workingShelfEnabled]);
 
   const pinnedThreads = pinnedOrder.rows;
   const activeThreads = activeOrder.rows;
@@ -2024,7 +2073,7 @@ export default function SidebarV2() {
   const groups = useSidebarGroups({
     environmentId: groupEnvironmentId,
     handleNewThread: newThreadContext.handleNewThread,
-    scopedProjectKeys,
+    scopedProjectKeys: visibleProjectKeys,
     threads,
     actions,
     timestampFormat,
@@ -3177,7 +3226,7 @@ export default function SidebarV2() {
                 ) : null}
               </div>
               <div className="flex shrink-0 items-center">
-                {projectGroups.length > 0 ? (
+                {projectGroups.length > 0 || archivedProjects.length > 0 ? (
                   <>
                     <Menu open={projectScopeMenuOpen} onOpenChange={setProjectScopeMenuOpen}>
                       <Tooltip>
@@ -3253,6 +3302,12 @@ export default function SidebarV2() {
                               <span className="min-w-0 truncate text-sm">
                                 {project.displayName}
                               </span>
+                              {project.pinnedAt ? (
+                                <PinIcon
+                                  aria-label="Pinned project"
+                                  className="size-3 shrink-0 text-muted-foreground"
+                                />
+                              ) : null}
                               <button
                                 type="button"
                                 aria-label={`Project actions for ${project.displayName}`}
@@ -3268,6 +3323,29 @@ export default function SidebarV2() {
                             </MenuCheckboxItem>
                           );
                         })}
+                        {archivedProjects.length > 0 ? (
+                          <>
+                            <MenuSeparator />
+                            <MenuGroup>
+                              <MenuGroupLabel>Archived projects</MenuGroupLabel>
+                              {archivedProjects.map((project) => (
+                                <MenuItem
+                                  key={getProjectOrderKey(project)}
+                                  title={project.workspaceRoot}
+                                  onClick={() => void organizeProject(project, { archived: false })}
+                                >
+                                  <ArchiveRestoreIcon className="size-4 shrink-0" />
+                                  <span className="min-w-0 truncate">
+                                    Restore {project.title}
+                                    {environmentLabelById.size > 1
+                                      ? ` · ${environmentLabelById.get(project.environmentId) ?? project.workspaceRoot}`
+                                      : ""}
+                                  </span>
+                                </MenuItem>
+                              ))}
+                            </MenuGroup>
+                          </>
+                        ) : null}
                       </MenuPopup>
                     </Menu>
                     <Tooltip>
@@ -3764,6 +3842,30 @@ export default function SidebarV2() {
                         </SelectPopup>
                       </Select>
                     </label>
+                  </div>
+                  <div className="grid gap-1.5">
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void organizeProject(member, { pinned: !member.pinnedAt })}
+                      >
+                        <PinIcon />
+                        {member.pinnedAt ? "Unpin project" : "Pin project"}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void organizeProject(member, { archived: true })}
+                      >
+                        <ArchiveIcon />
+                        Archive project
+                      </Button>
+                    </div>
+                    <p className="text-sm text-muted-foreground">
+                      Archiving hides this project's threads. Running work continues. Restore the
+                      project from the sidebar project filter.
+                    </p>
                   </div>
                   {projectActionsTarget.memberProjects.length > 1 ? (
                     <div className="flex justify-end">

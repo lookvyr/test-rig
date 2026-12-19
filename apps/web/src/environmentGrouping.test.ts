@@ -51,6 +51,29 @@ function makeProject(overrides: Partial<Project> = {}): Project {
 }
 
 describe("environment grouping", () => {
+  it("hides archived checkouts without losing an active copy or its pin in a group", () => {
+    const at = "2026-10-01T00:00:00.000Z";
+    const primary = makeProject({ repositoryIdentity });
+    const remote = makeProject({
+      id: ProjectId.make("other"),
+      environmentId: remoteEnvironmentId,
+      repositoryIdentity,
+      pinnedAt: at,
+    });
+    const snapshots = (projects: Project[]) =>
+      buildSidebarProjectSnapshots({
+        projects,
+        settings: defaultGroupingSettings,
+        primaryEnvironmentId,
+        resolveEnvironmentLabel: () => null,
+      });
+    expect(snapshots([primary, remote])[0]?.pinnedAt).toBe(at);
+    expect(snapshots([primary, { ...remote, archivedAt: at }])[0]?.memberProjectRefs).toEqual([
+      { environmentId: primaryEnvironmentId, projectId: primary.id },
+    ]);
+    expect(snapshots([{ ...primary, archivedAt: at }])).toEqual([]);
+  });
+
   it("groups matching repository identities across environments", () => {
     const primary = makeProject({ repositoryIdentity });
     const remote = makeProject({

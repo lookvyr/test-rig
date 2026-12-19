@@ -9,7 +9,7 @@
  *
  * @module ManagedProjectFolders
  */
-import { CommandId, ProjectId, type ThreadId } from "@t3tools/contracts";
+import { CommandId, ProjectId, type ProjectAddedFolder, type ThreadId } from "@t3tools/contracts";
 import { newProjectFolderName } from "@t3tools/shared/path";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -96,6 +96,9 @@ export class ManagedProjectFolders extends Context.Service<
   {
     /** The Scratch folder, or None when this environment does not offer one. */
     readonly scratchRoot: Effect.Effect<Option.Option<string>>;
+    readonly isScratchProject: (
+      projectId: ProjectId,
+    ) => Effect.Effect<boolean, ProjectService.ProjectOperationError>;
     /** Finds or creates the Scratch project and (re)creates its folder. */
     readonly ensureScratchProject: Effect.Effect<{ readonly projectId: ProjectId }, ScratchError>;
     /**
@@ -117,7 +120,10 @@ export class ManagedProjectFolders extends Context.Service<
      * why in `commitError`. The folder is removed when the create fails or is
      * cancelled before the project exists, never once another project owns it.
      */
-    readonly createNamedProject: (input: { readonly name: string }) => Effect.Effect<
+    readonly createNamedProject: (input: {
+      readonly name: string;
+      readonly trackedFolders?: ReadonlyArray<ProjectAddedFolder>;
+    }) => Effect.Effect<
       {
         readonly projectId: ProjectId;
         readonly workspaceRoot: string;
@@ -328,22 +334,30 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const isScratchProject = (projectId: ProjectId, root: string) =>
-    projects.getById(projectId).pipe(
-      Effect.map(
-        Option.exists((project) => path.resolve(project.workspaceRoot) === path.resolve(root)),
-      ),
-      // An unreadable project is not Scratch; the launch reports its own
-      // project lookup failure.
-      Effect.orElseSucceed(() => false),
-    );
+  // Protect the reserved folder even when the Git availability probe fails.
+  // Never treat an unreadable project as safe to delete.
+  const isScratchProject: ManagedProjectFolders["Service"]["isScratchProject"] = (projectId) =>
+    projects
+      .getById(projectId)
+      .pipe(
+        Effect.map(
+          Option.exists(
+            (project) =>
+              path.relative(
+                path.resolve(config.baseDir, "scratch"),
+                path.resolve(project.workspaceRoot),
+              ) === "",
+          ),
+        ),
+      );
 
   const folderForThread: ManagedProjectFolders["Service"]["folderForThread"] = Effect.fn(
     "ManagedProjectFolders.folderForThread",
   )(function* (input) {
     const root = yield* scratchRoot;
     if (Option.isNone(root)) return Option.none();
-    if (!(yield* isScratchProject(input.projectId, root.value))) return Option.none();
+    if (!(yield* isScratchProject(input.projectId).pipe(Effect.orElseSucceed(() => false))))
+      return Option.none();
     const date = DateTime.formatIso(yield* DateTime.now).slice(0, 10);
     const words = folderWords(input.text);
     const id = input.threadId.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -474,6 +488,7 @@ const make = Effect.gen(function* () {
         projectId: ProjectId.make(id),
         title: input.name,
         workspaceRoot,
+        ...(input.trackedFolders === undefined ? {} : { trackedFolders: input.trackedFolders }),
       })
       .pipe(
         // A rejected create leaves the folder unused, so remove it. An
@@ -500,6 +515,7 @@ const make = Effect.gen(function* () {
 
   return ManagedProjectFolders.of({
     scratchRoot,
+    isScratchProject,
     ensureScratchProject,
     folderForThread,
     namedProjectsRoot,

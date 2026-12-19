@@ -70,9 +70,12 @@ export function buildSidebarProjectSnapshots(input: {
   // env" so callers that don't care about the distinction get the
   // legacy behavior.
   isDesktopLocalEnvironment?: (environmentId: EnvironmentId) => boolean;
+  includeArchived?: boolean;
 }): SidebarProjectSnapshot[] {
   return buildProjectGroups({
-    projects: input.projects,
+    projects: input.includeArchived
+      ? input.projects
+      : input.projects.filter((project) => project.archivedAt == null),
     settings: input.settings,
     preferredEnvironmentId: input.primaryEnvironmentId,
   }).map((group): SidebarProjectSnapshot => {
@@ -109,8 +112,10 @@ export function buildSidebarProjectSnapshots(input: {
       remoteMembers.length > 0 &&
       remoteMembers.every((member) => isDesktopLocal(member.environmentId));
 
+    const pinnedMember = members.find((member) => member.pinnedAt != null);
     return {
       ...representative,
+      ...(pinnedMember ? { pinnedAt: pinnedMember.pinnedAt } : {}),
       projectKey: group.key,
       displayName: group.label,
       groupedProjectCount: members.length,

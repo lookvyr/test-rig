@@ -64,6 +64,8 @@ const serviceFor = (project: { workspaceRoot: string; addedFolders?: ReadonlyArr
                   projectIcon: null,
                   scripts: [],
                   addedFolders: project.addedFolders ?? [],
+                  pinnedAt: null,
+                  archivedAt: null,
                   createdAt: "2026-11-25T00:00:00.000Z",
                   updatedAt: "2026-11-25T00:00:00.000Z",
                   deletedAt: null,

@@ -334,6 +334,8 @@ it.effect.each(["child completion", "scheduled message", "user steering"] as con
                                 projectIcon: null,
                                 scripts: [],
                                 addedFolders: [],
+                                pinnedAt: null,
+                                archivedAt: null,
                                 createdAt: "2026-10-06T00:00:00Z",
                                 updatedAt: "2026-10-06T00:00:00Z",
                                 deletedAt: null,

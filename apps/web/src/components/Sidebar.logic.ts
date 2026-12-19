@@ -43,6 +43,8 @@ export function resolveFirstSidebarShelf(
 
 type SidebarProject = {
   id: string;
+  pinnedAt?: string | null | undefined;
+  archivedAt?: string | null | undefined;
   title: string;
   createdAt?: string | undefined;
   updatedAt?: string | undefined;
@@ -894,17 +896,17 @@ function sortProjectsByActivity<TProject extends SidebarProject>(
   getProjectThreads: (project: TProject) => readonly ThreadSortInput[],
   compareTies: (left: TProject, right: TProject) => number,
 ): TProject[] {
-  if (sortOrder === "manual") {
-    return [...projects];
-  }
-
-  return [...projects].toSorted((left, right) => {
-    const rightTimestamp = getProjectSortTimestamp(right, getProjectThreads(right), sortOrder);
-    const leftTimestamp = getProjectSortTimestamp(left, getProjectThreads(left), sortOrder);
-    const byTimestamp =
-      rightTimestamp === leftTimestamp ? 0 : rightTimestamp > leftTimestamp ? 1 : -1;
-    return byTimestamp || compareTies(left, right);
-  });
+  return projects
+    .filter((project) => project.archivedAt == null)
+    .sort((left, right) => {
+      const byPin = Number(right.pinnedAt != null) - Number(left.pinnedAt != null);
+      if (byPin !== 0 || sortOrder === "manual") return byPin;
+      const rightTimestamp = getProjectSortTimestamp(right, getProjectThreads(right), sortOrder);
+      const leftTimestamp = getProjectSortTimestamp(left, getProjectThreads(left), sortOrder);
+      const byTimestamp =
+        rightTimestamp === leftTimestamp ? 0 : rightTimestamp > leftTimestamp ? 1 : -1;
+      return byTimestamp || compareTies(left, right);
+    });
 }
 
 export function sortProjectsForSidebar<

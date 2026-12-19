@@ -40,11 +40,13 @@ import * as WorkspaceFolders from "../../../workspace/WorkspaceFolders.ts";
 function projectFailure(error: Project.ProjectServiceError) {
   if (error._tag === "ProjectOperationError") return unavailable();
   const message =
-    error._tag === "ProjectNotFoundError"
-      ? "The project was not found."
-      : error._tag === "ProjectConflictError"
-        ? "The workspace is already registered to a project."
-        : "The project is not empty; force=true is required to delete it.";
+    error._tag === "ProjectInvalidError"
+      ? error.message
+      : error._tag === "ProjectNotFoundError"
+        ? "The project was not found."
+        : error._tag === "ProjectConflictError"
+          ? "The workspace is already registered to a project."
+          : "The project is not empty; force=true is required to delete it.";
   return new OrchestratorMcpFailure({ code: "invalid_request", message });
 }
 
@@ -320,22 +322,25 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
   t3_project_create: ({ workspaceRoot, ...input }) =>
     Effect.gen(function* () {
       const projects = yield* mutation;
+      if (input.defaultModelSelection != null) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Set defaultModelSelection after creation with t3_project_update.",
+        });
+      }
       if (workspaceRoot === undefined) {
-        // Project creation records no model default (only an update does), so
-        // reject what this mode would otherwise drop silently.
-        if (
-          input.scripts !== undefined ||
-          input.createWorkspaceRootIfMissing !== undefined ||
-          input.defaultModelSelection !== undefined
-        )
+        if (input.scripts !== undefined || input.createWorkspaceRootIfMissing !== undefined)
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message:
-              "A project started from its title takes only a title; set scripts or defaultModelSelection afterwards with t3_project_update.",
+              "A project started from its title accepts a title and optional trackedFolders. Set scripts or defaultModelSelection afterwards with t3_project_update.",
           });
         const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
         const created = yield* folders
-          .createNamedProject({ name: input.title })
+          .createNamedProject({
+            name: input.title,
+            ...(input.trackedFolders === undefined ? {} : { trackedFolders: input.trackedFolders }),
+          })
           .pipe(
             Effect.mapError(
               (error) =>
@@ -371,16 +376,23 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
   t3_project_update: ({ scripts, ...input }) =>
     Effect.gen(function* () {
       const projects = yield* mutation;
-      // Actions live in settings now; the project's own list is no longer read.
-      if (scripts !== undefined) yield* saveProjectScripts(input.projectId, scripts);
       const updated = yield* projects
         .update({ ...input, commandId: yield* newCommandId() })
         .pipe(Effect.mapError(projectFailure));
+      // Invalid folder changes must not alter action settings.
+      if (scripts !== undefined) yield* saveProjectScripts(input.projectId, scripts);
       return yield* withResolvedScripts(updated);
     }),
   t3_project_delete: (input) =>
     Effect.gen(function* () {
       const projects = yield* mutation;
+      const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+      if (yield* folders.isScratchProject(input.projectId).pipe(Effect.mapError(unavailable))) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Scratch is a built-in project. It cannot be deleted through MCP.",
+        });
+      }
       return yield* projects
         .delete({ ...input, commandId: yield* newCommandId() })
         .pipe(Effect.mapError(projectFailure));

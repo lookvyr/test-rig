@@ -18,29 +18,34 @@ type ProjectGroup = Pick<
 export function resolveSidebarProjectScope<Group extends ProjectGroup>(
   groups: readonly Group[],
   keys: readonly string[],
+  hasArchivedProjects = false,
 ) {
   const selected = new Set(keys);
   const scopedProjectGroups = groups.filter((group) => selected.has(group.projectKey));
   const projectScopeKeys = scopedProjectGroups.map((group) => group.projectKey).sort();
-  const refs = scopedProjectGroups.flatMap((group) => group.memberProjectRefs);
+  // Exclude archived projects even with All projects selected. History queries
+  // need the same filter as live rows, including when every project is hidden.
+  const restricted = scopedProjectGroups.length > 0 || hasArchivedProjects;
+  const visibleGroups = scopedProjectGroups.length > 0 ? scopedProjectGroups : groups;
+  const refs = restricted ? visibleGroups.flatMap((group) => group.memberProjectRefs) : [];
+  const visibleProjectKeys = restricted ? new Set(refs.map(scopedProjectKey)) : null;
   const projects = new Map<EnvironmentId, ProjectId[]>();
   for (const { environmentId, projectId } of refs) {
     const ids = projects.get(environmentId);
     if (ids) ids.push(projectId);
     else projects.set(environmentId, [projectId]);
   }
-  const projectIdsByEnvironment =
-    scopedProjectGroups.length === 0
-      ? undefined
-      : Object.fromEntries(
-          [...projects.keys()].sort().map((id) => [id, projects.get(id)!.sort()] as const),
-        );
+  const projectIdsByEnvironment = !restricted
+    ? undefined
+    : Object.fromEntries(
+        [...projects.keys()].sort().map((id) => [id, projects.get(id)!.sort()] as const),
+      );
   return {
     projectScopeKeys,
     scopedProjectGroups,
     scopedProjectGroup: scopedProjectGroups.length === 1 ? scopedProjectGroups[0]! : null,
-    scopedProjectKeys:
-      scopedProjectGroups.length === 0 ? null : new Set(refs.map(scopedProjectKey)),
+    scopedProjectKeys: scopedProjectGroups.length === 0 ? null : visibleProjectKeys,
+    visibleProjectKeys,
     projectIdsByEnvironment,
     // Keep the shelf page and bulk selection when an unrelated project moves in the menu.
     projectScopeKey: JSON.stringify([projectScopeKeys, projectIdsByEnvironment]),
@@ -60,12 +65,18 @@ export function resolveScopedNewThreadProjectRef(
   );
 }
 
-export function useSidebarProjectScope(groups: readonly SidebarProjectSnapshot[]) {
+export function useSidebarProjectScope(
+  groups: readonly SidebarProjectSnapshot[],
+  hasArchivedProjects = false,
+) {
   const [keys, setProjectScopeKeys] = useLocalStorage(
     PROJECT_SCOPE_KEY,
     ALL_PROJECTS,
     ProjectScopeKeys,
   );
-  const scope = useMemo(() => resolveSidebarProjectScope(groups, keys), [groups, keys]);
+  const scope = useMemo(
+    () => resolveSidebarProjectScope(groups, keys, hasArchivedProjects),
+    [groups, keys, hasArchivedProjects],
+  );
   return { ...scope, setProjectScopeKeys };
 }

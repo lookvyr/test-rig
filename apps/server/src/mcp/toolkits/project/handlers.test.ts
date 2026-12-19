@@ -202,6 +202,8 @@ it.effect("starts a project from just a title when workspaceRoot is omitted", ()
     } as OrchestrationV2ThreadShell;
     const named: Array<string> = [];
     const registered: Array<string> = [];
+    const trackedFolders = [{ path: "/docs", name: "Docs" }];
+    const deleted: Array<ProjectId> = [];
     const createdProject = {
       id: createdProjectId,
       title: "Pinball Stats",
@@ -230,7 +232,13 @@ it.effect("starts a project from just a title when workspaceRoot is omitted", ()
         create: (input) =>
           Effect.sync(() => {
             registered.push(input.workspaceRoot);
+            expect(input.trackedFolders).toEqual(trackedFolders);
             return { ...createdProject, id: input.projectId, workspaceRoot: input.workspaceRoot };
+          }),
+        delete: (input) =>
+          Effect.sync(() => {
+            deleted.push(input.projectId);
+            return createdProject;
           }),
         getById: (projectId) =>
           Effect.succeed(
@@ -240,9 +248,11 @@ it.effect("starts a project from just a title when workspaceRoot is omitted", ()
       ServerSettings.layerTest(),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
         namedProjectsRoot: "/projects",
+        isScratchProject: (projectId) => Effect.succeed(projectId === caller.projectId),
         createNamedProject: (input) =>
           Effect.sync(() => {
             named.push(input.name);
+            expect(input.trackedFolders).toEqual(trackedFolders);
             return {
               projectId: createdProjectId,
               workspaceRoot: createdProject.workspaceRoot,
@@ -263,7 +273,7 @@ it.effect("starts a project from just a title when workspaceRoot is omitted", ()
         .handle("t3_project_create", params)
         .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
 
-    const result = yield* handle({ title: "Pinball Stats" });
+    const result = yield* handle({ title: "Pinball Stats", trackedFolders });
     expect(result.at(-1)?.result).toMatchObject({
       id: createdProjectId,
       workspaceRoot: "/projects/pinball-stats",
@@ -272,8 +282,25 @@ it.effect("starts a project from just a title when workspaceRoot is omitted", ()
     expect(named).toEqual(["Pinball Stats"]);
 
     // A path still registers that folder, and never makes a named project.
-    yield* handle({ title: "Existing", workspaceRoot: "/work/existing" });
+    yield* handle({ title: "Existing", workspaceRoot: "/work/existing", trackedFolders });
+    const invalidDefault = yield* handle({
+      title: "Invalid",
+      workspaceRoot: "/work/model",
+      defaultModelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
+    });
+    expect(invalidDefault.at(-1)?.result).toMatchObject({ code: "invalid_request" });
     expect(registered).toEqual(["/work/existing"]);
+
+    const remove = (projectId: ProjectId) =>
+      toolkit
+        .handle("t3_project_delete", { projectId, force: true })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    expect((yield* remove(caller.projectId)).at(-1)?.result).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("Scratch"),
+    });
+    yield* remove(createdProjectId);
+    expect(deleted).toEqual([createdProjectId]);
 
     // Fields this mode cannot apply are rejected, not dropped.
     for (const extra of [
