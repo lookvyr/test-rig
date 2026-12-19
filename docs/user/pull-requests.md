@@ -172,7 +172,8 @@ Unlinking keeps repeated updates from that command from restoring the link.
 ## Asking an agent to work with GitHub
 
 With GitHub enabled, an agent can list PRs for the thread's project and read
-changes, reviews, checks and workflow artifact details. Try asking “What caused
+changes, reviews, checks and GitHub PR reports. Ask for a report by name or
+number to read its text. Try asking “What caused
 CI to fail on PR #42?” The agent can inspect available GitHub Actions logs
 without rerunning anything. Rerunning a failed job uses CI minutes and requires
 approval. A rerun puts the checks back under observation on an active watch.

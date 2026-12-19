@@ -160,6 +160,7 @@ export interface Options {
   readonly store?: ReviewGuideStore["Service"];
   readonly generate?: WriteReviewGuide;
   readonly stopGuide?: boolean;
+  readonly headers?: Readonly<Record<string, string>>;
   readonly issues?: ReadonlyArray<ThreadIssueLink>;
   readonly git?: (args: ReadonlyArray<string>) => string;
   readonly disabled?: boolean;
@@ -340,7 +341,7 @@ export function dependencies(options: Options = {}) {
           const value = options.api?.(input) ?? {};
           return {
             status: 200,
-            headers: {},
+            headers: options.headers ?? {},
             body: typeof value === "string" ? value : encodeFixture(value),
             invalidUtf8: false,
             truncated: false,

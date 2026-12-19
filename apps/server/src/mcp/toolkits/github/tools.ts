@@ -118,12 +118,17 @@ export const ReadPullInput = Schema.Struct({
     ),
   ),
   includeResolved: Schema.optional(Schema.Boolean),
-  artifact: Schema.optional(Schema.Union([PositiveInt, TrimmedNonEmptyString])),
+  artifact: Schema.optional(
+    Schema.Union([PositiveInt, TrimmedNonEmptyString.check(Schema.isMaxLength(500))]).annotate({
+      description:
+        "Read the bounded report body by number or first exact name. Use artifacts.nextCursor for later pages.",
+    }),
+  ),
   cursor,
 });
 const read = Tool.make("pull_request_read", {
   description:
-    "Read a GitHub PR, the current head, checks and unresolved review count. Optionally request body, checks, review threads, comments, diff, stack or Actions artifact metadata. Use each section’s nextCursor with only that section selected.",
+    "Read a GitHub PR, the current head, checks and unresolved review count. Optionally request body, checks, review threads, comments, diff, stack or GitHub PR artifact metadata. Use each section’s nextCursor with only that section selected.",
   parameters: ReadPullInput,
   success: Schema.Struct({
     ...identity,
@@ -179,11 +184,11 @@ const read = Tool.make("pull_request_read", {
           Schema.Struct({
             number: PositiveInt,
             name: Schema.String,
-            runId: PositiveInt,
-            commitSha: Schema.String,
+            type: Schema.String,
+            commitSha: Schema.NullOr(Schema.String),
             updatedAt: Schema.String,
-            expired: Schema.Boolean,
-            url: Schema.String,
+            body: Schema.optional(Schema.String),
+            truncated: Schema.optional(Schema.Boolean),
           }),
         ),
         ...page,

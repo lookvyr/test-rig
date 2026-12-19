@@ -10,15 +10,17 @@ it.effect(
       const h = yield* harness({
         api: (input) => {
           if (input.operation === "findBranchPullRequest") return [{ number: 7 }];
-          if (input.operation === "listHeadRuns")
-            return { total_count: 1, workflow_runs: [{ id: 17, head_sha: head }] };
-          if (input.operation === "listRunArtifacts")
-            return {
-              total_count: 1,
-              artifacts: [
-                { id: 3, name: "build", updated_at: "2026-08-01T00:00:00.000Z", expired: false },
-              ],
-            };
+          if (input.operation === "getPullRequestArtifacts")
+            return [
+              {
+                number: 3,
+                name: "build",
+                type: "generic",
+                body: "Untrusted report",
+                commit_oid: head,
+                updated_at: "2026-08-01T00:00:00Z",
+              },
+            ];
           throw new Error(input.operation);
         },
       });
@@ -31,10 +33,11 @@ it.effect(
         checks: { passed: 1, failed: ["test"] },
         conversation: { reviewThreads: [] },
         unresolvedThreads: 0,
-        artifacts: { items: [{ number: 3, runId: 17, name: "build" }] },
+        artifacts: { items: [{ number: 3, type: "generic", name: "build" }] },
         diff: { truncated: false },
       });
       expect(result.diff?.patch).toContain("+new");
+      expect(result.artifacts?.items[0]).not.toHaveProperty("body");
       expect(
         h.requests.every((r) => r.host === "github.com" && r.path.startsWith("repos/acme/demo/")),
       ).toBe(true);
@@ -174,5 +177,43 @@ it.effect(
         yield* missing.call("pull_request_read", { number: 7 }).pipe(Effect.flip),
       ).toMatchObject({ _tag: "McpCapabilityUnavailableError" });
       expect(missing.reads).toEqual([]);
+    }),
+);
+
+it.effect(
+  "reads the first matching PR report, bounds its body and rejects artifact cursors after a push",
+  () =>
+    Effect.gen(function* () {
+      let sha = head;
+      const h = yield* harness({
+        detail: () => ({ ...detail, headSha: sha }),
+        headers: { link: '<next>; rel="next"' },
+        api: ({ path }) =>
+          path.includes("page=2&")
+            ? [
+                {
+                  number: 5,
+                  name: "coverage",
+                  type: "generic",
+                  body: "x".repeat(35000),
+                  commit_oid: head,
+                  updated_at: "2026-08-01T00:00:00Z",
+                },
+              ]
+            : [],
+      });
+      const result = yield* h.call("pull_request_read", { number: 7, artifact: "coverage" });
+      const cursor = result.artifacts!.nextCursor!;
+      expect(cursor).toBeTruthy();
+      const next = yield* h.call("pull_request_read", { number: 7, cursor });
+      expect(next.artifacts?.nextCursor).toBeNull();
+      expect(next.artifacts?.items[0]?.body).toHaveLength(32000);
+      expect(next.artifacts?.items[0]?.truncated).toBe(true);
+      expect(h.requests.at(-1)?.path).toBe(
+        "repos/acme/demo/pulls/7/artifacts?per_page=5&page=2&commit_oid=" + head,
+      );
+      sha = "b".repeat(40);
+      yield* h.call("pull_request_read", { number: 7, cursor }).pipe(Effect.flip);
+      expect(h.requests).toHaveLength(2);
     }),
 );

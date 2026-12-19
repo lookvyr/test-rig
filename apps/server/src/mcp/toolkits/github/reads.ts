@@ -2,6 +2,7 @@ import { type PullRequestActivity, type PullRequestCheck, PositiveInt } from "@t
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import { GitHubApi } from "../../../sourceControl/GitHubApi.ts";
 import { PullRequestService } from "../../../pullRequest/PullRequestService.ts";
 import { requireGitHubEnabled } from "./access.ts";
 import {
@@ -9,7 +10,9 @@ import {
   failed,
   gitHubContext,
   invalid,
-  json,
+  decode,
+  gitHubFailure,
+  staleHead,
   readPull,
   type Repository,
 } from "./client.ts";
@@ -63,86 +66,104 @@ export const listPulls = Effect.fn("GitHubTools.listPulls")(function* (
   };
 });
 
-const runs = json(
-  Schema.Struct({
-    total_count: Schema.Int,
-    workflow_runs: Schema.Array(Schema.Struct({ id: PositiveInt, head_sha: Schema.String })),
-  }),
-);
-const artifacts = json(
-  Schema.Struct({
-    total_count: Schema.Int,
-    artifacts: Schema.Array(
+const artifactPage = decode(
+  Schema.fromJsonString(
+    Schema.Array(
       Schema.Struct({
-        id: PositiveInt,
+        number: PositiveInt,
         name: Schema.String,
+        type: Schema.String,
+        body: Schema.String,
+        commit_oid: Schema.NullOr(Schema.String),
         updated_at: Schema.String,
-        expired: Schema.Boolean,
       }),
     ),
+  ),
+);
+const artifactCursor = Schema.fromJsonString(
+  Schema.Struct({
+    number: PositiveInt,
+    headSha: Schema.String,
+    page: PositiveInt.check(Schema.isLessThanOrEqualTo(1000000)),
+    artifact: Schema.optional(Schema.Union([PositiveInt, Schema.String])),
   }),
 );
+const encodeCursor = Schema.encodeSync(artifactCursor);
+const decodeCursor = Schema.decodeUnknownEffect(artifactCursor);
 
 const readArtifacts = Effect.fn("GitHubTools.readArtifacts")(function* (
   repo: Repository,
+  number: number,
   headSha: string,
   input: typeof ReadPullInput.Type,
 ) {
-  // A two-part cursor advances through runs, then through a large run's artifact pages.
-  const match = /^artifacts:(\d{1,6}):(\d{1,6})$/u.exec(input.cursor ?? "artifacts:1:1");
-  if (!match || !Number(match[1]) || !Number(match[2]))
-    return yield* invalid("Invalid artifact cursor.");
-  let runOffset = Number(match[1]);
-  let page = Number(match[2]);
-  const result = yield* runs(
-    repo,
-    "listHeadRuns",
-    `actions/runs?head_sha=${headSha}&per_page=10&page=${Math.floor((runOffset - 1) / 10) + 1}`,
-  );
-  const items: Array<{
-    number: number;
-    name: string;
-    runId: number;
-    commitSha: string;
-    updatedAt: string;
-    expired: boolean;
-    url: string;
-  }> = [];
-  for (const run of result.workflow_runs.slice((runOffset - 1) % 10)) {
-    if (run.head_sha !== headSha)
-      return yield* failed("GitHub returned a run from another revision.");
-    const batch = yield* artifacts(
-      repo,
-      "listRunArtifacts",
-      `actions/runs/${run.id}/artifacts?per_page=50&page=${page}`,
+  let page = 1;
+  let selector = input.artifact;
+  if (input.cursor !== undefined) {
+    if (!input.cursor.startsWith("artifacts:"))
+      return yield* invalid("Invalid PR artifact cursor.");
+    const cursor = yield* decodeCursor(input.cursor.slice("artifacts:".length)).pipe(
+      Effect.mapError(() => invalid("Invalid PR artifact cursor.")),
     );
-    for (const item of batch.artifacts) {
-      if (
-        input.artifact !== undefined &&
-        input.artifact !== item.name &&
-        input.artifact !== item.id
-      )
-        continue;
-      items.push({
-        number: item.id,
-        name: item.name,
-        runId: run.id,
-        commitSha: headSha,
-        updatedAt: item.updated_at,
-        expired: item.expired,
-        url: `https://${repo.host}/${repo.repository}/actions/runs/${run.id}/artifacts/${item.id}`,
-      });
-    }
-    if (batch.total_count > page * 50) {
-      page++;
-      break;
-    }
-    runOffset++;
-    page = 1;
-    if (items.length >= 50) break;
+    if (cursor.number !== number || cursor.headSha !== headSha) return yield* staleHead();
+    if (selector !== undefined && cursor.artifact !== selector)
+      return yield* invalid("The selected artifact changed.");
+    page = cursor.page;
+    selector = cursor.artifact;
   }
-  const more = result.workflow_runs.length > 0 && runOffset <= result.total_count;
-  return { items, nextCursor: more ? `artifacts:${runOffset}:${page}` : null, truncated: more };
+  yield* requireGitHubEnabled;
+  // PR reports have a number, type and text body. They are separate from
+  // the downloadable archives of an Actions workflow run.
+  const result = yield* (yield* GitHubApi)
+    .rest({
+      host: repo.host,
+      operation: "getPullRequestArtifacts",
+      path: `repos/${repo.repository}/pulls/${number}/artifacts?per_page=5&page=${page}&commit_oid=${headSha}`,
+      maxResponseBytes: 64 * 1024 * 1024,
+    })
+    .pipe(Effect.result);
+  if (result._tag === "Failure") {
+    const error = result.failure;
+    if (
+      error._tag === "GitHubApiNotFoundError" ||
+      (error._tag === "GitHubApiResponseError" && error.status === 403)
+    )
+      return undefined;
+    return yield* gitHubFailure(error);
+  }
+  const response = result.success;
+  if (response.truncated || response.invalidUtf8)
+    return yield* failed("GitHub returned an unreadable PR artifact page.");
+  const rows = yield* artifactPage(response.body);
+  if (rows.some((item) => item.commit_oid !== null && item.commit_oid !== headSha))
+    return yield* staleHead();
+  const selected =
+    selector === undefined
+      ? rows
+      : rows.filter((row) => row.number === selector || row.name === selector).slice(0, 1);
+  const items = selected.map((item) => ({
+    number: item.number,
+    name: item.name,
+    type: item.type,
+    commitSha: item.commit_oid,
+    updatedAt: item.updated_at,
+    ...(selector === undefined
+      ? {}
+      : {
+          body: item.body.slice(0, 32000).toWellFormed(),
+          truncated: item.body.length > 32000,
+        }),
+  }));
+  const more =
+    response.headers.link?.includes('rel="next"') === true &&
+    (selector === undefined || items.length === 0);
+  return {
+    items,
+    truncated: more,
+    nextCursor: more
+      ? "artifacts:" + encodeCursor({ number, headSha, page: page + 1, artifact: selector })
+      : null,
+  };
 });
 
 function checkSummary(checks: ReadonlyArray<PullRequestCheck>) {
@@ -186,7 +207,10 @@ export const readPullRequest = Effect.fn("GitHubTools.readPullRequest")(function
   const ctx = yield* gitHubContext(false, input);
   const include = input.include ?? [];
   const discussion = include.includes("threads") || include.includes("comments");
-  const wantsArtifacts = include.includes("artifacts") || input.artifact !== undefined;
+  const wantsArtifacts =
+    include.includes("artifacts") ||
+    input.artifact !== undefined ||
+    input.cursor?.startsWith("artifacts:") === true;
   if (
     input.cursor &&
     [discussion, wantsArtifacts, include.includes("diff")].filter(Boolean).length !== 1
@@ -211,7 +235,7 @@ export const readPullRequest = Effect.fn("GitHubTools.readPullRequest")(function
         .pipe(Effect.mapError(() => failed("GitHub could not read this PR stack.")))
     : undefined;
   const files = wantsArtifacts
-    ? yield* readArtifacts(ctx.repo, yield* currentHead(detail), input)
+    ? yield* readArtifacts(ctx.repo, pr.number, yield* currentHead(detail), input)
     : undefined;
   return {
     ...pr,
