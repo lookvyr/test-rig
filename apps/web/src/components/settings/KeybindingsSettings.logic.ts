@@ -273,6 +273,7 @@ export function commandLabel(command: KeybindingCommand): string {
   if (command === "terminal.nextGroup") return "Terminal: Next Tab";
   if (command === "diff.toggle") return "Review: Toggle";
   if (command === "threadPanel.toggle") return "Thread Details: Toggle";
+  if (command === "thread.toggleRead") return "Thread: Toggle Read/Unread";
   if (command === "view.reopenClosed") return "Reopen Closed View";
   const raw = String(command);
   if (raw.startsWith("script.") && raw.endsWith(".run")) {

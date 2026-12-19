@@ -1,7 +1,13 @@
-import { openLinkThreadPullRequest } from "../components/LinkThreadPullRequestDialog";
-import { requestCustomSnooze } from "../components/CustomSnoozeDialog";
-import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
-import { scopeProjectRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { useRouter } from "@tanstack/react-router";
+import {
+  scopeProjectRef,
+  scopedThreadKey,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
+import {
+  threadRuntimeCanArchive,
+  type EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/models";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
@@ -9,13 +15,17 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  canSettle,
   canSnooze,
   effectiveSnoozed,
-  type ChangeRequestStateLike,
+  threadWokeAt,
+  type SnoozePreset,
 } from "@t3tools/client-runtime/state/thread-settled";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
 import { useCallback } from "react";
-
+import { requestCustomSnooze } from "../components/CustomSnoozeDialog";
+import { openLinkThreadPullRequest } from "../components/LinkThreadPullRequestDialog";
+import { hasUnseenCompletion } from "../components/Sidebar.logic";
 import {
   pickSnoozePreset,
   resolveSnoozePresets,
@@ -23,22 +33,24 @@ import {
 } from "../components/Sidebar.snooze";
 import {
   buildThreadActionMenuItems,
+  canMarkLatestRunUnread,
+  hasEnabledThreadAction,
   type ThreadActionMenuId,
+  type ThreadActionState,
 } from "../components/threadActionMenu.logic";
+import { readHeaderControls, readSidebarControls } from "../components/threadMenuControls";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
+import { shortcutLabelForCommand } from "../keybindings";
+import { readLocalApi } from "../localApi";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { readProject, readThreadShell } from "../state/entities";
+import { environmentServerConfigsAtom, primaryServerKeybindingsAtom } from "../state/server";
+import { readEnvironmentScope } from "../state/session";
 import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
-import {
-  readEnvironmentSupportsPinning,
-  readEnvironmentSupportsAutoSettleOptOut,
-  readEnvironmentSupportsSettlement,
-  readEnvironmentSupportsSnooze,
-  readEnvironmentSupportsTitleRegeneration,
-  readThreadShell,
-} from "../state/entities";
-import { readLocalApi } from "../localApi";
+import { resolveThreadRouteRef } from "../threadRoutes";
 import { useUiStateStore } from "../uiStateStore";
-import { useCopyToClipboard } from "./useCopyToClipboard";
+import { writeTextToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
 import { useThreadActions } from "./useThreadActions";
@@ -53,104 +65,164 @@ function failureToast(title: string, error: unknown) {
   );
 }
 
+async function reportFailure(title: string, promise: Promise<AtomCommandResult<unknown, unknown>>) {
+  const result = await promise;
+  if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+    failureToast(title, squashAtomCommandFailure(result));
+  }
+}
+
+async function copyValue(name: string, value: string | null) {
+  if (!value) return;
+  const copied = await settlePromise(() => writeTextToClipboard(value, name.toLowerCase()));
+  if (copied._tag === "Failure") {
+    failureToast(`Failed to copy ${name.toLowerCase()}`, squashAtomCommandFailure(copied));
+  } else if (copied.value) {
+    toastManager.add({ type: "success", title: `${name} copied`, description: value });
+  }
+}
+
+export async function resolveSnoozeChoice(action: string, presets: ReadonlyArray<SnoozePreset>) {
+  return action === "snooze:custom"
+    ? requestCustomSnooze()
+    : pickSnoozePreset(presets, action.slice("snooze:".length));
+}
+
+export function readThreadActionState(
+  thread: EnvironmentThreadShell,
+  now: string,
+): ThreadActionState {
+  const config = appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId);
+  const capabilities = config?.environment.capabilities;
+  const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+  const lastVisitedAt = useUiStateStore.getState().threadLastVisitedAtById[key];
+  return {
+    canOperate: readEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope),
+    isPinned: thread.pinnedAt != null,
+    isSettled: thread.settledAt != null || thread.settledOverride === "settled",
+    canSettleNow: canSettle(thread, { now }),
+    isSnoozed: effectiveSnoozed(thread, { now }),
+    canSnoozeNow: canSnooze(thread, { now }),
+    isRegeneratingTitle: thread.titleRegeneration != null,
+    canToggleRead: canMarkLatestRunUnread(thread),
+    isUnread: hasUnseenCompletion({ ...thread, lastVisitedAt }),
+    supports: {
+      settlement: capabilities?.threadSettlement === true,
+      autoSettleOptOut: capabilities?.threadAutoSettleOptOut === true,
+      pinning: capabilities?.threadPinning === true,
+      snooze: capabilities?.threadSnooze === true,
+      titleRegeneration: capabilities?.threadTitleRegeneration === true,
+      github: config?.settings.sourceControlProviders.github === true,
+    },
+  };
+}
+
+/** Keep the timer wake acknowledged when explicitly marking a completion read. */
+function toggleThreadRead(thread: EnvironmentThreadShell) {
+  if (!canMarkLatestRunUnread(thread)) return;
+  const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+  const store = useUiStateStore.getState();
+  const completedAt = thread.latestRun?.completedAt;
+  if (!completedAt) return;
+  if (hasUnseenCompletion({ ...thread, lastVisitedAt: store.threadLastVisitedAtById[key] })) {
+    const wokeAt = threadWokeAt(thread, { now: new Date().toISOString() });
+    store.markThreadVisited(
+      key,
+      wokeAt && Date.parse(wokeAt) > Date.parse(completedAt) ? wokeAt : completedAt,
+    );
+  } else {
+    store.markThreadUnread(key, completedAt);
+  }
+}
+
+interface ThreadMenuTarget {
+  readonly threadRef: ScopedThreadRef;
+  readonly surface: "sidebar" | "header" | "palette";
+  /** Search results have no inline editor. */
+  readonly renameRow?: (ref: ScopedThreadRef, title: string) => void;
+  readonly isRowVisible?: () => boolean;
+}
+
 /**
- * The per-thread action menu (pin, settle, snooze, rename, copy, delete…) as
- * a self-contained hook, for surfaces other than the sidebar row — today the
- * chat header. Renders through the native context-menu bridge and dispatches
- * through the same mutations the sidebar uses.
- *
- * Unlike the sidebar, settle and snooze here never navigate away: the caller
- * is acting on the thread they are reading, and ChatView's parked-thread
- * banner already offers the way back.
+ * Build from a scoped shell on demand. The menu, palette and sidebar may all
+ * outlive the row that opened them. Recheck both the target and permission
+ * before a mutation, including after a modal or a custom snooze choice.
  */
-export function useThreadActionMenu(input: {
-  readonly threadRef: ScopedThreadRef | null;
-  /** Fallback for "Copy path" when the thread has no worktree. */
-  readonly projectCwd: string | null;
-  /** PR state feeding auto-settle classification, as resolved by the caller. */
-  readonly changeRequestState: ChangeRequestStateLike | null;
-  readonly onStartRename: () => void;
-}) {
-  const { threadRef, projectCwd, onStartRename } = input;
-  const {
-    settleThread,
-    unsettleThread,
-    setThreadAutoSettle,
-    archiveThread,
-    snoozeThread,
-    unsnoozeThread,
-    pinThread,
-    confirmAndUnpinThread: unpinThread,
-    deleteThread,
-  } = useThreadActions();
+export function useThreadActionMenu() {
+  const actions = useThreadActions();
   const updateThreadMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
   const handleNewThread = useNewThreadHandler();
-  const markThreadUnread = useUiStateStore((s) => s.markThreadUnread);
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
-  const { copyToClipboard: copyPathToClipboard } = useCopyToClipboard<{ path: string }>({
-    onCopy: ({ path }) => {
-      toastManager.add({ type: "success", title: "Path copied", description: path });
-    },
-    onError: (error) => failureToast("Failed to copy path", error),
-  });
-  const { copyToClipboard: copyBranchToClipboard } = useCopyToClipboard<{ branch: string }>({
-    target: "branch name",
-    onCopy: ({ branch }) => {
-      toastManager.add({ type: "success", title: "Branch copied", description: branch });
-    },
-    onError: (error) => failureToast("Failed to copy branch", error),
-  });
+  const router = useRouter();
 
-  const openMenu = useCallback(
-    (position: { x: number; y: number }) => {
-      if (threadRef === null) return;
-      void (async () => {
-        const api = readLocalApi();
-        if (!api) return;
-        // Snapshot at open time — the menu is modal, so state read now is
-        // what the user is looking at.
+  const createThreadMenu = useCallback(
+    ({ threadRef, surface, renameRow, isRowVisible }: ThreadMenuTarget) => {
+      const now = new Date();
+      const snoozePresets = resolveSnoozePresets(now, timestampFormat);
+      const key = scopedThreadKey(threadRef);
+      const readTarget = () => {
+        const current = resolveThreadRouteRef(router.state.matches.at(-1)?.params ?? {});
+        const isCurrent = current !== null && scopedThreadKey(current) === key;
+        if (surface !== "sidebar" && !isCurrent) return null;
+        if (isRowVisible && !isRowVisible()) return null;
         const thread = readThreadShell(threadRef);
-        if (!thread) return;
-        const now = new Date();
-        const supports = {
-          settlement: readEnvironmentSupportsSettlement(threadRef.environmentId),
-          autoSettleOptOut: readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
-          snooze: readEnvironmentSupportsSnooze(threadRef.environmentId),
-          pinning: readEnvironmentSupportsPinning(threadRef.environmentId),
-          titleRegeneration: readEnvironmentSupportsTitleRegeneration(threadRef.environmentId),
-        };
-        const isRegeneratingTitle = thread.titleRegeneration != null;
-        const snoozePresets = resolveSnoozePresets(now, timestampFormat);
+        if (!thread || thread.archivedAt != null) return null;
+        const projectRef = scopeProjectRef(threadRef.environmentId, thread.projectId);
+        const project = readProject(projectRef);
+        const path = thread.worktreePath ?? project?.workspaceRoot ?? null;
+        const header = readHeaderControls(threadRef);
         const items = buildThreadActionMenuItems({
-          branch: thread.branch ?? null,
-          isPinned: thread.pinnedAt != null,
-          isSettled: supports.settlement && thread.settledAt !== null,
+          ...readThreadActionState(thread, new Date().toISOString()),
+          surface,
+          branch: thread.branch,
+          hasPath: Boolean(path),
+          canRename: surface === "sidebar" ? !!renameRow : !!header,
+          canOpenProjectSettings: !!project && !!readSidebarControls(),
           autoSettleEnabled: thread.autoSettleDisabledAt == null,
-          isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
-          canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
-          isRegeneratingTitle,
-          isRunning: !threadRuntimeCanArchive(thread.runtime),
-          supports,
+          canArchive: threadRuntimeCanArchive(thread.runtime),
+          confirmsDelete: confirmThreadDelete,
           snoozePresets,
+          ...(isCurrent
+            ? {
+                shortcutLabel: (command) =>
+                  shortcutLabelForCommand(
+                    appAtomRegistry.get(primaryServerKeybindingsAtom),
+                    command,
+                  ),
+              }
+            : {}),
         });
-        const clicked = await settlePromise(() => api.contextMenu.show(items, position));
-        if (clicked._tag === "Failure" || clicked.value === null) return;
-        const action: ThreadActionMenuId = clicked.value;
+        return { thread, projectRef, path, items };
+      };
+
+      const shown = readTarget();
+      if (!shown) return null;
+
+      const run = async (action: ThreadActionMenuId) => {
+        const api = readLocalApi();
+        if (!api || !hasEnabledThreadAction(shown.items, action)) return;
+        const available = () => {
+          const target = readTarget();
+          return target && hasEnabledThreadAction(target.items, action) ? target : null;
+        };
+        const target = available();
+        if (!target) return;
+        const { thread, projectRef, path } = target;
+        // Header actions stay in place so the user can keep reading. Sidebar
+        // and palette share the next-card plan and its guarded fallback.
+        const sidebar = surface === "header" ? null : readSidebarControls();
         if (action.startsWith("snooze:")) {
-          const preset =
-            action === "snooze:custom"
-              ? await requestCustomSnooze()
-              : pickSnoozePreset(snoozePresets, action.slice("snooze:".length));
-          if (!preset) return;
-          const result = await snoozeThread(threadRef, preset.snoozedUntil);
+          const preset = await resolveSnoozeChoice(action, snoozePresets);
+          if (!preset || !available()) return;
+          if (sidebar) return sidebar.snooze(threadRef, preset);
+          const result = await actions.snoozeThread(threadRef, preset.snoozedUntil);
           if (result._tag === "Failure") {
-            if (!isAtomCommandInterrupted(result)) {
+            if (!isAtomCommandInterrupted(result))
               failureToast("Failed to snooze thread", squashAtomCommandFailure(result));
-            }
             return;
           }
           toastManager.add(
@@ -159,36 +231,26 @@ export function useThreadActionMenu(input: {
               title: `Snoozed until ${snoozeWakeDescription(preset.snoozedUntil, new Date(), timestampFormat)}`,
               actionProps: {
                 children: "Undo",
-                onClick: () => {
-                  void unsnoozeThread(threadRef).then((undone) => {
-                    if (undone._tag === "Failure" && !isAtomCommandInterrupted(undone)) {
-                      failureToast("Failed to wake thread", squashAtomCommandFailure(undone));
-                    }
-                  });
-                },
+                onClick: () =>
+                  void reportFailure("Failed to wake thread", actions.unsnoozeThread(threadRef)),
               },
             }),
           );
           return;
         }
-        const reportFailure = async (
-          title: string,
-          run: () => Promise<AtomCommandResult<unknown, unknown>>,
-        ) => {
-          const result = await run();
-          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-            failureToast(title, squashAtomCommandFailure(result));
-          }
-        };
         switch (action) {
+          case "find":
+            readHeaderControls(threadRef)?.find();
+            return;
+          case "project-settings":
+            readSidebarControls()?.projectSettings(projectRef);
+            return;
           case "link-pr":
             openLinkThreadPullRequest(threadRef);
             return;
           case "new-thread-on-branch": {
-            // Explicit branch carry-over: reuse the thread's worktree when it
-            // has one, otherwise its branch on the local checkout.
             const result = await settlePromise(() =>
-              handleNewThread(scopeProjectRef(threadRef.environmentId, thread.projectId), {
+              handleNewThread(projectRef, {
                 branch: thread.branch,
                 worktreePath: thread.worktreePath,
                 envMode: thread.worktreePath ? "worktree" : "local",
@@ -201,70 +263,55 @@ export function useThreadActionMenu(input: {
             return;
           }
           case "settle":
-            await reportFailure("Failed to settle thread", () => settleThread(threadRef));
-            return;
+            if (sidebar) return sidebar.settle(threadRef);
+            return reportFailure("Failed to settle thread", actions.settleThread(threadRef));
           case "unsettle":
-            await reportFailure("Failed to un-settle thread", () => unsettleThread(threadRef));
-            return;
+            return reportFailure("Failed to un-settle thread", actions.unsettleThread(threadRef));
           case "auto-settle:enabled":
           case "auto-settle:disabled":
-            await reportFailure("Failed to update auto-settle", () =>
-              setThreadAutoSettle(threadRef, action === "auto-settle:enabled"),
+            return reportFailure(
+              "Failed to update auto-settle",
+              actions.setThreadAutoSettle(threadRef, action === "auto-settle:enabled"),
             );
-            return;
           case "unsnooze":
-            await reportFailure("Failed to wake thread", () => unsnoozeThread(threadRef));
-            return;
+            return reportFailure("Failed to wake thread", actions.unsnoozeThread(threadRef));
           case "pin":
-            await reportFailure("Failed to pin thread", () => pinThread(threadRef));
-            return;
+            return reportFailure("Failed to pin thread", actions.pinThread(threadRef));
           case "unpin":
-            await reportFailure("Failed to unpin thread", () => unpinThread(threadRef));
-            return;
+            return reportFailure(
+              "Failed to unpin thread",
+              actions.confirmAndUnpinThread(threadRef),
+            );
           case "rename":
-            onStartRename();
+            if (surface === "sidebar") renameRow?.(threadRef, thread.title);
+            else readHeaderControls(threadRef)?.rename();
             return;
           case "regenerate-title":
-            if (isRegeneratingTitle) return;
-            await reportFailure("Failed to regenerate thread title", () =>
+            return reportFailure(
+              "Failed to regenerate thread title",
               updateThreadMetadata({
                 environmentId: threadRef.environmentId,
                 input: { threadId: threadRef.threadId, regenerateTitle: true },
               }),
             );
-            return;
+          case "mark-read":
           case "mark-unread":
-            markThreadUnread(scopedThreadKey(threadRef), thread.latestRun?.completedAt);
+            toggleThreadRead(thread);
             return;
-          case "copy-path": {
-            const workspacePath = thread.worktreePath ?? projectCwd;
-            if (!workspacePath) {
-              toastManager.add(
-                stackedThreadToast({
-                  type: "error",
-                  title: "Path unavailable",
-                  description: "This thread does not have a workspace path to copy.",
-                }),
-              );
-              return;
-            }
-            copyPathToClipboard(workspacePath, { path: workspacePath });
-            return;
-          }
+          case "copy-thread-id":
+            return copyValue("Thread ID", threadRef.threadId);
+          case "copy-path":
+            return copyValue("Path", path);
           case "copy-branch":
-            if (thread.branch) {
-              copyBranchToClipboard(thread.branch, { branch: thread.branch });
-            }
-            return;
+            return copyValue("Branch", thread.branch);
           case "archive": {
             if (confirmThreadArchive) {
               const confirmed = await settlePromise(() =>
                 api.dialogs.confirm(`Archive thread "${thread.title}"?`),
               );
-              if (confirmed._tag === "Failure" || !confirmed.value) return;
+              if (confirmed._tag === "Failure" || !confirmed.value || !available()) return;
             }
-            await reportFailure("Failed to archive thread", () => archiveThread(threadRef));
-            return;
+            return reportFailure("Failed to archive thread", actions.archiveThread(threadRef));
           }
           case "delete": {
             if (confirmThreadDelete) {
@@ -276,49 +323,42 @@ export function useThreadActionMenu(input: {
                   ].join("\n"),
                 ),
               );
-              if (confirmed._tag === "Failure" || !confirmed.value) return;
+              if (confirmed._tag === "Failure" || !confirmed.value || !available()) return;
             }
-            const deleted = await deleteThread(threadRef);
+            const deleted = await actions.deleteThread(threadRef);
+            // Cleanup of an orphaned worktree can fail after the delete itself
+            // succeeded. deleteThread reports that failure separately.
             if (
               deleted._tag === "Failure" &&
               !isAtomCommandInterrupted(deleted) &&
-              // A failure with the thread already gone is worktree cleanup
-              // failing after a successful delete — deleteThread has toasted
-              // that itself, and "Failed to delete thread" would be a lie.
               readThreadShell(threadRef) !== null
             ) {
               failureToast("Failed to delete thread", squashAtomCommandFailure(deleted));
             }
             return;
           }
-          default:
-            return;
         }
-      })();
+      };
+
+      const show = async (position: { x: number; y: number }) => {
+        const api = readLocalApi();
+        if (!api) return;
+        const clicked = await settlePromise(() => api.contextMenu.show(shown.items, position));
+        if (clicked._tag === "Success" && clicked.value !== null) await run(clicked.value);
+      };
+
+      return { items: shown.items, run, show };
     },
     [
-      archiveThread,
+      actions,
       confirmThreadDelete,
       confirmThreadArchive,
-      copyBranchToClipboard,
-      copyPathToClipboard,
-      deleteThread,
       handleNewThread,
-      markThreadUnread,
-      onStartRename,
-      pinThread,
-      projectCwd,
-      settleThread,
-      setThreadAutoSettle,
-      snoozeThread,
-      threadRef,
+      router,
       timestampFormat,
-      unpinThread,
-      unsettleThread,
-      unsnoozeThread,
       updateThreadMetadata,
     ],
   );
 
-  return { openMenu };
+  return { createThreadMenu, actions, updateThreadMetadata };
 }

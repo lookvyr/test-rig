@@ -52,6 +52,8 @@ export const THREAD_KEYBINDING_COMMANDS = [
   "thread.stop",
   "thread.pin",
   "thread.settle",
+  "thread.toggleRead",
+  "thread.regenerateTitle",
   "thread.previous",
   "thread.next",
   ...THREAD_JUMP_KEYBINDING_COMMANDS,

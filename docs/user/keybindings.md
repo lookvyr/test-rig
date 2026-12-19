@@ -34,6 +34,11 @@ Invalid rules are ignored. An invalid file is ignored entirely, and the server l
 matching submenu actions appear under **Suggestions**. If a submenu search has
 no matches, the palette searches commands, projects, threads, and messages globally.
 
+For a saved conversation, search under **Current thread** to pin, snooze,
+wake, settle, rename, or archive it. Type **Copy thread ID** to go straight to
+the ID. Settling or snoozing from the palette advances to the next available
+thread, just like the sidebar. The title menu keeps the conversation open.
+
 ## Rule Shape
 
 - `key` (required): shortcut string, like `mod+j`, `ctrl+k`, `cmd+shift+d`
@@ -48,6 +53,11 @@ Modifiers: `mod` (`cmd` on macOS, `ctrl` elsewhere), `cmd` / `meta`, `ctrl` / `c
 Examples: `mod+j`, `mod+shift+d`, `ctrl+l`, `cmd+k`.
 
 ## Commands
+
+Bind `thread.toggleRead` to mark a finished run read or unread and
+`thread.regenerateTitle` to request a fresh title. Both start unbound. A
+running, interrupted, or cancelled turn cannot be marked unread. The title
+command is unavailable while a title is being generated.
 
 Bind `composer.increaseEffort` (**Composer: Increase Effort**) and
 `composer.decreaseEffort` (**Composer: Decrease Effort**) to step through the

@@ -10,6 +10,10 @@ const ICON_PATHS: Record<string, ReadonlyArray<{ tag: string; attrs: Record<stri
     { tag: "path", attrs: { d: "M10 12h4" } },
   ],
   check: [{ tag: "path", attrs: { d: "M20 6 9 17l-5-5" } }],
+  search: [
+    { tag: "circle", attrs: { cx: "11", cy: "11", r: "8" } },
+    { tag: "path", attrs: { d: "m21 21-4.35-4.35" } },
+  ],
   timer: [
     { tag: "line", attrs: { x1: "10", x2: "14", y1: "2", y2: "2" } },
     { tag: "line", attrs: { x1: "12", x2: "15", y1: "14", y2: "11" } },
@@ -398,6 +402,7 @@ export function showContextMenuFallback<T extends string>(
         "position:fixed;z-index:10000;width:max-content;min-width:min(8rem,100vw - 8px);max-width:min(24rem,100vw - 8px);overflow:hidden;border-radius:var(--radius-lg);background-clip:padding-box;color:var(--contrast-popover-foreground);outline:none;pointer-events:auto;";
       menu.setAttribute("role", "menu");
       menu.setAttribute("data-keybinding-capture", "");
+      menu.setAttribute("data-thread-selection-safe", "");
       menu.tabIndex = -1;
       menu.style.left = `${preferredLeft}px`;
       menu.style.top = `${preferredTop}px`;
@@ -598,7 +603,7 @@ export function showContextMenuFallback<T extends string>(
     openMenu(items, position?.x ?? 0, position?.y ?? 0, 0);
     activeContextMenuDismiss = dismiss;
     const first = previouslyFocusedElement?.matches("button:focus-visible")
-      ? menuStack[0]?.querySelector("button:not(:disabled)")
+      ? menuStack[0]?.querySelector<HTMLButtonElement>("button:not(:disabled)")
       : null;
     (first ?? menuStack[0])?.focus({ preventScroll: true });
     document.addEventListener("focusin", onFocusIn);

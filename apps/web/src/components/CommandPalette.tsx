@@ -93,6 +93,8 @@ import { threadEnvironment } from "../state/threads";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import { useProjects, useThreadShells } from "../state/entities";
+import { useThreadActionMenu } from "../hooks/useThreadActionMenu";
+import { buildCurrentThreadPaletteItems } from "./CommandPaletteThreadActions";
 import { useThreadSearch } from "../state/queries";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
 import {
@@ -1704,6 +1706,27 @@ function OpenCommandPaletteDialog(props: {
   });
 
   const rootGroups = buildRootGroups({ actionItems, recentThreadItems });
+  const { createThreadMenu } = useThreadActionMenu();
+  const currentThreadItems = useMemo(
+    () =>
+      buildCurrentThreadPaletteItems(
+        activeThread
+          ? createThreadMenu({
+              threadRef: scopeThreadRef(activeThread.environmentId, activeThread.id),
+              surface: "palette",
+            })
+          : null,
+      ),
+    [activeThread, createThreadMenu],
+  );
+  // Leave recent threads within reach when the palette first opens.
+  if (currentThreadItems.length) {
+    rootGroups.push({
+      value: "current-thread",
+      label: "Current thread",
+      items: currentThreadItems,
+    });
+  }
   const sourceSelectionViewValue =
     addProjectEnvironmentId === null ? null : `sources:${addProjectEnvironmentId}`;
   const activeGroups =
@@ -1749,7 +1772,10 @@ function OpenCommandPaletteDialog(props: {
       ? {
           allOptions: {
             rootGroups,
-            nestedItems: buildNestedSearchItems(actionItems, deferredQuery),
+            nestedItems: buildNestedSearchItems(
+              [...actionItems, ...currentThreadItems],
+              deferredQuery,
+            ),
           },
         }
       : {}),

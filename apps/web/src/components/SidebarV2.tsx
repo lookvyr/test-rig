@@ -12,7 +12,6 @@ import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { isAppModalPage } from "./sidebar/mainAppLocation";
 import { THREAD_CONTEXT_DRAG_TYPE } from "./chat/threadContextDrag";
 import { useUnlinkPullRequest } from "../hooks/useUnlinkPullRequest";
-import { openLinkThreadPullRequest } from "./LinkThreadPullRequestDialog";
 import { requestCustomSnooze, type SnoozeChoice } from "./CustomSnoozeDialog";
 import { useThreadPullRequest } from "../hooks/useThreadPullRequest";
 import { autoAnimate } from "@formkit/auto-animate";
@@ -23,10 +22,7 @@ import {
   effectiveSnoozed,
   threadWokeAt,
 } from "@t3tools/client-runtime/state/thread-settled";
-import {
-  threadRuntimeCanArchive,
-  type EnvironmentThreadShell,
-} from "@t3tools/client-runtime/state/models";
+import { type EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
   scopeProjectRef,
   scopeThreadRef,
@@ -113,7 +109,11 @@ import {
 } from "../sidebarProjectGrouping";
 import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
-import { useThreadActions } from "../hooks/useThreadActions";
+import {
+  readThreadActionState,
+  resolveSnoozeChoice,
+  useThreadActionMenu,
+} from "../hooks/useThreadActionMenu";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { openCommandPalette } from "../commandPaletteBus";
 import { startNewThreadFromContext } from "../lib/chatThreadActions";
@@ -126,10 +126,11 @@ import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { useNowSecond } from "../hooks/useNowSecond";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
-import { useProjects, useThreadShells } from "../state/entities";
+import { readThreadShell, useProjects, useThreadShells } from "../state/entities";
+import { environmentSession } from "../state/session";
 import { environmentServerConfigsAtom, primaryServerKeybindingsAtom } from "../state/server";
 import { vcsEnvironment } from "../state/vcs";
-import { environmentThreadShells, threadEnvironment } from "../state/threads";
+import { environmentThreadShells } from "../state/threads";
 import { useThreadIntentPrefetch } from "./sidebar/useThreadIntentPrefetch";
 import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
@@ -139,7 +140,12 @@ import { formatRelativeTimeLabel, parseTimestampDate } from "../timestampFormat"
 import type { SidebarThreadSummary } from "../types";
 import { formatWorktreePathForDisplay } from "../worktreeCleanup";
 import { cn } from "~/lib/utils";
-import { buildThreadActionMenuItems } from "./threadActionMenu.logic";
+import {
+  bulkThreadActionTargets,
+  snoozeChildren,
+  type ThreadActionState,
+} from "./threadActionMenu.logic";
+import { registerSidebarControls } from "./threadMenuControls";
 import {
   buildBulkTitleRegenerationContextMenuItem,
   createInboxReturnTracker,
@@ -1485,24 +1491,20 @@ export default function SidebarV2() {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const workingShelfEnabled = useClientSettings((s) => s.sidebarWorkingShelfEnabled);
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
-  const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
+  const confirmThreadUnpin = useClientSettings((s) => s.confirmThreadUnpin);
   const sidebarProjectSortOrder = useClientSettings((s) => s.sidebarProjectSortOrder);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const { createThreadMenu, actions, updateThreadMetadata } = useThreadActionMenu();
   const {
     settleThread,
     unsettleThread,
-    setThreadAutoSettle,
-    archiveThread,
     snoozeThread,
     unsnoozeThread,
-    pinThread,
     confirmAndUnpinThread: unpinThread,
+    unpinThread: unpinWithoutConfirmation,
     deleteThread,
-  } = useThreadActions();
-  const updateThreadMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
-    reportFailure: false,
-  });
+  } = actions;
   const deleteProject = useAtomCommand(projectEnvironment.delete, {
     reportFailure: false,
   });
@@ -1523,25 +1525,6 @@ export default function SidebarV2() {
         stackedThreadToast({
           type: "error",
           title: "Failed to copy path",
-          description: error instanceof Error ? error.message : "An error occurred.",
-        }),
-      );
-    },
-  });
-  const { copyToClipboard: copyBranchToClipboard } = useCopyToClipboard<{ branch: string }>({
-    target: "branch name",
-    onCopy: ({ branch }) => {
-      toastManager.add({
-        type: "success",
-        title: "Branch copied",
-        description: branch,
-      });
-    },
-    onError: (error) => {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: "Failed to copy branch",
           description: error instanceof Error ? error.message : "An error occurred.",
         }),
       );
@@ -1870,6 +1853,16 @@ export default function SidebarV2() {
   // merging, no optimistic holds. Archived threads remain hidden here —
   // archive keeps its original "remove from sidebar" meaning.
   const serverConfigs = useAtomValue(environmentServerConfigsAtom);
+  // A background row may be the only visible thread on its environment. Keep
+  // the session available for permission checks without subscribing each row.
+  useEffect(() => {
+    const release = [...serverConfigs.keys()].map((environmentId) =>
+      appAtomRegistry.mount(environmentSession.sessionStateAtom(environmentId)),
+    );
+    return () => {
+      for (const unmount of release) unmount();
+    };
+  }, [serverConfigs]);
   const scratchProjectKeys = useMemo(
     () =>
       new Set(
@@ -2361,7 +2354,8 @@ export default function SidebarV2() {
   const planForwardNavigation = useCallback(
     (threadKey: string, coParkingKeys?: ReadonlySet<string>): (() => void) | null => {
       if (routeThreadKeyRef.current !== threadKey) return null;
-      const shell = threadByKeyRef.current.get(threadKey);
+      const target = parseScopedThreadKey(threadKey);
+      const shell = threadByKeyRef.current.get(threadKey) ?? (target && readThreadShell(target));
       const orderedKeys = orderedThreadKeysRef.current;
       const settledKeys = settledThreadKeysRef.current;
       const snoozedKeys = snoozedThreadKeysRef.current;
@@ -2458,24 +2452,6 @@ export default function SidebarV2() {
     },
     [unsnoozeThread],
   );
-  const attemptPin = useCallback(
-    (threadRef: ScopedThreadRef) => {
-      void (async () => {
-        const result = await pinThread(threadRef);
-        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-          const error = squashAtomCommandFailure(result);
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: "Failed to pin thread",
-              description: error instanceof Error ? error.message : "An error occurred.",
-            }),
-          );
-        }
-      })();
-    },
-    [pinThread],
-  );
   const attemptUnpin = useCallback(
     (threadRef: ScopedThreadRef) => {
       void (async () => {
@@ -2567,82 +2543,101 @@ export default function SidebarV2() {
     [attemptUnsnooze, performSnooze, timestampFormat],
   );
 
+  useEffect(
+    () =>
+      registerSidebarControls({
+        settle: attemptSettle,
+        snooze: attemptSnooze,
+        projectSettings: (ref) => {
+          const group = projectGroups.find((candidate) =>
+            candidate.memberProjects.some(
+              (project) =>
+                project.environmentId === ref.environmentId && project.id === ref.projectId,
+            ),
+          );
+          if (group) setProjectActionsTarget(group);
+        },
+      }),
+    [attemptSettle, attemptSnooze, projectGroups],
+  );
+
   const removeFromSelection = useThreadSelectionStore((s) => s.removeFromSelection);
   const handleMultiSelectContextMenu = useCallback(
     async (position: { x: number; y: number }) => {
       const api = readLocalApi();
       if (!api) return;
-      // One exact actionable set: keys whose rows are actually rendered
-      // right now. Selections can outlive their rows (settled-tail paging,
-      // thread deletion elsewhere) and the menu labels must count only what
-      // the actions will touch.
-      const threadKeys = [...useThreadSelectionStore.getState().selectedThreadKeys].filter(
-        (threadKey) => threadByKeyRef.current.has(threadKey),
-      );
-      if (threadKeys.length === 0) return;
-      const count = threadKeys.length;
-      // Snooze (N) is offered when every selected thread can actually take
-      // it — a mixed selection with blocked-on-you work would half-apply.
-      const selectionNow = new Date();
-      const selectedThreads = threadKeys.flatMap((threadKey) => {
-        const thread = threadByKeyRef.current.get(threadKey);
-        return thread ? [thread] : [];
-      });
-      const canSnoozeSelection = selectedThreads.every(
-        (thread) =>
-          serverConfigs.get(thread.environmentId)?.environment.capabilities.threadSnooze === true &&
-          canSnooze(thread, { now: selectionNow.toISOString() }),
-      );
-      const titleRegenerationThreads = selectedThreads.filter(
-        (thread) =>
-          serverConfigs.get(thread.environmentId)?.environment.capabilities
-            .threadTitleRegeneration === true,
-      );
-      const regeneratableTitleThreads = titleRegenerationThreads.filter(
-        (thread) => thread.titleRegeneration == null,
-      );
+
+      // A row can leave the rendered slice or change capability while a menu
+      // or confirmation is open. Only narrow the set the user was shown.
+      const readRows = (keys: Iterable<string>) => {
+        const rows = new Map<string, ThreadActionState>();
+        const now = new Date().toISOString();
+        for (const key of keys) {
+          const thread = threadByKeyRef.current.get(key);
+          if (thread) rows.set(key, readThreadActionState(thread, now));
+        }
+        return rows;
+      };
+      const rows = readRows(useThreadSelectionStore.getState().selectedThreadKeys);
+      if (rows.size === 0) return;
+      const threadKeys = [...rows.keys()];
+      const targets = bulkThreadActionTargets(rows);
+      if (!targets.remove.length && !targets.markUnread.length) return;
       const titleRegenerationMenuItem = buildBulkTitleRegenerationContextMenuItem({
-        supportedCount: titleRegenerationThreads.length,
-        actionableCount: regeneratableTitleThreads.length,
+        supportedCount: targets.titleSupportedCount,
+        actionableCount: targets.regenerate.length,
       });
       const snoozePresets = resolveSnoozePresets(new Date(), timestampFormat);
       const clicked = await settlePromise(() =>
         api.contextMenu.show(
           [
-            { id: "settle", label: `Settle (${count})` },
-            ...(canSnoozeSelection
+            ...(targets.settle.length
+              ? [{ id: "settle", label: `Settle (${targets.settle.length})` }]
+              : []),
+            ...(targets.unpin.length
+              ? [{ id: "unpin", label: `Unpin (${targets.unpin.length})` }]
+              : []),
+            ...(targets.canSnoozeAll
               ? [
                   {
                     id: "snooze",
-                    label: `Snooze (${count})`,
-                    children: [
-                      ...snoozePresets.map((preset) => ({
-                        id: `snooze:${preset.id}`,
-                        label: `${preset.label} (${preset.whenLabel})`,
-                      })),
-                      { id: "snooze:custom", label: "Custom…", separatorBefore: true },
-                    ],
+                    label: `Snooze (${threadKeys.length})`,
+                    children: snoozeChildren(snoozePresets),
                   },
                 ]
               : []),
             ...(titleRegenerationMenuItem ? [titleRegenerationMenuItem] : []),
-            { id: "mark-unread", label: `Mark unread (${count})` },
-            { id: "delete", label: `Delete (${count})`, destructive: true },
+            ...(targets.markUnread.length
+              ? [{ id: "mark-unread", label: `Mark unread (${targets.markUnread.length})` }]
+              : []),
+            ...(targets.remove.length
+              ? [{ id: "delete", label: `Delete (${targets.remove.length})`, destructive: true }]
+              : []),
           ],
           position,
         ),
       );
       if (clicked._tag === "Failure") return;
       if (clicked.value?.startsWith("snooze:")) {
-        const preset =
-          clicked.value === "snooze:custom"
-            ? await requestCustomSnooze()
-            : pickSnoozePreset(snoozePresets, clicked.value.slice("snooze:".length));
-        if (preset) {
+        const preset = await resolveSnoozeChoice(clicked.value, snoozePresets);
+        if (preset && targets.canSnoozeAll) {
+          const current = readRows(threadKeys);
+          if (
+            current.size !== threadKeys.length ||
+            !bulkThreadActionTargets(current).canSnoozeAll
+          ) {
+            toastManager.add({
+              type: "warning",
+              title: "Selection changed",
+              description: "Check the selected threads before snoozing.",
+            });
+            return;
+          }
+          const selectedThreads = threadKeys.map((key) => threadByKeyRef.current.get(key)!);
           // Post-snooze navigation must skip threads snoozing in this same
           // batch — they are all leaving the card block together.
           const coSnoozingKeys = new Set(threadKeys);
-          clearSelection();
+          removeFromSelection(threadKeys);
           const outcomes = await Promise.all(
             selectedThreads.map(async (thread) => {
               const threadRef = scopeThreadRef(thread.environmentId, thread.id);
@@ -2693,8 +2688,47 @@ export default function SidebarV2() {
         }
         return;
       }
+      if (clicked.value === "unpin") {
+        const toUnpin = bulkThreadActionTargets(readRows(targets.unpin)).unpin;
+        const count = toUnpin.length;
+        if (!count) return;
+        if (confirmThreadUnpin) {
+          const confirmed = await settlePromise(() =>
+            api.dialogs.confirm(
+              `Unpin ${count} thread${count === 1 ? "" : "s"}?\nThis will move ${count === 1 ? "it" : "them"} out of your pinned section.`,
+            ),
+          );
+          if (confirmed._tag === "Failure" || !confirmed.value) return;
+        }
+        for (const key of toUnpin) {
+          if (!bulkThreadActionTargets(readRows([key])).unpin.length) continue;
+          const thread = threadByKeyRef.current.get(key);
+          if (!thread) continue;
+          const result = await unpinWithoutConfirmation(
+            scopeThreadRef(thread.environmentId, thread.id),
+          );
+          if (result._tag === "Failure") {
+            if (!isAtomCommandInterrupted(result)) {
+              const error = squashAtomCommandFailure(result);
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: "Failed to unpin threads",
+                  description: error instanceof Error ? error.message : "An error occurred.",
+                }),
+              );
+            }
+            return;
+          }
+        }
+        removeFromSelection(threadKeys);
+        return;
+      }
       if (clicked.value === "regenerate-title") {
-        for (const thread of regeneratableTitleThreads) {
+        for (const key of targets.regenerate) {
+          if (!bulkThreadActionTargets(readRows([key])).regenerate.length) continue;
+          const thread = threadByKeyRef.current.get(key);
+          if (!thread) continue;
           const result = await updateThreadMetadata({
             environmentId: thread.environmentId,
             input: { threadId: thread.id, regenerateTitle: true },
@@ -2712,33 +2746,31 @@ export default function SidebarV2() {
           }
           return;
         }
-        clearSelection();
+        removeFromSelection(threadKeys);
         return;
       }
       if (clicked.value === "settle") {
-        // Post-settle navigation must skip threads settling in this same
-        // batch — they are all leaving the card block together. Rows that
-        // are already explicitly settled are skipped: nothing to do on a
-        // valid mixed selection. Pinned rows ARE included: the decider
-        // clears the pin as part of settling, so they park like the rest.
-        const coSettlingKeys = new Set(threadKeys);
-        for (const threadKey of threadKeys) {
+        const coSettlingKeys = new Set(bulkThreadActionTargets(readRows(targets.settle)).settle);
+        for (const threadKey of coSettlingKeys) {
           const thread = threadByKeyRef.current.get(threadKey);
-          if (!thread || thread.settledOverride === "settled") continue;
-          attemptSettle(scopeThreadRef(thread.environmentId, thread.id), { coSettlingKeys });
+          if (thread)
+            attemptSettle(scopeThreadRef(thread.environmentId, thread.id), { coSettlingKeys });
         }
-        clearSelection();
+        removeFromSelection(threadKeys);
         return;
       }
       if (clicked.value === "mark-unread") {
-        for (const threadKey of threadKeys) {
+        for (const threadKey of bulkThreadActionTargets(readRows(targets.markUnread)).markUnread) {
           const thread = threadByKeyRef.current.get(threadKey);
-          markThreadUnread(threadKey, thread?.latestRun?.completedAt);
+          if (thread) markThreadUnread(threadKey, thread.latestRun?.completedAt);
         }
-        clearSelection();
+        removeFromSelection(threadKeys);
         return;
       }
       if (clicked.value !== "delete") return;
+      const toDelete = bulkThreadActionTargets(readRows(targets.remove)).remove;
+      const count = toDelete.length;
+      if (!count) return;
       if (confirmThreadDelete) {
         const confirmed = await settlePromise(() =>
           api.dialogs.confirm(
@@ -2755,7 +2787,8 @@ export default function SidebarV2() {
       // really gone, or the first delete would treat still-alive batch mates
       // as deleted and remove a worktree they still point at.
       const deletedThreadKeys = new Set<string>();
-      for (const threadKey of threadKeys) {
+      for (const threadKey of toDelete) {
+        if (!bulkThreadActionTargets(readRows([threadKey])).remove.length) continue;
         const thread = threadByKeyRef.current.get(threadKey);
         if (!thread) continue;
         const result = await deleteThread(scopeThreadRef(thread.environmentId, thread.id), {
@@ -2780,267 +2813,44 @@ export default function SidebarV2() {
     },
     [
       attemptSettle,
-      attemptSnooze,
-      clearSelection,
       confirmThreadDelete,
+      confirmThreadUnpin,
       deleteThread,
       markThreadUnread,
       performSnooze,
       removeFromSelection,
-      serverConfigs,
       attemptUnsnooze,
+      unpinWithoutConfirmation,
       updateThreadMetadata,
       timestampFormat,
     ],
   );
 
   const handleThreadContextMenu = useCallback(
-    (threadRef: ScopedThreadRef, position: { x: number; y: number }) => {
-      void (async () => {
-        const api = readLocalApi();
-        if (!api) return;
-        const threadKey = scopedThreadKey(threadRef);
-        const selectionState = useThreadSelectionStore.getState();
-        if (selectionState.hasSelection() && selectionState.selectedThreadKeys.has(threadKey)) {
-          await handleMultiSelectContextMenu(position);
-          return;
-        }
-        const thread = threadByKeyRef.current.get(threadKey);
-        if (!thread) return;
-        const threadWorkspacePath =
-          thread.worktreePath ??
-          projectCwdByKey.get(`${thread.environmentId}:${thread.projectId}`) ??
-          null;
-        // Un-settle works on every settled row: for explicit settles it
-        // clears the override, for auto-settled rows it pins the thread
-        // active until real activity clears the pin. Environments without
-        // the settlement capability get no lifecycle items at all.
-        const supportsSettlement =
-          serverConfigs.get(thread.environmentId)?.environment.capabilities.threadSettlement ===
-          true;
-        const supportsAutoSettleOptOut =
-          serverConfigs.get(thread.environmentId)?.environment.capabilities
-            .threadAutoSettleOptOut === true;
-        const supportsSnooze =
-          serverConfigs.get(thread.environmentId)?.environment.capabilities.threadSnooze === true;
-        const supportsPinning =
-          serverConfigs.get(thread.environmentId)?.environment.capabilities.threadPinning === true;
-        const supportsTitleRegeneration =
-          serverConfigs.get(thread.environmentId)?.environment.capabilities
-            .threadTitleRegeneration === true;
-        const isRegeneratingTitle = thread.titleRegeneration != null;
-        const isSettled = settledThreadKeysRef.current.has(threadKey);
-        const isSnoozed = snoozedThreadKeysRef.current.has(threadKey);
-        const isPinned = thread.pinnedAt != null;
-        // Presets resolve at menu-open time (same as the popover).
-        const snoozePresets = resolveSnoozePresets(new Date(), timestampFormat);
-        const clicked = await settlePromise(() =>
-          api.contextMenu.show(
-            buildThreadActionMenuItems({
-              branch: thread.branch ?? null,
-              isPinned,
-              isSettled,
-              autoSettleEnabled: thread.autoSettleDisabledAt == null,
-              isSnoozed,
-              canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
-              isRegeneratingTitle,
-              isRunning: !threadRuntimeCanArchive(thread.runtime),
-              supports: {
-                settlement: supportsSettlement,
-                autoSettleOptOut: supportsAutoSettleOptOut,
-                snooze: supportsSnooze,
-                pinning: supportsPinning,
-                titleRegeneration: supportsTitleRegeneration,
-              },
-              snoozePresets,
-            }),
-            position,
-          ),
-        );
-        if (clicked._tag === "Failure") return;
-        if (clicked.value?.startsWith("snooze:")) {
-          const preset =
-            clicked.value === "snooze:custom"
-              ? await requestCustomSnooze()
-              : pickSnoozePreset(snoozePresets, clicked.value.slice("snooze:".length));
-          if (preset) attemptSnooze(threadRef, preset);
-          return;
-        }
-        switch (clicked.value) {
-          case "link-pr":
-            openLinkThreadPullRequest(scopeThreadRef(thread.environmentId, thread.id));
-            return;
-          case "new-thread-on-branch": {
-            // Explicit branch carry-over: reuse the thread's worktree when it
-            // has one, otherwise its branch on the local checkout.
-            const result = await settlePromise(() =>
-              handleNewThreadRef.current(scopeProjectRef(thread.environmentId, thread.projectId), {
-                branch: thread.branch,
-                worktreePath: thread.worktreePath,
-                envMode: thread.worktreePath ? "worktree" : "local",
-                startFromOrigin: false,
-              }),
-            );
-            if (result._tag === "Failure") {
-              const error = squashAtomCommandFailure(result);
-              toastManager.add(
-                stackedThreadToast({
-                  type: "error",
-                  title: "Could not create thread",
-                  description: error instanceof Error ? error.message : "An error occurred.",
-                }),
-              );
-            }
-            return;
-          }
-          case "settle":
-            attemptSettle(threadRef);
-            return;
-          case "unsettle":
-            attemptUnsettle(threadRef);
-            return;
-          case "auto-settle:enabled":
-          case "auto-settle:disabled": {
-            const result = await setThreadAutoSettle(
-              threadRef,
-              clicked.value === "auto-settle:enabled",
-            );
-            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-              const error = squashAtomCommandFailure(result);
-              toastManager.add(
-                stackedThreadToast({
-                  type: "error",
-                  title: "Failed to update auto-settle",
-                  description: error instanceof Error ? error.message : "An error occurred.",
-                }),
-              );
-            }
-            return;
-          }
-          case "unsnooze":
-            attemptUnsnooze(threadRef);
-            return;
-          case "pin":
-            attemptPin(threadRef);
-            return;
-          case "unpin":
-            attemptUnpin(threadRef);
-            return;
-          case "rename":
-            startThreadRename(threadRef, thread.title);
-            return;
-          case "regenerate-title": {
-            if (isRegeneratingTitle) return;
-            const result = await updateThreadMetadata({
-              environmentId: threadRef.environmentId,
-              input: { threadId: threadRef.threadId, regenerateTitle: true },
-            });
-            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-              const error = squashAtomCommandFailure(result);
-              toastManager.add(
-                stackedThreadToast({
-                  type: "error",
-                  title: "Failed to regenerate thread title",
-                  description: error instanceof Error ? error.message : "An error occurred.",
-                }),
-              );
-            }
-            return;
-          }
-          case "mark-unread":
-            markThreadUnread(threadKey, thread.latestRun?.completedAt);
-            return;
-          case "copy-path":
-            if (!threadWorkspacePath) {
-              toastManager.add(
-                stackedThreadToast({
-                  type: "error",
-                  title: "Path unavailable",
-                  description: "This thread does not have a workspace path to copy.",
-                }),
-              );
-              return;
-            }
-            copyPathToClipboard(threadWorkspacePath, { path: threadWorkspacePath });
-            return;
-          case "copy-branch":
-            if (thread.branch) {
-              copyBranchToClipboard(thread.branch, { branch: thread.branch });
-            }
-            return;
-          case "archive": {
-            if (confirmThreadArchive) {
-              const confirmed = await settlePromise(() =>
-                api.dialogs.confirm(`Archive thread "${thread.title}"?`),
-              );
-              if (confirmed._tag === "Failure" || !confirmed.value) return;
-            }
-            const result = await archiveThread(threadRef);
-            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-              const error = squashAtomCommandFailure(result);
-              toastManager.add(
-                stackedThreadToast({
-                  type: "error",
-                  title: "Failed to archive thread",
-                  description: error instanceof Error ? error.message : "An error occurred.",
-                }),
-              );
-            }
-            return;
-          }
-          case "delete": {
-            if (confirmThreadDelete) {
-              const confirmed = await settlePromise(() =>
-                api.dialogs.confirm(
-                  [
-                    `Delete thread "${thread.title}"?`,
-                    "This permanently clears conversation history for this thread.",
-                  ].join("\n"),
-                ),
-              );
-              if (confirmed._tag === "Failure" || !confirmed.value) return;
-            }
-            const result = await deleteThread(threadRef);
-            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-              const error = squashAtomCommandFailure(result);
-              toastManager.add(
-                stackedThreadToast({
-                  type: "error",
-                  title: "Failed to delete thread",
-                  description: error instanceof Error ? error.message : "An error occurred.",
-                }),
-              );
-              return;
-            }
-            return;
-          }
-          default:
-            return;
-        }
-      })();
+    (
+      threadRef: ScopedThreadRef,
+      position: { x: number; y: number },
+      options?: { fromSearch?: boolean },
+    ) => {
+      const key = scopedThreadKey(threadRef);
+      const selection = useThreadSelectionStore.getState();
+      if (
+        !options?.fromSearch &&
+        selection.hasSelection() &&
+        selection.selectedThreadKeys.has(key)
+      ) {
+        void handleMultiSelectContextMenu(position);
+        return;
+      }
+      const menu = createThreadMenu({
+        threadRef,
+        surface: "sidebar",
+        isRowVisible: () => threadByKeyRef.current.has(key),
+        ...(!options?.fromSearch ? { renameRow: startThreadRename } : {}),
+      });
+      void menu?.show(position);
     },
-    [
-      attemptPin,
-      attemptSettle,
-      attemptSnooze,
-      attemptUnpin,
-      attemptUnsettle,
-      attemptUnsnooze,
-      archiveThread,
-      setThreadAutoSettle,
-      confirmThreadDelete,
-      confirmThreadArchive,
-      copyBranchToClipboard,
-      copyPathToClipboard,
-      deleteThread,
-      handleMultiSelectContextMenu,
-      markThreadUnread,
-      projectCwdByKey,
-      serverConfigs,
-      startThreadRename,
-      updateThreadMetadata,
-      timestampFormat,
-    ],
+    [createThreadMenu, handleMultiSelectContextMenu, startThreadRename],
   );
 
   // Thread jump (cmd+1..9) and prev/next traversal reuse the same commands as
