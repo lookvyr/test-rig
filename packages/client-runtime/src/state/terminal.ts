@@ -89,6 +89,12 @@ export function createTerminalEnvironmentAtoms<R, E>(
       scheduler: lifecycleScheduler,
       concurrency: lifecycleConcurrency,
     }),
+    closeSelected: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:terminal:close-selected",
+      tag: WS_METHODS.terminalCloseSelected,
+      scheduler: lifecycleScheduler,
+      concurrency: lifecycleConcurrency,
+    }),
   };
 }
 

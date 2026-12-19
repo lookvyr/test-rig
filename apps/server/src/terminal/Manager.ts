@@ -23,6 +23,8 @@ import {
   type TerminalAttachStreamEvent,
   type TerminalClearInput,
   type TerminalCloseInput,
+  type TerminalCloseSelectedInput,
+  type TerminalCloseSelectedResult,
   type TerminalEvent,
   type TerminalMetadataStreamEvent,
   type TerminalOpenInput,
@@ -88,7 +90,7 @@ const TERMINAL_ENV_BLOCKLIST = new Set(["PORT", "ELECTRON_RENDERER_PORT", "ELECT
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 const MAX_TERMINAL_LABEL_LENGTH = 128;
 
-class TerminalSubprocessCheckError extends Schema.TaggedError<TerminalSubprocessCheckError>()(
+export class TerminalSubprocessCheckError extends Schema.TaggedError<TerminalSubprocessCheckError>()(
   "TerminalSubprocessCheckError",
   {
     cause: Schema.optional(Schema.Defect()),
@@ -170,6 +172,10 @@ export class TerminalManager extends Context.Service<
      * When `terminalId` is omitted, closes all sessions for the thread.
      */
     readonly close: (input: TerminalCloseInput) => Effect.Effect<void, TerminalError>;
+    /** Check every requested pane before closing any of them. */
+    readonly closeSelected: (
+      input: TerminalCloseSelectedInput,
+    ) => Effect.Effect<TerminalCloseSelectedResult, TerminalError>;
     readonly closeIdle: (input: {
       readonly threadId: string;
       readonly terminalId?: string;
@@ -2746,6 +2752,68 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const restart: TerminalManager["Service"]["restart"] = (input) =>
     withWorktreeLease(path.resolve(input.worktreePath ?? input.cwd), restartUnlocked(input));
 
+  const closeSelected: TerminalManager["Service"]["closeSelected"] = ({
+    threadId,
+    terminalIds,
+    condition,
+  }) =>
+    withThreadLock(
+      threadId,
+      Effect.gen(function* () {
+        const ids = new Set(terminalIds);
+        const sessions = (yield* sessionsForThread(threadId)).filter(
+          (session) => ids.has(session.terminalId) && session.status !== "exited",
+        );
+        // An exit notification can arrive after the same terminal id was reused.
+        if (condition === "exited" && sessions.length) return { status: "changed" } as const;
+        if (typeof condition === "object") {
+          const expected = new Map(condition.confirmed.map((entry) => [entry.terminalId, entry]));
+          for (const session of sessions) {
+            const before = expected.get(session.terminalId);
+            if (!before || session.pid !== before.pid || session.inputCount !== before.inputCount) {
+              return { status: "changed" } as const;
+            }
+          }
+        } else if (condition === "idle") {
+          // The metadata poll can lag a just-started command. Check the live
+          // process tree and treat intervening input or output as activity.
+          const marks = sessions.map((session) => session.inputCount + session.eventSequence);
+          let reason: "busy" | "unknown" | null = null;
+          for (const session of sessions) {
+            if (session.status !== "running" || session.pid === null || session.pid <= 0) {
+              reason = "unknown";
+              break;
+            }
+            const result = yield* subprocessInspector(session.pid).pipe(Effect.option);
+            if (Option.isNone(result) || result.value.hasRunningSubprocess) {
+              reason = Option.isNone(result) ? "unknown" : "busy";
+              break;
+            }
+          }
+          if (
+            sessions.some(
+              (session, index) => session.inputCount + session.eventSequence !== marks[index],
+            )
+          ) {
+            reason = "busy";
+          }
+          if (reason) {
+            return {
+              status: "confirm",
+              reason,
+              snapshot: sessions.map(({ terminalId, pid, inputCount }) => ({
+                terminalId,
+                pid,
+                inputCount,
+              })),
+            } as const;
+          }
+        }
+        for (const id of ids) yield* closeSession(threadId, id, true);
+        return { status: "closed" } as const;
+      }),
+    );
+
   const close: TerminalManager["Service"]["close"] = (input) =>
     withThreadLock(
       input.threadId,
@@ -2834,6 +2902,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     clear,
     restart,
     close,
+    closeSelected,
     closeIdle,
     closeOnSettle,
     subscribe,

@@ -6,6 +6,7 @@ import {
   TerminalAttachInput,
   TerminalClearInput,
   TerminalCloseInput,
+  TerminalCloseSelectedInput,
   TerminalEvent,
   TerminalOpenInput,
   TerminalResizeInput,
@@ -26,6 +27,27 @@ function decodes<S extends Schema.Top>(schema: S, input: unknown): boolean {
     return false;
   }
 }
+
+describe("TerminalCloseSelectedInput", () => {
+  it("requires explicit panes, a close policy and valid confirmation identities", () => {
+    const target = { threadId: "thread-1", terminalIds: ["term-1", "term-2"] };
+    expect(decodes(TerminalCloseSelectedInput, target)).toBe(false);
+    expect(decodes(TerminalCloseSelectedInput, { ...target, condition: "idle" })).toBe(true);
+    expect(
+      decodes(TerminalCloseSelectedInput, { ...target, condition: "always", terminalIds: [] }),
+    ).toBe(false);
+    const session = { terminalId: "term-1", pid: 800, inputCount: 3 };
+    expect(
+      decodes(TerminalCloseSelectedInput, { ...target, condition: { confirmed: [session] } }),
+    ).toBe(true);
+    expect(
+      decodes(TerminalCloseSelectedInput, {
+        ...target,
+        condition: { confirmed: [{ ...session, pid: 0 }] },
+      }),
+    ).toBe(false);
+  });
+});
 
 describe("TerminalOpenInput", () => {
   it("accepts valid open input", () => {

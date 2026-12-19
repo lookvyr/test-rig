@@ -372,6 +372,9 @@ export function useSettingsRestore(onRestored?: () => void) {
       ...(settings.confirmThreadDelete !== DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete
         ? ["Delete confirmation"]
         : []),
+      ...(settings.confirmTerminalClose !== DEFAULT_UNIFIED_SETTINGS.confirmTerminalClose
+        ? ["Confirm closing busy terminals"]
+        : []),
       ...(isTextGenerationModelDirty ? ["Text generation model"] : []),
       ...(settings.threadTitleInstructions !== "" ? ["Thread title instructions"] : []),
     ],
@@ -381,6 +384,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       isBackgroundActivityDirty,
       settings.confirmThreadArchive,
       settings.confirmThreadDelete,
+      settings.confirmTerminalClose,
       settings.addProjectBaseDirectory,
       settings.defaultThreadEnvMode,
       settings.storageCleanup,
@@ -516,6 +520,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       addProjectBaseDirectory: DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory,
       confirmThreadArchive: DEFAULT_UNIFIED_SETTINGS.confirmThreadArchive,
       confirmThreadDelete: DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete,
+      confirmTerminalClose: DEFAULT_UNIFIED_SETTINGS.confirmTerminalClose,
       textGenerationModelSelection: DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
       threadTitleInstructions: DEFAULT_UNIFIED_SETTINGS.threadTitleInstructions,
       redesignEnabled: DEFAULT_UNIFIED_SETTINGS.redesignEnabled,
@@ -2226,6 +2231,13 @@ export function GeneralSettingsPanel() {
           }
         />
         <UnpinConfirmationRow />
+        <SwitchSettingRow
+          {...searchableSetting("terminal-close-confirmation")}
+          description="Ask before closing a pane or tab when a command is running or its status is unknown. Hiding a panel keeps its sessions running."
+          checked={settings.confirmTerminalClose}
+          defaultChecked={DEFAULT_UNIFIED_SETTINGS.confirmTerminalClose}
+          onChange={(confirmTerminalClose) => updateSettings({ confirmTerminalClose })}
+        />
       </SettingsSection>
       <SettingsSection title="Display">
         <SettingsRow

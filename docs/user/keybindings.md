@@ -194,9 +194,9 @@ On desktop, **Edit** → **Copy** copies the focused terminal's selection.
 To copy a link without selecting text first, right-click it and choose **Copy Link**.
 `ctrl+c` still interrupts the running terminal command.
 
-Right-click anywhere in a terminal and choose **Paste** to send clipboard text
-to that terminal. Closing a terminal immediately stops its process and clears its
-history. Hiding the terminal panel keeps its sessions running.
+Right-click empty terminal space and choose **Paste** to send clipboard text
+to that terminal. Closing a busy terminal asks for confirmation by default.
+**Hide** keeps the sessions running. See [Terminals](terminals.md) for details.
 
 ## `when` Conditions
 

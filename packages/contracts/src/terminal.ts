@@ -92,6 +92,37 @@ export const TerminalCloseInput = Schema.Struct({
 });
 export type TerminalCloseInput = typeof TerminalCloseInput.Type;
 
+// A confirmation applies to one set of shells. Starting a replacement shell
+// or typing a new command while the prompt is open invalidates that decision.
+const TerminalCloseSnapshot = Schema.Array(
+  Schema.Struct({
+    terminalId: TerminalIdSchema,
+    pid: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
+    inputCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  }),
+).check(Schema.isMaxLength(256));
+
+export const TerminalCloseSelectedInput = Schema.Struct({
+  ...TerminalThreadInput.fields,
+  terminalIds: Schema.Array(TerminalIdSchema).check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+  condition: Schema.Union([
+    Schema.Literals(["idle", "exited", "always"]),
+    Schema.Struct({ confirmed: TerminalCloseSnapshot }),
+  ]),
+});
+export type TerminalCloseSelectedInput = typeof TerminalCloseSelectedInput.Type;
+
+export const TerminalCloseSelectedResult = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("closed") }),
+  Schema.Struct({ status: Schema.Literal("changed") }),
+  Schema.Struct({
+    status: Schema.Literal("confirm"),
+    reason: Schema.Literals(["busy", "unknown"]),
+    snapshot: TerminalCloseSnapshot,
+  }),
+]);
+export type TerminalCloseSelectedResult = typeof TerminalCloseSelectedResult.Type;
+
 export const TerminalSessionStatus = Schema.Literals(["starting", "running", "exited", "error"]);
 export type TerminalSessionStatus = typeof TerminalSessionStatus.Type;
 

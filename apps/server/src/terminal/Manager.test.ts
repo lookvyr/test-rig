@@ -205,11 +205,14 @@ const multiTerminalHistoryLogPath = (
 interface CreateManagerOptions {
   shellResolver?: () => string;
   env?: NodeJS.ProcessEnv;
-  subprocessInspector?: (terminalPid: number) => Effect.Effect<{
-    readonly hasRunningSubprocess: boolean;
-    readonly childCommand: string | null;
-    readonly processIds: ReadonlyArray<number>;
-  }>;
+  subprocessInspector?: (terminalPid: number) => Effect.Effect<
+    {
+      readonly hasRunningSubprocess: boolean;
+      readonly childCommand: string | null;
+      readonly processIds: ReadonlyArray<number>;
+    },
+    TerminalManager.TerminalSubprocessCheckError
+  >;
   subprocessPollIntervalMs?: number;
   processKillGraceMs?: number;
   maxRetainedInactiveSessions?: number;
@@ -1169,6 +1172,79 @@ it.layer(
         const reopened = yield* manager.open(openInput());
         assert.equal(reopened.history, "before \u001b(Bafter\n");
       }),
+  );
+
+  it.effect("checks a whole split before closing any pane, even between polls", () =>
+    Effect.gen(function* () {
+      let busy: number | null = null;
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        subprocessInspector: (pid) =>
+          Effect.succeed({
+            hasRunningSubprocess: pid === busy,
+            childCommand: pid === busy ? "vim" : null,
+            processIds: [pid],
+          }),
+        subprocessPollIntervalMs: 60_000,
+      });
+      yield* manager.open(openInput());
+      busy = (yield* manager.open(openInput({ terminalId: "term-2" }))).pid;
+      yield* manager.open(openInput({ terminalId: "term-3" }));
+      yield* manager.open(openInput({ threadId: "another-thread" }));
+      const group = { threadId: "thread-1", terminalIds: ["term-1", "term-2"] };
+      const result = yield* manager.closeSelected({ ...group, condition: "idle" });
+      expect(result).toMatchObject({ status: "confirm", reason: "busy" });
+      if (result.status !== "confirm") return;
+      expect(ptyAdapter.processes.every((p) => !p.killed)).toBe(true);
+      expect(
+        yield* manager.closeSelected({ ...group, condition: { confirmed: result.snapshot } }),
+      ).toEqual({ status: "closed" });
+      expect(ptyAdapter.processes.map((p) => p.killed)).toEqual([true, true, false, false]);
+      expect(
+        yield* manager.closeSelected({
+          threadId: "thread-1",
+          terminalIds: ["term-3"],
+          condition: "idle",
+        }),
+      ).toEqual({ status: "closed" });
+      expect(ptyAdapter.processes[2]!.killed).toBe(true);
+    }),
+  );
+
+  it.effect("asks on failed process checks and rejects stale confirmation or exit events", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter, getEvents } = yield* createManager(5, {
+        subprocessInspector: (terminalPid) =>
+          Effect.fail(
+            new TerminalManager.TerminalSubprocessCheckError({ terminalPid, command: "ps" }),
+          ),
+      });
+      yield* manager.open(openInput());
+      const target = { threadId: "thread-1", terminalIds: [DEFAULT_TERMINAL_ID] };
+      const result = yield* manager.closeSelected({ ...target, condition: "idle" });
+      expect(result).toMatchObject({ status: "confirm", reason: "unknown" });
+      if (result.status !== "confirm") return;
+      const confirm = { ...target, condition: { confirmed: result.snapshot } };
+      yield* manager.write({
+        threadId: "thread-1",
+        terminalId: DEFAULT_TERMINAL_ID,
+        data: "cat\r",
+      });
+      expect(yield* manager.closeSelected(confirm)).toEqual({ status: "changed" });
+      expect(ptyAdapter.processes[0]!.killed).toBe(false);
+      yield* manager.restart(restartInput());
+      expect(yield* manager.closeSelected(confirm)).toEqual({ status: "changed" });
+      expect(yield* manager.closeSelected({ ...target, condition: "exited" })).toEqual({
+        status: "changed",
+      });
+      expect(ptyAdapter.processes[1]!.killed).toBe(false);
+      ptyAdapter.processes[1]!.emitExit({ exitCode: 0, signal: 0 });
+      yield* waitFor(
+        Effect.map(getEvents, (events) => events.some((event) => event.type === "exited")),
+      );
+      expect(yield* manager.closeSelected({ ...target, condition: "exited" })).toEqual({
+        status: "closed",
+      });
+    }),
   );
 
   it.effect("deletes history file when close(deleteHistory=true)", () =>

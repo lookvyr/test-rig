@@ -216,6 +216,8 @@ import {
   TerminalAttachStreamEvent,
   TerminalClearInput,
   TerminalCloseInput,
+  TerminalCloseSelectedInput,
+  TerminalCloseSelectedResult,
   TerminalError,
   TerminalEvent,
   TerminalMetadataStreamEvent,
@@ -370,6 +372,7 @@ export const WS_METHODS = {
   terminalClear: "terminal.clear",
   terminalRestart: "terminal.restart",
   terminalClose: "terminal.close",
+  terminalCloseSelected: "terminal.closeSelected",
 
   // Preview methods
   previewOpen: "preview.open",
@@ -1125,6 +1128,12 @@ export const WsTerminalCloseRpc = Rpc.make(WS_METHODS.terminalClose, {
   error: Schema.Union([TerminalError, EnvironmentAuthorizationError]),
 });
 
+export const WsTerminalCloseSelectedRpc = Rpc.make(WS_METHODS.terminalCloseSelected, {
+  payload: TerminalCloseSelectedInput,
+  success: TerminalCloseSelectedResult,
+  error: Schema.Union([TerminalError, EnvironmentAuthorizationError]),
+});
+
 export const WsPreviewOpenRpc = Rpc.make(WS_METHODS.previewOpen, {
   payload: PreviewOpenInput,
   success: PreviewSessionSnapshot,
@@ -1652,6 +1661,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsTerminalClearRpc,
   WsTerminalRestartRpc,
   WsTerminalCloseRpc,
+  WsTerminalCloseSelectedRpc,
   WsSubscribeTerminalEventsRpc,
   WsSubscribeTerminalMetadataRpc,
   WsPreviewOpenRpc,

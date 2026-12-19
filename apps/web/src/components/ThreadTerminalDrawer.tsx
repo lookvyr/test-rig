@@ -8,6 +8,7 @@ import { type TerminalSessionState } from "@t3tools/client-runtime/state/termina
 import {
   Plus,
   PanelBottomClose,
+  PanelRightClose,
   SquareSplitHorizontal,
   SquareSplitVertical,
   TerminalSquare,
@@ -48,6 +49,7 @@ import { useOpenInPreferredEditor } from "../editorPreferences";
 import { isTerminalLinkActivation, resolveTerminalPathTarget } from "../terminal-links";
 import {
   resolveShortcutCommand,
+  shortcutLabelForCommand,
   isDiffToggleShortcut,
   isTerminalClearShortcut,
   isTerminalFindShortcut,
@@ -73,6 +75,7 @@ import { terminalEnvironment } from "../state/terminal";
 import { openTerminalLinkInPreview } from "./preview/openTerminalLinkInPreview";
 import { useAtomCommand } from "../state/use-atom-command";
 import { preventTerminalCloseShortcut } from "../lib/terminalCloseShortcut";
+import type { TerminalCloseSource, TerminalCloseTargets } from "../lib/terminalClose";
 import { useTerminalFocusStore } from "../lib/terminalFocus";
 import { resolveTerminalFontPreference, TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../appearanceFonts";
 
@@ -1058,7 +1061,7 @@ interface ThreadTerminalDrawerProps {
   newShortcutLabel?: string | undefined;
   closeShortcutLabel?: string | undefined;
   onActiveTerminalChange: (terminalId: string) => void;
-  onCloseTerminal: (terminalId: string) => void;
+  onCloseTerminal: (targets: TerminalCloseTargets, source?: TerminalCloseSource) => void;
   onHeightChange: (height: number) => void;
   onAddTerminalContext: (selection: TerminalContextSelection) => void;
   keybindings: ResolvedKeybindingsConfig;
@@ -1327,6 +1330,26 @@ export default function ThreadTerminalDrawer({
   const closeTerminalActionLabel = closeShortcutLabel
     ? `Close Terminal (${closeShortcutLabel})`
     : "Close Terminal";
+  const hideShortcut = shortcutLabelForCommand(
+    keybindings,
+    isPanel ? "rightPanel.toggle" : "terminal.toggle",
+    { context: { terminalFocus: true, terminalOpen: !isPanel, rightPanelOpen: isPanel } },
+  );
+  const hideLabel = isPanel ? "Hide right panel" : "Hide terminal panel";
+  const hideButton = onHide && (
+    <TerminalActionButton
+      className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+      onClick={onHide}
+      label={hideShortcut ? `${hideLabel} (${hideShortcut})` : hideLabel}
+    >
+      {isPanel ? (
+        <PanelRightClose className="size-3.5" />
+      ) : (
+        <PanelBottomClose className="size-3.5" />
+      )}
+      {!hasTerminalSidebar && "Hide"}
+    </TerminalActionButton>
+  );
   const onSplitTerminalAction = useCallback(() => {
     if (hasReachedSplitLimit) return;
     onSplitTerminal();
@@ -1537,7 +1560,7 @@ export default function ThreadTerminalDrawer({
                     aria-label={`Close ${label} tab`}
                     title={`Close ${label} tab`}
                     className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground focus-visible:opacity-100"
-                    onClick={() => terminalGroup.terminalIds.forEach(onCloseTerminal)}
+                    onClick={() => onCloseTerminal(terminalGroup.terminalIds)}
                   >
                     <XIcon className="size-3" />
                   </button>
@@ -1567,15 +1590,7 @@ export default function ThreadTerminalDrawer({
           >
             <SquareSplitVertical className="size-3.5" />
           </TerminalActionButton>
-          {onHide && (
-            <TerminalActionButton
-              className="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-              onClick={onHide}
-              label="Hide terminal panel"
-            >
-              <PanelBottomClose className="size-3.5" />
-            </TerminalActionButton>
-          )}
+          {hideButton}
         </div>
       )}
 
@@ -1621,6 +1636,8 @@ export default function ThreadTerminalDrawer({
             >
               <Trash2 className="size-3.25" />
             </TerminalActionButton>
+            <div className="h-4 w-px bg-border/80" />
+            {hideButton}
           </div>
         </div>
       )}
@@ -1691,7 +1708,7 @@ export default function ThreadTerminalDrawer({
                             {...(terminalLaunchLocation.runtimeEnv
                               ? { runtimeEnv: terminalLaunchLocation.runtimeEnv }
                               : {})}
-                            onSessionExited={() => onCloseTerminal(terminalId)}
+                            onSessionExited={() => onCloseTerminal(terminalId, "exit")}
                             onAddTerminalContext={onAddTerminalContext}
                             focusRequestId={focusRequestId}
                             autoFocus={visible && terminalId === resolvedActiveTerminalId}
@@ -1722,7 +1739,7 @@ export default function ThreadTerminalDrawer({
                   {...(activeTerminalLaunchLocation.runtimeEnv
                     ? { runtimeEnv: activeTerminalLaunchLocation.runtimeEnv }
                     : {})}
-                  onSessionExited={() => onCloseTerminal(resolvedActiveTerminalId)}
+                  onSessionExited={() => onCloseTerminal(resolvedActiveTerminalId, "exit")}
                   onAddTerminalContext={onAddTerminalContext}
                   focusRequestId={focusRequestId}
                   autoFocus={visible}
@@ -1775,6 +1792,7 @@ export default function ThreadTerminalDrawer({
                   >
                     <Trash2 className="size-3.25" />
                   </TerminalActionButton>
+                  {hideButton}
                 </div>
               </div>
 

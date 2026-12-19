@@ -352,6 +352,11 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/source-control",
   },
   { id: "unpin-confirmation", title: "Unpin confirmation", to: "/settings/general" },
+  {
+    id: "terminal-close-confirmation",
+    title: "Confirm closing busy terminals",
+    to: "/settings/general",
+  },
   { id: "keep-awake", title: "Keep awake while agents work", to: "/settings/maintenance" },
   { id: "storage-artifacts", title: "Artifacts and logs", to: "/settings/maintenance" },
   { id: "storage-delete-now", title: "Delete now", to: "/settings/maintenance" },

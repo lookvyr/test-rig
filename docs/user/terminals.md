@@ -16,11 +16,23 @@ at either end. Customize these as **Terminal: Previous Tab** and **Terminal: Nex
 Tab** in Settings → Keybindings.
 
 The split buttons create side-by-side or stacked panes inside the current tab.
-Split panes each have their own label and close button. A tab’s **×** immediately closes all its panes. The close-terminal shortcut closes only the focused pane.
+Each pane has its own label and close button.
 
-**Hide terminal panel** and Cmd/Ctrl+J hide the panel without stopping its sessions.
-Opening it again restores the tabs. Worktree setup and project actions keep using
-their existing checkout and terminal sessions; switching tabs does not restart them.
+## Hide or close
+
+Choose **Hide** to keep a command running in the background. Hover over the
+button to see the configured shortcut. **Cmd/Ctrl+J** toggles the bottom panel.
+**Cmd+Option+B** on macOS or **Ctrl+Alt+B** on Windows/Linux toggles the right
+panel. Reopening a panel restores its sessions.
+
+A pane’s **×** or **Cmd/Ctrl+W** closes just that pane. A tab’s **×** closes
+all its panes. Closing stops the processes and clears the terminal history.
+If a command is running or its status can’t be checked, Test Rig asks once
+before closing any selected panes. **Cancel** keeps them all open. Idle and
+exited shells close without prompting.
+
+To disable the prompt, turn off **Settings → General → Confirmations → Confirm
+closing busy terminals**. This preference applies to this device.
 
 ## Find in terminal
 
