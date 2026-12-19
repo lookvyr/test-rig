@@ -21,6 +21,9 @@ function createBufferLine(text: string, isWrapped = false): TerminalBufferLineLi
 describe("extractTerminalLinks", () => {
   it.each([
     ["    at main (", "/tmp/Hello World/index.ts:2:9", ")"],
+    ["    at main (", "./my app/日本/main.ts:12:4", ")"],
+    ["    at tools (", "..\\my app\\tool.ts:2:5", ")"],
+    ["    at async ", "src/render files/index.js:10:6", ""],
     ["    at async ", "/tmp/what's-new/index.ts:2:9", ""],
     ["    at load (", "/tmp/queue:old/source dir/index.js:14:6", ")"],
     ["    at main (", "C:\\Users\\Jane Doe\\index.ts:2:9", ")"],

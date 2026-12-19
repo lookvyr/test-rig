@@ -50,7 +50,7 @@ const PLAIN_PATH = /^(?:[a-zA-Z]:[\\/]|~?\/|[\w.-]+[\\/])(?:[\w.-]+[\\/])*[\w.-]
 const PATH_PREFIX = /^(?:~?\/|[a-z]:[\\/]|[\p{L}\p{M}\p{N}._$+@ -]+[\\/])/iu;
 // Only a complete frame makes spaces and apostrophes in an unquoted path
 // unambiguous. Avoid joining diagnostics separated by ": " or two locations.
-const NODE_LOCATION = String.raw`(?:(?:\/(?!\/)|[A-Za-z]:[\\/])(?:[^:]|:(?!\s|\/\/|\d+:\d+ ))+|file:\/\/\/(?:[A-Za-z]:)?[^:]+):\d+:\d+`;
+const NODE_LOCATION = String.raw`(?:(?:\/(?!\/)|[A-Za-z]:[\\/]|[\p{L}\p{M}\p{N}._$+@~-]+[\\/])(?:[^:]|:(?!\s|\/\/|\d+:\d+ ))+|file:\/\/\/(?:[A-Za-z]:)?[^:]+):\d+:\d+`;
 const NODE_FRAME = new RegExp(
   String.raw`^\s*at (?:[^(]+ \((${NODE_LOCATION})\)|(?:async )?(${NODE_LOCATION}))\s*$`,
   "du",

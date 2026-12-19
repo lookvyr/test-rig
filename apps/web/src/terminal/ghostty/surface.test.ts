@@ -185,6 +185,29 @@ describe("terminal Find", () => {
 });
 
 describe("terminalLinkAtColumn", () => {
+  it("keeps the relative prefix and wide characters in a wrapped stack frame", async () => {
+    const prefix = "    at main (";
+    const text = "./my app/日本/main.ts:12:4";
+    const width = (prefix + "./my ").length;
+    const core = await createCore(width);
+    try {
+      core.write(prefix + text + ")");
+      const rows = core.snapshot().rowData;
+      expect(terminalLinkAtPosition(rows, 0, prefix.length - 1)).toBeNull();
+      for (const [y, x] of [
+        [0, prefix.length],
+        [0, width - 1],
+        [1, 0],
+        [1, 5],
+        [2, 1],
+      ] as const) {
+        expect(terminalLinkAtPosition(rows, y, x)).toBe(text);
+      }
+    } finally {
+      core.dispose();
+    }
+  });
+
   it("preserves spaces at a soft wrap when hovering a stack frame", async () => {
     const prefix = "    at fn (";
     const text = "/tmp/a b/main.ts:12:3";
