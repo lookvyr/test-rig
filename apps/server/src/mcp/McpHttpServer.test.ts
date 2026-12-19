@@ -1,3 +1,5 @@
+import { SecretRequests } from "../secrets/SecretRequests.ts";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { expect, it } from "@effect/vitest";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -51,6 +53,8 @@ const client = McpSchema.McpServerClient.of({
   getClient: Effect.die("unused"),
 });
 const TestLayer = McpHttpServer.PreviewToolkitRegistrationLive.pipe(
+  Layer.provide(Layer.mock(SecretRequests)({})),
+  Layer.provide(Layer.mock(ThreadManagementService)({})),
   Layer.provideMerge(McpServer.McpServer.layer),
   Layer.provideMerge(PreviewAutomationBroker.layer.pipe(Layer.provide(NodeServices.layer))),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "test-rig-mcp-snapshots-" })),

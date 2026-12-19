@@ -1,3 +1,11 @@
+import { ManagedProjectFolders } from "../../../project/ManagedProjectFolders.ts";
+import { PreviewManager } from "../../../preview/Manager.ts";
+import { ServerSecretStore } from "../../../auth/ServerSecretStore.ts";
+import { SourceControlRepositoryService } from "../../../sourceControl/SourceControlRepositoryService.ts";
+import { ThreadSearch } from "../../../orchestration-v2/ThreadSearch.ts";
+import { ToolsProjectScopesService } from "../../../skills/ToolsProjectScopes.ts";
+import { layerTest as WorkspaceFoldersTestLayer } from "../../../workspace/WorkspaceFolders.ts";
+import { layer as ThreadCommandExecutorLayer } from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import { ProviderInstanceRegistry } from "../../../provider/Services/ProviderInstanceRegistry.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
@@ -35,6 +43,14 @@ import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "../../../workspace/TaskFolders.ts";
 
 const StubServicesLive = Layer.mergeAll(
+  Layer.mock(ManagedProjectFolders)({ namedProjectsRoot: "/projects" }),
+  Layer.mock(PreviewManager)({}),
+  Layer.mock(ServerSecretStore)({}),
+  Layer.mock(SourceControlRepositoryService)({}),
+  Layer.mock(ThreadSearch)({}),
+  Layer.mock(ToolsProjectScopesService)({}),
+  WorkspaceFoldersTestLayer,
+  ThreadCommandExecutorLayer,
   Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
   Layer.mock(GitVcsDriver.GitVcsDriver)({}),
   TaskFolders.layerTest,

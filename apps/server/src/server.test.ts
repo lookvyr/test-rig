@@ -1,3 +1,6 @@
+import { ManagedProjectFolders } from "./project/ManagedProjectFolders.ts";
+import { layer as ThreadCommandExecutorLayer } from "./orchestration-v2/ThreadCommandExecutor.ts";
+import { GitHubApi } from "./sourceControl/GitHubApi.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
@@ -509,7 +512,10 @@ const buildAppUnderTest = (options?: {
       disableLogger: true,
     }).pipe(
       Layer.provide(
-        Layer.merge(
+        Layer.mergeAll(
+          ThreadCommandExecutorLayer,
+          Layer.mock(ManagedProjectFolders)({ namedProjectsRoot: "/projects" }),
+          Layer.mock(GitHubApi)({}),
           Layer.mock(Keybindings.Keybindings)({
             loadConfigState: Effect.succeed({
               keybindings: [],

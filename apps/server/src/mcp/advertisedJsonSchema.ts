@@ -4,6 +4,8 @@ import * as Layer from "effect/Layer";
 import type * as JsonSchema from "effect/JsonSchema";
 import { McpSchema, McpServer, Tool, type Toolkit } from "effect/unstable/ai";
 
+import type { McpInvocationContext } from "./McpInvocationContext.ts";
+
 /** Compact advertised input schemas without changing the tool's decoder. */
 export function compactJsonSchema(schema: JsonSchema.JsonSchema): JsonSchema.JsonSchema {
   const compact = (value: unknown): unknown => {
@@ -67,12 +69,22 @@ export function compactJsonSchema(schema: JsonSchema.JsonSchema): JsonSchema.Jso
 
 export const advertisedJsonSchema = (tool: Tool.Any) => compactJsonSchema(Tool.getJsonSchema(tool));
 
-/** Reuse Effect's registration and handlers, changing only the advertised input. */
+// registerToolkit in this Effect version applies HandlerServices to the registry
+// object. Its entries carry those requirements. Keep them in the server layer's
+// type so a missing dependency fails the build, even for infrequently used tools.
+// The auth middleware and MCP transport inject the two request-local services.
 export const compactToolkit = <Tools extends Record<string, Tool.Any>>(
   toolkit: Toolkit.Toolkit<Tools>,
-) =>
-  Layer.effectDiscard(
-    McpServer.registerToolkit(toolkit).pipe(
+) => {
+  const registration = McpServer.registerToolkit(toolkit);
+  type Services = Exclude<
+    Tool.HandlerServices<Tools[keyof Tools]>,
+    McpInvocationContext | McpSchema.McpServerClient
+  >;
+  const register: Effect.Effect<void, never, Effect.Services<typeof registration> | Services> =
+    registration;
+  return Layer.effectDiscard(
+    register.pipe(
       Effect.updateService(McpServer.McpServer, (server) => ({
         ...server,
         addTool: (registration) =>
@@ -86,3 +98,4 @@ export const compactToolkit = <Tools extends Record<string, Tool.Any>>(
       })),
     ),
   ).pipe(Layer.provide(McpServer.McpServer.layer));
+};
