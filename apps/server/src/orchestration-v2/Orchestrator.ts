@@ -98,6 +98,7 @@ import {
   resolveMessageDispatchIntent,
   unattendedSteerAllowed,
 } from "./CommandPolicy.ts";
+import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { CommandReceiptStoreV2 } from "./CommandReceiptStore.ts";
 import { ContextHandoffServiceV2, visibleConversationItems } from "./ContextHandoffService.ts";
 import { notificationTurnItem } from "./Notification.ts";
@@ -4540,6 +4541,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
       );
 
+      if (
+        input.command.type === "queued-message.promote-to-steer" &&
+        input.command.unattended === true &&
+        (steeringPolicy !== "active_steering" ||
+          session.providerSession.capabilities.turns.activeSteeringInterruptsTools === true)
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: input.command.commandId,
+          commandType: input.command.type,
+          cause: "A scheduled prompt cannot restart a turn or interrupt tools.",
+        });
+      }
+
       if (steeringPolicy === "active_steering") {
         // An agent's steer never reaches a live question the turn waits on; queued promotions still steer.
         if (input.command.type === "message.dispatch" && input.creationSource === "mcp") {
@@ -8619,6 +8633,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const targetMessage = projection.messages.find(
         (message) => message.id === target?.userMessageId,
       );
+      // Recheck under the thread lock before mutating the queue. A scheduled prompt must
+      // never skip compaction, bypass Stop, restart a turn or interrupt an in-flight tool.
+      if (
+        command.unattended === true &&
+        (queuedMessage.scheduledTaskId === undefined ||
+          isSlashCommand(queuedMessage) ||
+          queuedRun.freshContext === true ||
+          !unattendedSteerAllowed(
+            projection,
+            command.targetRunId,
+            projection.thread.modelSelection,
+            queuedMessage.attachments.length > 0,
+          ))
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The scheduled prompt must stay queued until the turn can accept it.",
+        });
+      }
       // A compacting turn cannot take steering input, so steering skips the compaction instead.
       if (
         target !== undefined &&

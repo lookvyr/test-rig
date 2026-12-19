@@ -20,6 +20,7 @@ import {
 } from "./baseSchemas.ts";
 import {
   ScheduledTaskRunStatus,
+  ScheduledTaskSendMode,
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
 } from "./scheduledTask.ts";
@@ -699,7 +700,13 @@ export const OrchestratorMcpScheduleTaskInput = Schema.Struct({
   freshSession: Schema.optional(
     Schema.Boolean.annotate({
       description:
-        "Bound tasks only: each run starts a fresh session beside the thread's own conversation.",
+        "Runs share one thread, each in a fresh session. Unbound: create that thread on the first run.",
+    }),
+  ),
+  sendMode: Schema.optional(
+    ScheduledTaskSendMode.annotate({
+      description:
+        "Default queue. Use auto to steer a continuing thread during a long turn when safe.",
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
@@ -724,6 +731,8 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   projectId: ProjectId,
   boundThreadId: Schema.NullOr(ThreadId),
   freshSession: Schema.Boolean,
+  sendMode: ScheduledTaskSendMode,
+  lastRunQueued: Schema.optional(Schema.Boolean),
   schedule: ScheduledTaskSchedule,
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,
@@ -743,7 +752,12 @@ export type OrchestratorMcpListScheduledTasksInput =
   typeof OrchestratorMcpListScheduledTasksInput.Type;
 
 export const OrchestratorMcpListScheduledTasksResult = Schema.Struct({
-  tasks: Schema.Array(OrchestratorMcpScheduledTask),
+  tasks: Schema.Array(
+    Schema.Struct({
+      ...OrchestratorMcpScheduledTask.fields,
+      prompt: Schema.optional(Schema.String),
+    }),
+  ),
 });
 export type OrchestratorMcpListScheduledTasksResult =
   typeof OrchestratorMcpListScheduledTasksResult.Type;
@@ -756,6 +770,7 @@ export const OrchestratorMcpUpdateScheduledTaskInput = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean),
   bindToCurrentThread: Schema.optional(Schema.Boolean),
   freshSession: Schema.optional(Schema.Boolean),
+  sendMode: Schema.optional(ScheduledTaskSendMode),
 });
 export type OrchestratorMcpUpdateScheduledTaskInput =
   typeof OrchestratorMcpUpdateScheduledTaskInput.Type;

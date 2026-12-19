@@ -96,6 +96,7 @@ it.effect(
         assert.equal(sends.length, 2);
         for (const send of sends) {
           assert.equal(send.mode, "queue");
+          assert.isUndefined(send.modelSelection);
           assert.equal(send.threadId, "thread:bound");
           assert.equal(send.scheduledTaskId, "bound");
           assert.equal(send.text, "Run task");
@@ -108,6 +109,7 @@ it.effect(
               Layer.mergeAll(
                 Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
                 Layer.mock(ThreadManagementService.ThreadManagementService)({
+                  getThreadShell: () => Effect.never,
                   sendToThread: (input) =>
                     Effect.sync(() => {
                       sends.push(input);
@@ -252,10 +254,8 @@ it.effect(
       // it.effect freezes the clock; pin it just past the seeded due time so
       // the poll sees the rows as due.
       yield* TestClock.setTime(Date.parse(now) + 1_000);
-      // Runs are dispatched serially, so the fourth dispatch can only happen
-      // after the first three runs' completions were recorded — a drain
-      // receipt for the poll fiber, never a sleep. The fourth launch is held
-      // open so its in-flight state is observed deterministically.
+      // The fourth launch is held open so its in-flight state is visible. Other
+      // dispatches complete independently while the scheduler stays available.
       const dispatched = yield* Ref.make(0);
       const lastDispatched = yield* Deferred.make<void>();
       const releaseLast = yield* Deferred.make<void>();
@@ -288,8 +288,7 @@ it.effect(
           // clock must advance once to trigger it.
           yield* TestClock.adjust("6 seconds");
           yield* Deferred.await(lastDispatched);
-          // The fourth dispatch implies the first three completions landed;
-          // markRunning commits before dispatch, so due-third is 'running'.
+          // markRunning commits before the fourth launch, so due-third is running.
           const inflight = yield* sql<{
             last_run_status: string;
           }>`SELECT last_run_status FROM scheduled_tasks WHERE task_id = 'due-third'`;
@@ -784,6 +783,13 @@ it.effect("starts each run of a fresh-session bound task in a new provider sessi
             Layer.mergeAll(
               Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
               Layer.mock(ThreadManagementService.ThreadManagementService)({
+                getThreadShell: () =>
+                  Effect.succeed({
+                    projectId: "project:test",
+                    archivedAt: null,
+                    deletedAt: null,
+                  } as never),
+                getThreadEventSequence: () => Effect.never,
                 sendToThread: (input) =>
                   Effect.sync(() => {
                     sends.push(input);

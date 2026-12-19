@@ -49,6 +49,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadOrdering: Schema.optionalKey(Schema.Boolean),
   /** This server supports grouping threads when enabled in Labs. */
   threadGroups: Schema.optionalKey(Schema.Boolean),
+  scheduledTaskThreadModes: Schema.optionalKey(Schema.Boolean),
+  scheduledTaskGateScripts: Schema.optionalKey(Schema.Boolean),
   /** Server understands regenerateTitle on thread.meta.update. Absent on
       older servers, so clients hide the action instead of sending it. */
   threadTitleRegeneration: Schema.optionalKey(Schema.Boolean),

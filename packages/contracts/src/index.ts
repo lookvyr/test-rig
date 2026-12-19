@@ -213,6 +213,11 @@ export {
 
 export {
   MIN_SCHEDULED_TASK_INTERVAL_MS,
+  ScheduledTaskSendMode,
+  ScheduledTaskThreadMode,
+  scheduledTaskThreadMode,
+  scheduledTaskEffectiveSendMode,
+  reportedScheduledRunStatus,
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
   ScheduledTaskRunStatus,

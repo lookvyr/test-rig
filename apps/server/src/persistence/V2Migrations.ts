@@ -14,6 +14,7 @@ import projectAddedFolders from "./Migrations/049_ProjectAddedFolders.ts";
 import pendingSettleScripts from "./Migrations/050_PendingSettleScripts.ts";
 import threadGroupIndex from "./Migrations/051_ThreadGroupIndex.ts";
 import runRestartContinuationIndex from "./Migrations/220_RunRestartContinuationIndex.ts";
+import scheduledTaskDelivery from "./Migrations/250_ScheduledTaskDelivery.ts";
 // V1 retains its historical ledger. Only the snapshot-backed V2 layer runs these entries.
 export const runV2Migrations = Effect.fn("runV2Migrations")(function* () {
   return yield* Migrator.make({})({
@@ -33,6 +34,7 @@ export const runV2Migrations = Effect.fn("runV2Migrations")(function* () {
         ["50_PendingSettleScripts", pendingSettleScripts],
         ["51_ThreadGroupIndex", threadGroupIndex],
         ["220_RunRestartContinuationIndex", runRestartContinuationIndex],
+        ["250_ScheduledTaskDelivery", scheduledTaskDelivery],
       ]),
     ),
   });

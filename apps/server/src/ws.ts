@@ -43,6 +43,7 @@ import {
   AuthAccessStreamError,
   type AuthAccessStreamEvent,
   type AuthEnvironmentScope,
+  AuthTerminalOperateScope,
   AuthSessionId,
   CommandId,
   type DiscoveredLocalServerList,
@@ -791,9 +792,15 @@ const makeWsRpcLayer = (
             "rpc.aggregate": "scheduledTasks",
           }),
         [WS_METHODS.scheduledTasksUpsert]: (input) =>
-          observeRpcEffect(WS_METHODS.scheduledTasksUpsert, scheduledTasks.upsert(input), {
-            "rpc.aggregate": "scheduledTasks",
-          }),
+          observeRpcEffect(
+            WS_METHODS.scheduledTasksUpsert,
+            input.gateScript === undefined
+              ? scheduledTasks.upsert(input)
+              : authorizeEffect(AuthTerminalOperateScope, scheduledTasks.upsert(input)),
+            {
+              "rpc.aggregate": "scheduledTasks",
+            },
+          ),
         [WS_METHODS.scheduledTasksSetEnabled]: (input) =>
           observeRpcEffect(WS_METHODS.scheduledTasksSetEnabled, scheduledTasks.setEnabled(input), {
             "rpc.aggregate": "scheduledTasks",

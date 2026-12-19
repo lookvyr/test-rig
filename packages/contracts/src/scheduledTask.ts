@@ -100,6 +100,36 @@ export type ScheduledTaskUpsertSchedule = typeof ScheduledTaskUpsertSchedule.Typ
 export const ScheduledTaskRunStatus = Schema.Literals(["never", "running", "succeeded", "failed"]);
 export type ScheduledTaskRunStatus = typeof ScheduledTaskRunStatus.Type;
 
+export const ScheduledTaskSendMode = Schema.Literals(["queue", "auto"]);
+export type ScheduledTaskSendMode = typeof ScheduledTaskSendMode.Type;
+
+export const ScheduledTaskThreadMode = Schema.Literals(["new_thread", "continue", "fresh_session"]);
+export type ScheduledTaskThreadMode = typeof ScheduledTaskThreadMode.Type;
+
+/** Older servers described only the existing binding and the fresh-session flag. */
+export function scheduledTaskThreadMode(
+  task: Pick<ScheduledTask, "threadId" | "threadMode" | "freshSession">,
+): ScheduledTaskThreadMode {
+  return (
+    task.threadMode ??
+    (task.threadId === null ? "new_thread" : task.freshSession ? "fresh_session" : "continue")
+  );
+}
+
+export function scheduledTaskEffectiveSendMode(
+  task: Pick<ScheduledTask, "threadId" | "threadMode" | "freshSession" | "sendMode">,
+): ScheduledTaskSendMode {
+  return scheduledTaskThreadMode(task) === "continue" ? (task.sendMode ?? "queue") : "queue";
+}
+
+/** A successful dispatch can still be waiting on its turn. */
+export function reportedScheduledRunStatus(
+  task: Pick<ScheduledTask, "lastRunStatus" | "lastRunQueued" | "lastRunInProgress">,
+): ScheduledTaskRunStatus | "queued" {
+  if (task.lastRunStatus !== "succeeded") return task.lastRunStatus;
+  return task.lastRunQueued ? "queued" : task.lastRunInProgress ? "running" : "succeeded";
+}
+
 export const ScheduledTask = Schema.Struct({
   id: ScheduledTaskId,
   title: TrimmedNonEmptyString,
@@ -108,6 +138,9 @@ export const ScheduledTask = Schema.Struct({
   schedule: ScheduledTaskSchedule,
   projectId: ProjectId,
   threadId: Schema.NullOr(ThreadId),
+  threadMode: Schema.optional(ScheduledTaskThreadMode),
+  sendMode: Schema.optional(ScheduledTaskSendMode),
+  gateScript: Schema.optional(TrimmedNonEmptyString),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
@@ -119,6 +152,8 @@ export const ScheduledTask = Schema.Struct({
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,
+  lastRunQueued: Schema.optional(Schema.Boolean),
+  lastRunInProgress: Schema.optional(Schema.Boolean),
   lastRunError: Schema.NullOr(Schema.String),
   runCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   /** A bound task starts each run in a new provider session on its thread. Older servers omit it. */
@@ -147,6 +182,12 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   schedule: ScheduledTaskUpsertSchedule,
   projectId: ProjectId,
   threadId: Schema.optional(Schema.NullOr(ThreadId)),
+  /** Leave a previously selected destination when starting a new dedicated thread. */
+  unbindThread: Schema.optional(Schema.Boolean),
+  threadMode: Schema.optional(ScheduledTaskThreadMode),
+  sendMode: Schema.optional(ScheduledTaskSendMode),
+  /** Only Settings may configure a gate. Omission preserves it, null removes it. */
+  gateScript: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
@@ -186,6 +227,8 @@ export const ScheduledTaskDeleteResult = Schema.Struct({
 export type ScheduledTaskDeleteResult = typeof ScheduledTaskDeleteResult.Type;
 
 export const ScheduledTaskRunNowResult = Schema.Struct({
+  /** The thread this invocation reached, independently of the persisted binding. */
+  threadId: Schema.optional(Schema.NullOr(ThreadId)),
   task: ScheduledTask,
 });
 export type ScheduledTaskRunNowResult = typeof ScheduledTaskRunNowResult.Type;
