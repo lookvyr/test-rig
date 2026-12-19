@@ -279,8 +279,10 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
           provideDispatchModeLimit(scope, caller),
         );
       const link = OrchestrationMcp.threadLinkFor(scope, thread.id, thread.title);
-      if (input.notifyOnCompletion === true && run !== undefined)
+      const requestedByRunId = caller.activeRunId ?? caller.latestRunId;
+      if (input.notifyOnCompletion === true && run !== undefined && requestedByRunId != null)
         yield* notifyWhenLaunchEnds(threads, {
+          requestedByRunId,
           callerId: caller.id,
           callerProjectId: caller.projectId,
           threadId: thread.id,

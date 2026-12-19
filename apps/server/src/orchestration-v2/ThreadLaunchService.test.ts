@@ -3145,6 +3145,36 @@ it.effect(
       assert.isFalse(unlinked?.pullRequests?.some((link) => link.reviewTarget === true) ?? false);
       const idle = yield* launch({ title: "Idle", message: "  \n" });
       assert.include(idle, { status: null, runId: null });
+
+      // The listener can see an active caller just before Stop commits.
+      // Delivery must check again under the lock and record only a receipt.
+      const callerRunId = (yield* threads.getThreadShell(scope.threadId))?.activeRunId;
+      if (callerRunId == null) throw new Error("Expected a live caller");
+      yield* threads.dispatch({
+        type: "thread.stop",
+        threadId: scope.threadId,
+        commandId: CommandId.make("stop-before-notice"),
+      });
+      const lateNotice = {
+        type: "message.dispatch",
+        threadId: scope.threadId,
+        commandId: CommandId.make("late-notice"),
+        messageId: MessageId.make("late-notice"),
+        text: "Review complete",
+        createdBy: "agent",
+        creationSource: "server",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        notification: {
+          source: { kind: "system", requestedByRunId: callerRunId },
+          outcome: "completed",
+          summary: "Launched thread completed",
+        },
+      } as const;
+      yield* threads.dispatch(lateNotice);
+      yield* threads.dispatch(lateNotice);
+      const stopped = yield* threads.getThreadProjection(scope.threadId);
+      assert.isFalse(stopped.messages.some((message) => message.id === lateNotice.messageId));
     }).pipe(Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provideMerge(dependencies))));
   },
 );

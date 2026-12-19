@@ -19,6 +19,7 @@ export const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(functi
   threads: ThreadManagementServiceShape,
   launched: {
     readonly callerId: ThreadId;
+    readonly requestedByRunId: RunId;
     readonly callerProjectId: ProjectId;
     readonly threadId: ThreadId;
     readonly projectId: ProjectId;
@@ -55,7 +56,7 @@ export const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(functi
     messageId: MessageId.make(`message:launch-notice:${key}`),
     text: `The thread you launched, ${launched.link}, ended: ${status}. Read it with t3_thread_read threadId ${launched.threadId}.`,
     notification: {
-      source: { kind: "system" },
+      source: { kind: "system", requestedByRunId: launched.requestedByRunId },
       outcome:
         status === "completed" || status === "failed"
           ? status

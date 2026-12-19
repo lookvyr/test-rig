@@ -12,6 +12,7 @@ it.effect.each(["deliver", "timeout", "archived", "deleted", "stopped", "missing
     Effect.gen(function* () {
       const launched = {
         callerId: v2ThreadShell.id,
+        requestedByRunId: RunId.make("caller-run"),
         callerProjectId: v2ThreadShell.projectId,
         threadId: ThreadId.make("launched"),
         projectId: v2ThreadShell.projectId,
@@ -65,7 +66,10 @@ it.effect.each(["deliver", "timeout", "archived", "deleted", "stopped", "missing
         type: "message.dispatch",
         threadId: launched.callerId,
         dispatchMode: { type: "queue_after_active" },
-        notification: { source: { kind: "system" }, outcome: "failed" },
+        notification: {
+          source: { kind: "system", requestedByRunId: launched.requestedByRunId },
+          outcome: "failed",
+        },
         text: expect.stringContaining(launched.link),
       });
       yield* notifyWhenLaunchEnds(threads, launched);

@@ -5251,7 +5251,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     Effect.gen(function* () {
       let projection = yield* getProjectionWithPendingEvents(command.threadId, events);
       const source = command.notification?.source;
-      if (
+      // A completion listener can outlive the run that requested it. Unlike
+      // live agent writes, it can wake an idle thread. Stop still wins under
+      // this lock, even if a later user prompt has already started a new run.
+      const requestedByRunId = source?.kind === "system" ? source.requestedByRunId : undefined;
+      const staleLaunchNotice =
+        requestedByRunId !== undefined &&
+        (projection.thread.archivedAt !== null ||
+          projection.thread.deletedAt !== null ||
+          !projection.runs.some(
+            (run) =>
+              run.id === requestedByRunId &&
+              run.status !== "interrupted" &&
+              run.status !== "cancelled" &&
+              run.status !== "rolled_back",
+          ) ||
+          (yield* stopReachedRun(command, command.threadId, requestedByRunId)));
+      const staleDelegatedNotice =
         source?.kind === "delegated_task" &&
         (projection.thread.archivedAt !== null ||
           projection.thread.deletedAt !== null ||
@@ -5265,8 +5281,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               task.status === "cancelled" ||
               task.status === "interrupted"
             );
-          }))
-      ) {
+          }));
+      if (staleLaunchNotice || staleDelegatedNotice) {
         // Recheck under the parent lock: Stop may have won after the reactor's read.
         // A stale notification receives an accepted no-op receipt, just like other wakes.
         yield* emit(
