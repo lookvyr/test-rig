@@ -1622,8 +1622,14 @@ const make = Effect.gen(function* () {
         childRun?.delegatedTaskId === task.id
           ? delegatedTaskResultRun(delegatedTaskRuns(childControls, task.id))
           : progress.resultRun;
-      const taskWorkState = progress.state;
+      const cancelled =
+        task.cancelledRunId !== undefined && task.cancelledRunId === taskResultRun?.id;
+      const taskWorkState =
+        cancelled && (progress.onlyAwaitsUserRun || taskResultRun?.status === "cancelled")
+          ? "result_available"
+          : progress.state;
       const heldForRestart =
+        !cancelled &&
         task.result === null &&
         taskWorkState === "result_available" &&
         (yield* threadManagement
@@ -1647,7 +1653,9 @@ const make = Effect.gen(function* () {
                 : childRun,
             )
           : workState === "result_available"
-            ? taskStatusForRun(taskResultRun ?? childRun)
+            ? cancelled && taskResultRun?.status === "completed"
+              ? "interrupted"
+              : taskStatusForRun(taskResultRun ?? childRun)
             : taskStatusForRun(taskResultRun ?? childRun) === "queued" ||
                 taskStatusForRun(taskResultRun ?? childRun) === "starting"
               ? taskStatusForRun(taskResultRun ?? childRun)
@@ -1693,7 +1701,14 @@ const make = Effect.gen(function* () {
           },
           run,
         ).text;
-      const derivedResult = summaryRun === undefined ? task.result : resultText(summaryRun);
+      const derivedResult =
+        summaryRun === undefined
+          ? task.result
+          : resultText(
+              cancelled && status === "interrupted"
+                ? { ...summaryRun, status: "interrupted" }
+                : summaryRun,
+            );
       const latestTerminalSummary =
         latestSummaryRun === undefined ? null : resultText(latestSummaryRun);
       const resultTransfers = parentProjection.contextTransfers.filter(
@@ -2724,8 +2739,14 @@ const make = Effect.gen(function* () {
         const parentTask = parentProjection.subagents.find(
           (task) => task.id === input.taskId && task.origin === "app_owned",
         );
+        // Modern task records have an owning run. The internal Stop atomically
+        // disposes that task's wake and removes only the task's own queue.
+        const cancellation =
+          parentTask?.runId == null
+            ? undefined
+            : { parentThreadId: scope.threadId, taskId: input.taskId };
         const disposeCompletionDelivery =
-          parentTask?.completionDelivery?.state === "disposed"
+          cancellation !== undefined || parentTask?.completionDelivery?.state === "disposed"
             ? Effect.void
             : threadManagement
                 .dispatch({
@@ -2754,10 +2775,11 @@ const make = Effect.gen(function* () {
         const stopChild = Effect.gen(function* () {
           const commandId = stableCommandId({ scope, requestKey: key, operation: "cancel-task" });
           const reason = agentStopReason(input.reason);
-          yield* threadManagement
+          const receipt = yield* threadManagement
             .dispatch({
               type: "thread.stop",
               commandId,
+              ...(cancellation === undefined ? {} : { cancelTask: cancellation }),
               threadId: current.childThreadId,
               reason,
             })
@@ -2780,21 +2802,40 @@ const make = Effect.gen(function* () {
                 ),
               ),
             );
+          return (
+            cancellation !== undefined &&
+            receipt.storedEvents.some(
+              ({ event }) =>
+                event.type === "subagent.updated" &&
+                event.payload.id === input.taskId &&
+                event.payload.status === "cancelled",
+            )
+          );
         }).pipe(withDispatchModeLimit(scope, parentProjection.thread));
         if (isTerminalTaskStatus(current.status)) {
-          yield* stopChild;
+          const wasOrphan = yield* stopChild;
           yield* disposeCompletionDelivery;
           return {
             taskId: input.taskId,
-            status: current.status,
+            status: wasOrphan ? "cancelled" : current.status,
           } satisfies OrchestratorMcpTaskCancelResult;
         }
-        // A task waiting on its own delegates has work to stop below it. One with neither
-        // a running turn nor delegates (such as one awaiting a restart) keeps its delivery.
         const child = yield* loadProjection(current.childThreadId);
+        const queued = child.runs.some(
+          (run) =>
+            run.status === "queued" &&
+            (run.delegatedTaskId === input.taskId || run.id === current.childRunId),
+        );
+        const orphan =
+          cancellation !== undefined &&
+          parentTask !== undefined &&
+          isOrchestrationV2WorkActive(parentTask.status) &&
+          child.runs.length === 0;
         if (
           current.workState !== "waiting_for_children" &&
-          ThreadManagementService.latestActiveRun(child) === undefined
+          ThreadManagementService.latestActiveRun(child) === undefined &&
+          !queued &&
+          !orphan
         ) {
           return yield* failure(
             "task_not_cancellable",
@@ -2812,7 +2853,7 @@ const make = Effect.gen(function* () {
         );
         return {
           taskId: input.taskId,
-          status: "cancel_requested",
+          status: orphan ? "cancelled" : "cancel_requested",
         };
       }),
     createThreads: (scope, input) =>

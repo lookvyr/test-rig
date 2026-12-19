@@ -306,7 +306,7 @@ describe("OrchestratorMcpService", () => {
     }),
   );
 
-  it.effect("does not dispose delivery when a nonterminal task has no active child run", () =>
+  it.effect("does not dispose delivery for an unowned legacy task with no active child run", () =>
     Effect.gen(function* () {
       const parentThreadId = ThreadId.make("thread:mcp-cancel-parent");
       const childThreadId = ThreadId.make("thread:mcp-cancel-child");
@@ -381,6 +381,105 @@ describe("OrchestratorMcpService", () => {
         ),
       );
     }),
+  );
+
+  it.effect.each(["orphan", "held"] as const)(
+    "routes %s cancellation to an owned task stop",
+    (kind) =>
+      Effect.gen(function* () {
+        const parentThreadId = ThreadId.make("thread:mcp-cancel-parent");
+        const childThreadId = ThreadId.make("thread:mcp-cancel-child");
+        const taskId = NodeId.make("node:mcp-cancel-task");
+        const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
+        const parentProjection = {
+          thread: { id: parentThreadId },
+          runs: [],
+          contextTransfers: [],
+          subagents: [
+            {
+              id: taskId,
+              runId: RunId.make("run:parent"),
+              status: "running",
+              threadId: parentThreadId,
+              origin: "app_owned",
+              childThreadId,
+              driver: "codex",
+              model: "gpt-5.6-terra",
+              result: null,
+              completionDelivery: { state: "pending" },
+            },
+          ],
+        } as unknown as OrchestrationV2ThreadProjection;
+        const childProjection = {
+          thread: { id: childThreadId },
+          runs:
+            kind === "held"
+              ? [
+                  {
+                    id: RunId.make("run:child"),
+                    delegatedTaskId: taskId,
+                    status: "queued",
+                    ordinal: 1,
+                    queueHeld: true,
+                  },
+                ]
+              : [],
+          contextTransfers: [],
+          messages: [],
+          subagents: [],
+          providerThreads: [],
+          providerTurns: [],
+          runtimeRequests: [],
+        } as unknown as OrchestrationV2ThreadProjection;
+        const dependencies = Layer.mergeAll(
+          Layer.mock(ProjectService.ProjectService)({}),
+          NodeServices.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: (threadId) =>
+              Effect.succeed(threadId === parentThreadId ? parentProjection : childProjection),
+            stopDelegatedTasks: () => Effect.void,
+            dispatch: (command) =>
+              Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+                Effect.as({ storedEvents: [] } as never),
+              ),
+          }),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+            list: () => Effect.succeed([]),
+          }),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+        const scope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:mcp-cancel"),
+          threadId: parentThreadId,
+          providerSessionId: "provider-session:mcp-cancel",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const result = yield* service.cancelTask(scope, {
+            taskId,
+            clientRequestId: "cancel-owned-task",
+          });
+          assert.equal(result.status, kind === "held" ? "cancel_requested" : "cancelled");
+          const commands = yield* Ref.get(dispatched);
+          assert.lengthOf(commands, 1);
+          assert.deepInclude(commands[0], {
+            type: "thread.stop",
+            threadId: childThreadId,
+            cancelTask: { parentThreadId, taskId },
+          });
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorService
+              .pipe(Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})))
+              .pipe(Layer.provide(dependencies)),
+          ),
+        );
+      }),
   );
 
   it.effect("does not dispose delivery when the child stop fails", () =>

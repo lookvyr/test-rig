@@ -1019,3 +1019,147 @@ it.effect("only a live provider-native subagent can delegate from a settled pare
     assert.isTrue(Exit.isFailure(yield* Effect.exit(delegate(threadId, "A late call after stop"))));
   }).pipe(Effect.provide(testLayer)),
 );
+
+it.effect.each(["orphan", "held", "native"] as const)(
+  "task_cancel settles %s work without resuming the user's held queue or waking its parent",
+  (kind) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const parentThreadId = ThreadId.make(`thread:cancel-${kind}-parent`);
+      yield* createWatchingThread(parentThreadId, 1);
+      yield* send(parentThreadId, "Review", "start_immediately");
+      const threadId = yield* delegate(parentThreadId, "Cancel my report");
+      const task = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0]!;
+      if (kind === "orphan") {
+        // Simulate a legacy/imported child whose execution row did not survive.
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`DELETE FROM orchestration_v2_projection_runs WHERE thread_id = ${threadId}`;
+      } else if (kind === "held") {
+        yield* send(threadId, "Preserve this user note", "queue_after_active");
+        const child = yield* orchestrator.getThreadProjection(threadId);
+        for (const run of child.runs) {
+          yield* projections.apply({
+            id: EventId.make(`event:hold-${run.id}`),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: yield* DateTime.now,
+            payload: { ...run, status: "queued", queueHeld: true, startedAt: null },
+          });
+        }
+      } else {
+        const initial = yield* orchestrator.getThreadProjection(threadId);
+        const run = initial.runs[0]!;
+        const now = yield* DateTime.now;
+        const providerThreadId = run.providerThreadId!;
+        const driver = ProviderDriverKind.make("codex");
+        yield* projections.apply({
+          id: EventId.make("event:foreground-complete"),
+          type: "run.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...run, status: "completed", providerThreadId, completedAt: now },
+        });
+
+        yield* projections.apply({
+          id: EventId.make("event:background-provider-turn"),
+          type: "provider-turn.updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: ProviderTurnId.make("provider-turn:background"),
+            providerThreadId,
+            nodeId: run.rootNodeId!,
+            runAttemptId: run.activeAttemptId!,
+            nativeTurnRef: null,
+            ordinal: 1,
+            status: "completed",
+            startedAt: now,
+            completedAt: now,
+          },
+        });
+        yield* projections.apply({
+          id: EventId.make("event:native-roster"),
+          type: "provider-thread.updated",
+          threadId,
+          driver,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: providerThreadId,
+            driver,
+            providerInstanceId: instanceId,
+            providerSessionId: null,
+            appThreadId: threadId,
+            ownerNodeId: run.rootNodeId,
+            nativeThreadRef: { driver, nativeId: "native-1", strength: "strong" },
+            nativeConversationHeadRef: null,
+            status: "active",
+            firstRunOrdinal: 1,
+            lastRunOrdinal: 1,
+            handoffIds: [],
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            pendingBackgroundTasks: [{ taskId: "native-worker", kind: "subagent", runId: run.id }],
+          },
+        });
+        yield* projections.apply({
+          id: EventId.make("event:native-active"),
+          type: "thread.metadata-updated",
+          threadId,
+          occurredAt: now,
+          payload: { ...initial.thread, activeProviderThreadId: providerThreadId },
+        });
+      }
+      const cancel = {
+        type: "thread.stop" as const,
+        commandId: CommandId.make(`cancel-${kind}`),
+        threadId,
+        cancelTask: { parentThreadId, taskId: task.id },
+      };
+      // Replacing the task ID cannot stop this or a sibling's work.
+      assert.isTrue(
+        Exit.isFailure(
+          yield* Effect.exit(
+            orchestrator.dispatch({
+              ...cancel,
+              commandId: CommandId.make(`wrong-owner-${kind}`),
+              cancelTask: { parentThreadId, taskId: NodeId.make("node:wrong-owner") },
+            }),
+          ),
+        ),
+      );
+      yield* orchestrator.dispatch(cancel);
+      yield* orchestrator.dispatch(cancel);
+      if (kind === "native") {
+        const child = yield* orchestrator.getThreadProjection(threadId);
+        assert.isTrue(child.turnItems.some((item) => item.type === "run_interrupt_request"));
+        assert.isTrue(
+          child.providerThreads.every(
+            (provider) => (provider.pendingBackgroundTasks?.length ?? 0) === 0,
+          ),
+        );
+        assert.equal(child.runs[0]?.status, "completed");
+      }
+      if (kind === "held") {
+        const child = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(child.runs[0]?.status, "cancelled");
+        assert.equal(child.runs[1]?.status, "queued");
+        assert.isTrue(child.runs[1]?.queueHeld);
+      }
+      const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+      const settled = parent.subagents.find((row) => row.id === task.id);
+      assert.equal(settled?.completionDelivery?.state, "disposed");
+      assert.equal(settled?.status, kind === "native" ? "interrupted" : "cancelled");
+      assert.equal(parent.nodes.find((row) => row.id === task.id)?.status, settled?.status);
+      assert.equal(
+        parent.turnItems.find((row) => row.type === "subagent" && row.subagentId === task.id)
+          ?.status,
+        settled?.status,
+      );
+      assert.isTrue(parent.runs[0]?.delegatedCompletion?.delivery == null);
+    }).pipe(Effect.provide(testLayer)),
+);

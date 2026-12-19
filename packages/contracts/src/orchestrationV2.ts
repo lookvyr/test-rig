@@ -911,6 +911,8 @@ export const OrchestrationV2SubagentWorkflow = Schema.Struct({
 export type OrchestrationV2SubagentWorkflow = typeof OrchestrationV2SubagentWorkflow.Type;
 
 export const OrchestrationV2Subagent = Schema.Struct({
+  /** A task cancellation also covers native work that outlived this run. */
+  cancelledRunId: Schema.optional(RunId),
   presentation: Schema.optional(OrchestrationV2SubagentPresentation),
   id: NodeId,
   threadId: ThreadId,
@@ -3670,6 +3672,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
    */
   Schema.Struct({
     type: Schema.Literal("thread.stop"),
+    /** Server-owned only. User Stop preserves every user queue entry. */
+    cancelTask: Schema.optional(
+      Schema.Struct({
+        parentThreadId: ThreadId,
+        taskId: NodeId,
+      }),
+    ),
     commandId: CommandId,
     threadId: ThreadId,
     reason: Schema.optional(Schema.String),
