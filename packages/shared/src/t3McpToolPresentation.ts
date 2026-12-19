@@ -254,6 +254,12 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
     ["Run", "Running", "Requested a run of", "a scheduled task"],
     "schedule-run",
   ),
+  t3_queue: tool(["Manage", "Managing", "Managed", "queued messages"], "queue-edit"),
+  t3_pending_request: tool(
+    ["Handle", "Handling", "Handled", "pending questions"],
+    "question-respond",
+  ),
+  t3_thread_transfer: tool(["Use", "Using", "Used", "thread transfers"], "thread-fork"),
   t3_queue_list: tool(["List", "Listing", "Listed", "queued messages"], "queue-list"),
   t3_queue_read: tool(["Read", "Reading", "Read", "a queued message"], "queue-read"),
   t3_queue_edit: tool(["Edit", "Editing", "Edited", "a queued message"], "queue-edit"),
@@ -280,7 +286,7 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
     "thread-configuration",
   ),
   t3_thread_configure: tool(["Set", "Setting", "Set", "thread model"], "thread-configure"),
-  t3_thread_fork: tool(["Fork", "Forking", "Requested a fork of", "this thread"], "thread-fork"),
+  t3_thread_fork: tool(["Fork", "Forking", "Requested a fork of", "a thread"], "thread-fork"),
   t3_thread_merge_back: tool(
     ["Merge", "Merging", "Requested a merge of", "thread context"],
     "thread-merge",
@@ -386,11 +392,21 @@ export function resolveT3McpToolId(toolName: string | null | undefined): string 
   return name !== null && Object.hasOwn(T3_MCP_TOOLS, name) ? name : null;
 }
 
-/** `preview_act` calls present as the single-purpose tool their action replaced. */
+/** Action tools keep the labels used by stored single-purpose calls. */
 const actionToolName = (name: string, input: unknown): string | undefined => {
-  if (name !== "preview_act" || typeof input !== "object" || input === null) return undefined;
+  if (typeof input !== "object" || input === null) return undefined;
+  if (name === "t3_thread_configure" && !("modelSelection" in input))
+    return "t3_thread_configuration";
   const action = (input as { readonly action?: unknown }).action;
-  return typeof action === "string" ? `preview_${action}` : undefined;
+  if (typeof action !== "string") return undefined;
+  if (name === "preview_act") return "preview_" + action;
+  if (name === "t3_queue" || name === "t3_pending_request") return name + "_" + action;
+  if (name === "t3_thread_transfer") {
+    if (action === "fork") return "t3_thread_fork";
+    if (action === "merge_back") return "t3_thread_merge_back";
+    if (action === "status") return "t3_thread_transfers";
+  }
+  return undefined;
 };
 
 /** Pass the call's input so an action tool resolves to the labels of its action. */

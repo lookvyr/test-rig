@@ -7,6 +7,7 @@ import {
   type OrchestrationV2SearchThreadsResult,
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationSearchThreadsInput,
+  type OrchestrationThreadSearchMatch,
   type OrchestrationSearchThreadsResult,
   OrchestrationV2ThreadOpens,
   ProjectId,
@@ -58,7 +59,8 @@ const SearchRow = Schema.Struct({
   messageCreatedAt: Schema.NullOr(IsoDateTime),
 });
 
-const OlderSettledTitleRow = Schema.Struct({
+const TitleRow = Schema.Struct({
+  projectId: ProjectId,
   id: ThreadId,
   title: Schema.String,
   branch: Schema.NullOr(Schema.String),
@@ -72,6 +74,45 @@ const OlderSettledTitleRow = Schema.Struct({
   updatedAt: IsoDateTime,
 });
 
+export type ThreadSearchHit =
+  | (OrchestrationThreadSearchMatch & { readonly title: string })
+  | {
+      readonly threadId: ThreadId;
+      readonly projectId: ProjectId;
+      readonly title: string;
+      readonly source: "title";
+    };
+
+function rankTitles(
+  rows: ReadonlyArray<typeof TitleRow.Type>,
+  query: string,
+  now: number,
+  environmentLabel?: string,
+) {
+  const normalizedQuery = foldSearchQuery(query);
+  return rankSearchItems(rows, (row, options) =>
+    scoreSidebarThreadSearch(
+      normalizedQuery,
+      {
+        id: row.id,
+        title: row.title,
+        branch: row.branch,
+        projectTitle: row.projectTitle,
+        environmentLabel: environmentLabel ?? null,
+        pullRequests: threadSearchPullRequests({
+          pullRequests: row.pullRequests ?? undefined,
+          linkedPullRequest: row.linkedPullRequest,
+          branchPullRequest: row.branchPullRequest,
+        }),
+        activityAt: DateTime.toEpochMillis(DateTime.makeUnsafe(row.updatedAt)),
+        opens: row.opens,
+      },
+      now,
+      options,
+    ),
+  );
+}
+
 /**
  * Searches the finished user and assistant messages of active V2 threads in
  * active projects. Legacy V1 transcripts that have not been imported yet are
@@ -80,6 +121,10 @@ const OlderSettledTitleRow = Schema.Struct({
 export class ThreadSearch extends Context.Service<
   ThreadSearch,
   {
+    /** Agent search uses the sidebar's metadata matches as well as message text. */
+    readonly searchThreads: (
+      input: OrchestrationSearchThreadsInput & { readonly projectId: ProjectId },
+    ) => Effect.Effect<{ readonly matches: ReadonlyArray<ThreadSearchHit> }, ThreadSearchError>;
     readonly searchOlderSettled: (input: {
       readonly query: string;
       readonly before: string;
@@ -98,14 +143,14 @@ export class ThreadSearch extends Context.Service<
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
-  const olderSettledCandidates = SqlSchema.findAll({
+  const titleCandidates = SqlSchema.findAll({
     Request: Schema.Struct({
-      before: Schema.String,
+      before: Schema.NullOr(Schema.String),
       projectIds: Schema.NullOr(Schema.fromJsonString(Schema.Array(ProjectId))),
     }),
-    Result: OlderSettledTitleRow,
+    Result: TitleRow,
     execute: ({ before, projectIds }) => sql`
-      SELECT threads.thread_id AS id,
+      SELECT threads.thread_id AS id, threads.project_id AS "projectId",
         json_extract(threads.payload_json, '$.title') AS title,
         json_extract(threads.payload_json, '$.branch') AS branch,
         projects.title AS "projectTitle", threads.updated_at AS "updatedAt",
@@ -119,8 +164,8 @@ export const make = Effect.gen(function* () {
         AND projects.deleted_at IS NULL
         AND json_extract(threads.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
         AND json_extract(threads.payload_json, '$.lineage.sideChat') IS NOT 1
-        AND json_extract(threads.payload_json, '$.settledOverride') = 'settled'
-        AND json_extract(threads.payload_json, '$.settledAt') < ${before}
+        AND (${before} IS NULL OR (json_extract(threads.payload_json, '$.settledOverride') = 'settled'
+          AND json_extract(threads.payload_json, '$.settledAt') < ${before}))
         AND (${projectIds} IS NULL OR threads.project_id IN (SELECT value FROM json_each(${projectIds})))
     `,
   });
@@ -171,71 +216,70 @@ export const make = Effect.gen(function* () {
     `,
   });
 
-  const search: ThreadSearch["Service"]["search"] = Effect.fn("ThreadSearch.search")(
-    function* (input) {
-      const { tokens, long } = messageSearchTokens(input.query);
-      if (long.length === 0) return { matches: [] };
-      const indexed = hasIndex && long.every((token) => Array.from(token).length >= 3);
-      const rows = yield* searchRows({
-        projectIds: input.projectIds ?? null,
-        substrings: indexed ? tokens.filter((token) => !long.includes(token)) : tokens,
-        match: indexed
-          ? long.map((token) => `"${token.replaceAll('"', '""')}"`).join(" AND ")
-          : null,
-      }).pipe(
-        Effect.mapError(
-          (cause) =>
-            new ThreadSearchError({
-              operation: Schema.isSchemaError(cause) ? "decode" : "query",
-              cause,
-            }),
-        ),
+  const search = Effect.fn("ThreadSearch.search")(function* (
+    input: Parameters<ThreadSearch["Service"]["search"]>[0],
+    excluded?: ReadonlySet<ThreadId>,
+  ) {
+    const { tokens, long } = messageSearchTokens(input.query);
+    if (long.length === 0) return { matches: [] };
+    const indexed = hasIndex && long.every((token) => Array.from(token).length >= 3);
+    const rows = yield* searchRows({
+      projectIds: input.projectIds ?? null,
+      substrings: indexed ? tokens.filter((token) => !long.includes(token)) : tokens,
+      match: indexed ? long.map((token) => `"${token.replaceAll('"', '""')}"`).join(" AND ") : null,
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ThreadSearchError({
+            operation: Schema.isSchemaError(cause) ? "decode" : "query",
+            cause,
+          }),
+      ),
+    );
+    const candidates = rows
+      .flatMap((row) => {
+        // Link addresses are hidden by Markdown; find can only reveal their displayed labels.
+        const matchText = row.matchText.replace(/!?\[([^\]\n]*)\]\([^)\s]*\)/g, "$1");
+        const match = matchMessage(matchText, tokens);
+        return match === null ? [] : [{ ...row, matchText, ...match }];
+      })
+      .sort(
+        (left, right) =>
+          right.quality - left.quality ||
+          Number(left.source !== "user") - Number(right.source !== "user") ||
+          (right.messageCreatedAt ?? "").localeCompare(left.messageCreatedAt ?? "") ||
+          left.messageId.localeCompare(right.messageId),
       );
-      const candidates = rows
-        .flatMap((row) => {
-          // Link addresses are hidden by Markdown; find can only reveal their displayed labels.
-          const matchText = row.matchText.replace(/!?\[([^\]\n]*)\]\([^)\s]*\)/g, "$1");
-          const match = matchMessage(matchText, tokens);
-          return match === null ? [] : [{ ...row, matchText, ...match }];
+    const hitCounts = new Map<ThreadId, number>();
+    for (const { threadId } of candidates) {
+      hitCounts.set(threadId, (hitCounts.get(threadId) ?? 0) + 1);
+    }
+    const seen = new Set<string>(excluded);
+    return {
+      matches: candidates
+        .filter((row) => {
+          if (seen.has(row.threadId)) return false;
+          seen.add(row.threadId);
+          return true;
         })
-        .sort(
-          (left, right) =>
-            right.quality - left.quality ||
-            Number(left.source !== "user") - Number(right.source !== "user") ||
-            (right.messageCreatedAt ?? "").localeCompare(left.messageCreatedAt ?? "") ||
-            left.messageId.localeCompare(right.messageId),
-        );
-      const hitCounts = new Map<ThreadId, number>();
-      for (const { threadId } of candidates) {
-        hitCounts.set(threadId, (hitCounts.get(threadId) ?? 0) + 1);
-      }
-      const seen = new Set<string>();
-      return {
-        matches: candidates
-          .filter((row) => {
-            if (seen.has(row.threadId)) return false;
-            seen.add(row.threadId);
-            return true;
-          })
-          .slice(0, input.limit ?? 50)
-          .map((row) => ({
-            threadId: row.threadId,
-            projectId: row.projectId,
-            messageId: row.messageId,
-            source: row.source,
-            quality: row.quality,
-            hits: hitCounts.get(row.threadId)!,
-            snippet: buildSearchSnippet(row.matchText, row.offset),
-            messageCreatedAt: row.messageCreatedAt,
-          })),
-      };
-    },
-  );
+        .slice(0, input.limit ?? 50)
+        .map((row) => ({
+          threadId: row.threadId,
+          projectId: row.projectId,
+          messageId: row.messageId,
+          source: row.source,
+          quality: row.quality,
+          hits: hitCounts.get(row.threadId)!,
+          snippet: buildSearchSnippet(row.matchText, row.offset),
+          messageCreatedAt: row.messageCreatedAt,
+        })),
+    };
+  });
 
   const searchOlderSettled: ThreadSearch["Service"]["searchOlderSettled"] = Effect.fn(
     "ThreadSearch.searchOlderSettled",
   )(function* ({ query, before, projectIds, environmentLabel, messageThreadIds }) {
-    const rows = yield* olderSettledCandidates({ before, projectIds: projectIds ?? null }).pipe(
+    const rows = yield* titleCandidates({ before, projectIds: projectIds ?? null }).pipe(
       Effect.mapError(
         (cause) =>
           new ThreadSearchError({
@@ -246,29 +290,8 @@ export const make = Effect.gen(function* () {
     );
     // Rank the omitted tail with the same fields and typo fallback as mounted rows. A
     // substring pre-filter here would lose branch + project queries, PR links and typos.
-    const normalizedQuery = foldSearchQuery(query);
     const now = DateTime.toEpochMillis(yield* DateTime.now);
-    const titleIds = rankSearchItems(rows, (row, options) =>
-      scoreSidebarThreadSearch(
-        normalizedQuery,
-        {
-          id: row.id,
-          title: row.title,
-          branch: row.branch,
-          projectTitle: row.projectTitle,
-          environmentLabel: environmentLabel ?? null,
-          pullRequests: threadSearchPullRequests({
-            pullRequests: row.pullRequests ?? undefined,
-            linkedPullRequest: row.linkedPullRequest,
-            branchPullRequest: row.branchPullRequest,
-          }),
-          activityAt: DateTime.toEpochMillis(DateTime.makeUnsafe(row.updatedAt)),
-          opens: row.opens,
-        },
-        now,
-        options,
-      ),
-    )
+    const titleIds = rankTitles(rows, query, now, environmentLabel)
       .slice(0, 15)
       .map(({ item }) => item.id);
     const shown = new Set(titleIds);
@@ -280,7 +303,40 @@ export const make = Effect.gen(function* () {
       ...[...new Set(messageThreadIds)].filter((id) => !shown.has(id) && older.has(id)),
     ];
   });
-  return ThreadSearch.of({ search, searchOlderSettled });
+  const searchThreads: ThreadSearch["Service"]["searchThreads"] = Effect.fn(
+    "ThreadSearch.searchThreads",
+  )(function* ({ query, projectId, limit = 50 }) {
+    // Apply the project constraint before either source fills its result window.
+    const projectIds = [projectId];
+    const rows = yield* titleCandidates({ before: null, projectIds }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ThreadSearchError({
+            operation: Schema.isSchemaError(cause) ? "decode" : "query",
+            cause,
+          }),
+      ),
+    );
+    const titleById = new Map(rows.map(({ id, title }) => [id, title]));
+    const ranked = rankTitles(rows, query, DateTime.toEpochMillis(yield* DateTime.now));
+    const titles = ranked.slice(0, limit).map(({ item }) => ({
+      threadId: item.id,
+      projectId: item.projectId,
+      title: item.title,
+      source: "title" as const,
+    }));
+    // Keep a fifth of the page for threads found only in messages.
+    if (titles.length === limit && limit < 5) return { matches: titles };
+    const excluded = new Set(ranked.map(({ item }) => item.id));
+    const { matches } = yield* search({ query, projectIds, limit }, excluded);
+    const messages = matches.flatMap((match) => {
+      const title = titleById.get(match.threadId);
+      return title === undefined ? [] : [{ ...match, title }];
+    });
+    const slots = Math.min(messages.length, Math.floor(limit / 5));
+    return { matches: [...titles.slice(0, limit - slots), ...messages].slice(0, limit) };
+  });
+  return ThreadSearch.of({ search, searchThreads, searchOlderSettled });
 });
 
 export const layer = Layer.effect(ThreadSearch, make);

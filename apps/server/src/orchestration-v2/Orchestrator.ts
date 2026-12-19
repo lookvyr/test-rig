@@ -4028,14 +4028,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
 
-    if (sourceProjection.thread.deletedAt !== null || targetProjection.thread.deletedAt !== null) {
+    if (
+      sourceProjection.thread.deletedAt !== null ||
+      targetProjection.thread.deletedAt !== null ||
+      targetProjection.thread.archivedAt !== null
+    ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
-        cause: "A deleted conversation cannot merge back or receive a merge-back.",
+        cause: "The source must exist and the target must be active to merge back.",
       });
     }
     if (
+      sourceProjection.thread.projectId !== targetProjection.thread.projectId ||
       sourceProjection.thread.lineage.relationshipToParent !== "fork" ||
       sourceProjection.thread.lineage.parentThreadId !== command.targetThreadId
     ) {
@@ -4053,6 +4058,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandType: command.type,
         cause:
           "Finish or stop the target thread's active work and clear its queue before merging back.",
+      });
+    }
+
+    const otherPendingMergeBack = targetProjection.contextTransfers.some(
+      (transfer) =>
+        transfer.type === "merge_back" &&
+        transfer.status === "pending" &&
+        transfer.targetThreadId === command.targetThreadId &&
+        transfer.sourceThreadId !== command.sourceThreadId,
+    );
+    if (otherPendingMergeBack) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Thread ${command.targetThreadId} already has pending context from another side chat or fork. Send a message there first.`,
       });
     }
 

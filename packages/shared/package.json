@@ -23,6 +23,10 @@
       "types": "./src/projectFavicon.ts",
       "import": "./src/projectFavicon.ts"
     },
+    "./pinOrderKey": {
+      "types": "./src/pinOrderKey.ts",
+      "import": "./src/pinOrderKey.ts"
+    },
     "./model": {
       "types": "./src/model.ts",
       "import": "./src/model.ts"

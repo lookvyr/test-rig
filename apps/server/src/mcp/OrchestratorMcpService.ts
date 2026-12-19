@@ -360,7 +360,7 @@ function knownOptions(
   return options.filter((option) => descriptors.some((descriptor) => descriptor.id === option.id));
 }
 
-function providerConstraints(
+export function providerConstraints(
   provider: ServerProvider | undefined,
   supportsOrchestrationV2: boolean,
 ): ReadonlyArray<string> {
@@ -391,7 +391,7 @@ function providerConstraints(
  * fail: downstream consumers disagree on whether the first or last value of
  * a duplicated id wins.
  */
-function invalidOptionSelections(
+export function invalidOptionSelections(
   selections: ReadonlyArray<ProviderOptionSelection>,
   descriptors: ReadonlyArray<ProviderOptionDescriptor> | undefined,
 ): ReadonlyArray<string> {
@@ -858,7 +858,11 @@ function threadSnooze(
 }
 
 /** A thread link agents can write in replies; chat shows it as a thread chip. */
-function threadLinkFor(scope: McpInvocationScope, threadId: ThreadId, title?: string): string {
+export function threadLinkFor(
+  scope: McpInvocationScope,
+  threadId: ThreadId,
+  title?: string,
+): string {
   return formatThreadLink({ environmentId: scope.environmentId, threadId }, title);
 }
 

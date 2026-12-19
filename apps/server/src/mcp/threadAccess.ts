@@ -1,4 +1,7 @@
-import type { ProjectionRecordField } from "../orchestration-v2/ProjectionStore.ts";
+import type {
+  ProjectionRecordField,
+  ProjectionRecordFilter,
+} from "../orchestration-v2/ProjectionStore.ts";
 import {
   CommandId,
   OrchestratorMcpFailure,
@@ -99,13 +102,13 @@ export const readMutationCaller = Effect.fn("mcp.readMutationCaller")(function* 
 /** Resolve the credential's project before looking up a caller-supplied thread. */
 export const readThread = Effect.fn("mcp.readThread")(function* <
   K extends ProjectionRecordField = never,
->(threadId?: ThreadId, fields: ReadonlyArray<K> = []) {
+>(threadId?: ThreadId, fields: ReadonlyArray<K> = [], filter?: ProjectionRecordFilter) {
   const { scope, threads, caller } = yield* readCaller();
   const projection = yield* threads
     .getProjectThreadRecords(
       { projectId: caller.projectId, threadId: threadId ?? caller.id },
       fields,
-      { turnItemTypes: ["user_input_request"] },
+      { turnItemTypes: ["user_input_request"], ...filter },
     )
     .pipe(
       Effect.mapError((error) =>

@@ -1168,10 +1168,6 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__test_rig__task_status",
   "mcp__test_rig__t3_thread_wait",
   "mcp__test_rig__t3_background_wait",
-  "mcp__test_rig__t3_pending_request_list",
-  "mcp__test_rig__t3_pending_request_read",
-  "mcp__test_rig__t3_thread_configuration",
-  "mcp__test_rig__t3_thread_transfers",
   "mcp__test_rig__t3_worktree_status",
   "mcp__test_rig__t3_worktree_list",
   "mcp__test_rig__t3_project_list",
@@ -1179,8 +1175,6 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__test_rig__t3_thread_search",
   "mcp__test_rig__t3_preview_list",
   "mcp__test_rig__t3_environment_read",
-  "mcp__test_rig__t3_queue_list",
-  "mcp__test_rig__t3_queue_read",
 ];
 
 // Claude Code aborts an HTTP MCP call after 60 s ("The operation timed out.")

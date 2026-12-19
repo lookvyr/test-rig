@@ -1,6 +1,7 @@
 import {
   sameThreadGroup,
   type CommandId,
+  type ProviderUserInputAnswers,
   type RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ThreadProjection,
@@ -10,7 +11,16 @@ import {
 } from "@t3tools/contracts";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
-import { modelSelectionCommandType } from "@t3tools/shared/model";
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { firstLineTitle } from "../../firstLineTitle.ts";
+import { withHistoryRead } from "../../historyRead.ts";
+import { graphemeSegmenter } from "../../../utils/graphemePrefix.ts";
+import * as ProviderRegistry from "../../../provider/Services/ProviderRegistry.ts";
+import * as ProviderAdapters from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
+import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
+import { modelSelectionCommandType, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import {
@@ -28,7 +38,26 @@ import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { ThreadToolkit } from "./tools.ts";
 
-function queueEntry(
+const MARK = /^\p{M}/u;
+
+// Keep whole grapheme clusters within the code point limit so a flag or joined emoji is never cut.
+function cutQueuedText(text: string, limit: number) {
+  const starts: number[] = [];
+  let count = 0;
+  for (const { index, segment } of graphemeSegmenter().segment(text)) {
+    count += Array.from(segment).length;
+    if (count > limit) {
+      // Segmenter splits some dependent vowel signs (Myanmar ါ) off their letter; drop the letter too.
+      let end = index;
+      while (end > 0 && MARK.test(text.slice(end, end + 2))) end = starts.pop() ?? 0;
+      return { text: text.slice(0, end), truncated: true };
+    }
+    starts.push(index);
+  }
+  return { text, truncated: false };
+}
+
+export function queueEntry(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
   runId: RunId,
   limit: number,
@@ -36,12 +65,7 @@ function queueEntry(
   const run = projection.runs.find((run) => run.id === runId && run.status === "queued");
   const message = projection.messages.find((message) => message.id === run?.userMessageId);
   if (run === undefined || message === undefined) return undefined;
-  const characters = Array.from(message.text);
-  return {
-    queuedRunId: run.id,
-    text: characters.slice(0, limit).join(""),
-    truncated: characters.length > limit,
-  };
+  return { queuedRunId: run.id, ...cutQueuedText(message.text, limit) };
 }
 const dispatch = Effect.fn("mcp.dispatchThreadCommand")(function* (
   threadId: ThreadId | undefined,
@@ -54,6 +78,50 @@ const dispatch = Effect.fn("mcp.dispatchThreadCommand")(function* (
   return { sequence: result.sequence };
 });
 
+const decodeQuotedQuestionId = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.String));
+
+function unwrapQuotedQuestionId(key: string, questionIds: ReadonlySet<string>): string | undefined {
+  if (key.length < 2 || !key.startsWith('"') || !key.endsWith('"')) return undefined;
+  const parsed = decodeQuotedQuestionId(key);
+  if (Option.isSome(parsed) && questionIds.has(parsed.value)) {
+    return parsed.value;
+  }
+  const stripped = key.slice(1, -1);
+  return questionIds.has(stripped) ? stripped : undefined;
+}
+
+/** Unwrap a quoted question id only when no other answer maps to that id. */
+export function normalizeAnswerKeys(
+  answers: ProviderUserInputAnswers,
+  questionIds: ReadonlySet<string>,
+): ProviderUserInputAnswers {
+  const remapped = new Map<string, string>();
+  const targetCounts = new Map<string, number>();
+
+  for (const key of Object.keys(answers)) {
+    if (questionIds.has(key)) continue;
+    const unwrapped = unwrapQuotedQuestionId(key, questionIds);
+    if (unwrapped === undefined || Object.hasOwn(answers, unwrapped)) continue;
+    remapped.set(key, unwrapped);
+    targetCounts.set(unwrapped, (targetCounts.get(unwrapped) ?? 0) + 1);
+  }
+
+  if (remapped.size === 0) return answers;
+
+  let changed = false;
+  const normalized = Object.fromEntries(
+    Object.entries(answers).map(([key, value]) => {
+      const target = remapped.get(key);
+      if (target !== undefined && targetCounts.get(target) === 1) {
+        changed = true;
+        return [target, value] as const;
+      }
+      return [key, value] as const;
+    }),
+  );
+  return changed ? normalized : answers;
+}
+
 const readQuestion = Effect.fn("mcp.readQuestion")(function* (
   input: {
     threadId?: ThreadId | undefined;
@@ -65,10 +133,7 @@ const readQuestion = Effect.fn("mcp.readQuestion")(function* (
     ? readWritableThread(input.threadId, ["runtimeRequests", "turnItems"])
     : readThread(input.threadId, ["runtimeRequests", "turnItems"]);
   const request = context.projection.runtimeRequests.find(
-    (request) =>
-      request.id === input.requestId &&
-      request.kind === "user_input" &&
-      request.status === "pending",
+    (request) => request.id === input.requestId && request.kind === "user_input",
   );
   const item = context.projection.turnItems.find(
     (item) => item.type === "user_input_request" && item.requestId === input.requestId,
@@ -78,8 +143,27 @@ const readQuestion = Effect.fn("mcp.readQuestion")(function* (
       code: "invalid_request",
       message: "The pending user-input request was not found.",
     });
+  if (request.status !== "pending")
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message:
+        request.status === "resolved"
+          ? "The user-input request was already answered."
+          : `The user-input request is no longer pending (${request.status}).`,
+    });
   return { ...context, request, item };
 });
+/** A field the chosen action needs. `null` counts as given, as in `beforeRunId: null`. */
+const required = <A>(value: A | undefined, name: string) =>
+  value === undefined
+    ? Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `This action needs \`${name}\`.`,
+        }),
+      )
+    : Effect.succeed(value);
+
 export const ThreadToolkitHandlersLive = ThreadToolkit.toLayer({
   run_scheduled_task_now: (input) =>
     Effect.gen(function* () {
@@ -106,172 +190,241 @@ export const ThreadToolkitHandlersLive = ThreadToolkit.toLayer({
     }),
   t3_thread_search: (input) =>
     Effect.gen(function* () {
-      const { caller } = yield* readCaller();
+      const { caller, scope } = yield* readCaller();
       const threadSearch = yield* ThreadSearch.ThreadSearch;
-      const result = yield* threadSearch.search(input).pipe(Effect.mapError(unavailable));
-      return { matches: result.matches.filter((match) => match.projectId === caller.projectId) };
-    }),
-  t3_thread_fork: (input) =>
+      const { matches } = yield* threadSearch
+        .searchThreads({ ...input, projectId: input.projectId ?? caller.projectId })
+        .pipe(Effect.mapError(unavailable));
+      return {
+        currentThreadId: caller.id,
+        matches: matches.map((match) => ({
+          ...match,
+          link: OrchestrationMcp.threadLinkFor(scope, match.threadId, match.title),
+        })),
+      };
+    }).pipe(withHistoryRead),
+  t3_thread_transfer: (input) =>
     Effect.gen(function* () {
-      const { threads, projection } = yield* readWritableThread();
-      // A fork keeps the thread's mode, and spawned threads never run in a manual one.
-      yield* OrchestrationMcp.resolveSpawnRuntimeMode(projection.thread.runtimeMode, undefined);
+      if (input.action === "status") {
+        const { projection } = yield* readThread(input.threadId, ["contextTransfers"]);
+        return {
+          transfers: projection.contextTransfers.map(
+            ({ id, sourceThreadId, targetThreadId, status }) => ({
+              id,
+              sourceThreadId,
+              targetThreadId,
+              status,
+            }),
+          ),
+        };
+      }
+      const sourcePoint = input.sourcePoint ?? { type: "latest_stable" as const };
+      const { threads, projection } = yield* readWritableThread(input.threadId);
       const commandId = yield* newCommandId();
+      if (input.action === "merge_back") {
+        const targetThreadId = yield* required(input.targetThreadId, "targetThreadId");
+        yield* readWritableThread(targetThreadId);
+        const result = yield* threads
+          .dispatch({
+            type: "thread.merge_back",
+            commandId,
+            sourceThreadId: projection.thread.id,
+            targetThreadId,
+            sourcePoint,
+            createdBy: "agent",
+            creationSource: "mcp",
+          })
+          .pipe(Effect.mapError(dispatchFailure));
+        return { sequence: result.sequence, targetThreadId };
+      }
+      yield* OrchestrationMcp.resolveSpawnRuntimeMode(projection.thread.runtimeMode, undefined);
       const targetThreadId = ThreadId.make(`${commandId}:fork`);
+      const title = firstLineTitle(input.title);
       const result = yield* threads
         .dispatch({
           type: "thread.fork",
           commandId,
           sourceThreadId: projection.thread.id,
           targetThreadId,
-          sourcePoint: input.sourcePoint,
-          ...(input.title === undefined ? {} : { title: input.title }),
+          sourcePoint,
+          ...(title === undefined ? {} : { title }),
           createdBy: "agent",
           creationSource: "mcp",
         })
         .pipe(Effect.mapError(dispatchFailure));
       return { sequence: result.sequence, targetThreadId };
     }),
-  t3_thread_merge_back: (input) =>
-    Effect.gen(function* () {
-      const { threads, caller } = yield* readWritableThread(input.targetThreadId);
-      const result = yield* threads
-        .dispatch({
-          type: "thread.merge_back",
-          commandId: yield* newCommandId(),
-          sourceThreadId: caller.id,
-          targetThreadId: input.targetThreadId,
-          sourcePoint: input.sourcePoint,
-          createdBy: "agent",
-          creationSource: "mcp",
-        })
-        .pipe(Effect.mapError(dispatchFailure));
-      return { sequence: result.sequence, targetThreadId: input.targetThreadId };
-    }),
-  t3_thread_transfers: (input) =>
-    Effect.gen(function* () {
-      const { projection } = yield* readThread(input.threadId, ["contextTransfers"]);
-      return {
-        transfers: projection.contextTransfers.map(
-          ({ id, sourceThreadId, targetThreadId, status }) => ({
-            id,
-            sourceThreadId,
-            targetThreadId,
-            status,
-          }),
-        ),
-      };
-    }),
-  t3_thread_configuration: (input) =>
-    Effect.gen(function* () {
-      const {
-        projection: { thread },
-      } = yield* readThread(input.threadId);
-      return {
-        threadId: thread.id,
-        modelSelection: thread.modelSelection,
-        runtimeMode: thread.runtimeMode,
-        interactionMode: thread.interactionMode,
-      };
-    }),
   t3_thread_configure: (input) =>
     Effect.gen(function* () {
+      if (input.modelSelection === undefined) {
+        const {
+          projection: { thread },
+        } = yield* readThread(input.threadId);
+        return {
+          threadId: thread.id,
+          modelSelection: thread.modelSelection,
+          runtimeMode: thread.runtimeMode,
+          interactionMode: thread.interactionMode,
+        };
+      }
       const {
         threads,
         projection: { thread },
-      } = yield* readWritableThread();
-      const type = modelSelectionCommandType(thread.providerInstanceId, input.modelSelection);
+      } = yield* readWritableThread(input.threadId);
+      if (thread.archivedAt !== null)
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Unarchive the thread before changing its model.",
+        });
+      const { model, instanceId } = input.modelSelection;
+      const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+      const adapters = yield* (yield* ProviderAdapters.ProviderAdapterRegistryV2).list();
+      const provider = providers.find((candidate) => candidate.instanceId === instanceId);
+      if (
+        provider === undefined ||
+        !["codex", "claudeAgent"].includes(provider.driver) ||
+        OrchestrationMcp.providerConstraints(provider, adapters.includes(instanceId)).length > 0
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "provider_unavailable",
+          message: "Choose an available provider from orchestrator_capabilities.",
+        });
+      }
+      if (
+        provider.supportedRuntimeModes?.length &&
+        !provider.supportedRuntimeModes.includes(thread.runtimeMode)
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "This provider cannot keep the thread's permission mode.",
+        });
+      }
+      const advertised = provider.models.find((candidate) => candidate.slug === model);
+      if (!advertised)
+        return yield* new OrchestratorMcpFailure({
+          code: "model_unavailable",
+          message: "Choose a model advertised by this provider in orchestrator_capabilities.",
+        });
+      const descriptors = advertised.capabilities?.optionDescriptors;
+      const options = withLegacyUltracodeEffort(descriptors, input.modelSelection.options);
+      const problems = OrchestrationMcp.invalidOptionSelections(options ?? [], descriptors ?? []);
+      if (problems.length > 0)
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: problems.join(" "),
+        });
+      const modelSelection = { instanceId, model, ...(options === undefined ? {} : { options }) };
+      const type = modelSelectionCommandType(thread.providerInstanceId, modelSelection);
       const result = yield* threads
-        .dispatch({
-          type,
-          threadId: thread.id,
-          commandId: yield* newCommandId(),
-          modelSelection: input.modelSelection,
-        })
+        .dispatch({ type, threadId: thread.id, commandId: yield* newCommandId(), modelSelection })
         .pipe(Effect.mapError(dispatchFailure));
       return { sequence: result.sequence };
     }),
-  t3_pending_request_list: (input) =>
+  t3_pending_request: (input) =>
     Effect.gen(function* () {
-      const { projection } = yield* readThread(input.threadId, ["runtimeRequests"]);
-      return {
-        requestIds: projection.runtimeRequests
-          .filter((request) => request.kind === "user_input" && request.status === "pending")
-          .map((request) => request.id),
-      };
-    }),
-  t3_pending_request_read: (input) =>
-    Effect.gen(function* () {
-      const { item } = yield* readQuestion(input);
-      return { requestId: input.requestId, questions: item.questions };
-    }),
-  t3_pending_request_respond: (input) =>
-    Effect.gen(function* () {
-      const { threads, projection } = yield* readQuestion(input, true);
+      if (input.action === "list") {
+        const { projection } = yield* readThread(input.threadId, ["runtimeRequests"], {
+          runtimeRequestStatuses: ["pending"],
+        });
+        return {
+          requestIds: projection.runtimeRequests
+            .filter((request) => request.kind === "user_input" && request.status === "pending")
+            .map((request) => request.id),
+        };
+      }
+      const requestId = yield* required(input.requestId, "requestId");
+      const { threads, projection, item } = yield* readQuestion(
+        { threadId: input.threadId, requestId },
+        input.action === "respond",
+      );
+      if (input.action === "read") return { requestId, questions: item.questions };
+      const answers = yield* required(input.answers, "answers");
+      const questionIds = new Set(item.questions.map((question) => question.id));
       const result = yield* threads
         .dispatch({
           type: "runtime-request.respond",
           threadId: projection.thread.id,
           commandId: yield* newCommandId(),
-          requestId: input.requestId,
-          answers: input.answers,
+          requestId,
+          answers: normalizeAnswerKeys(answers, questionIds),
         })
         .pipe(Effect.mapError(dispatchFailure));
       return { sequence: result.sequence };
     }),
-  t3_queue_list: (input) =>
+  t3_queue: (input) =>
     Effect.gen(function* () {
-      const { projection } = yield* readThread(input.threadId, ["runs", "messages"]);
-      const runs = queuedRunsInDeliveryOrder(projection);
-      const cursor = input.cursor ?? 0;
-      const end = cursor + (input.limit ?? 20);
-      return {
-        items: runs.slice(cursor, end).flatMap((run) => {
-          const entry = queueEntry(projection, run.id, 1000);
-          return entry === undefined ? [] : [entry];
-        }),
-        nextCursor: end < runs.length ? end : null,
-      };
+      if (input.action === "list" || input.action === "read") {
+        const runId =
+          input.action === "read" ? yield* required(input.queuedRunId, "queuedRunId") : undefined;
+        const { threads, projection: queued } = yield* readThread(input.threadId, ["runs"], {
+          runStatuses: ["queued"],
+          ...(runId === undefined ? {} : { runIds: [runId] }),
+        });
+        const messageIds = queued.runs.map((run) => run.userMessageId);
+        const messages =
+          messageIds.length === 0
+            ? []
+            : (yield* threads
+                .getThreadRecords(queued.thread.id, ["messages"], { messageIds })
+                .pipe(Effect.mapError(unavailable))).messages;
+        const projection = { runs: queued.runs, messages };
+        if (runId !== undefined) {
+          return (
+            queueEntry(projection, runId, 16000) ??
+            (yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "The queued message was not found.",
+            }))
+          );
+        }
+        const runs = queuedRunsInDeliveryOrder(projection);
+        const cursor = input.cursor ?? 0;
+        const end = cursor + (input.limit ?? 20);
+        return {
+          items: runs.slice(cursor, end).flatMap((run) => {
+            const entry = queueEntry(projection, run.id, 1000);
+            return entry === undefined ? [] : [entry];
+          }),
+          nextCursor: end < runs.length ? end : null,
+        };
+      }
+      const runId = yield* required(input.queuedRunId, "queuedRunId");
+      switch (input.action) {
+        case "edit": {
+          const text = yield* required(input.text, "text");
+          return yield* dispatch(input.threadId, (common) => ({
+            ...common,
+            type: "queued-run.edit",
+            runId,
+            text,
+          }));
+        }
+        case "reorder": {
+          const beforeRunId = yield* required(input.beforeRunId, "beforeRunId");
+          return yield* dispatch(input.threadId, (common) => ({
+            ...common,
+            type: "queued-run.reorder",
+            runId,
+            beforeRunId,
+          }));
+        }
+        case "promote_to_steer": {
+          const targetRunId = yield* required(input.targetRunId, "targetRunId");
+          return yield* dispatch(input.threadId, (common) => ({
+            ...common,
+            type: "queued-message.promote-to-steer",
+            queuedRunId: runId,
+            targetRunId,
+          }));
+        }
+        case "cancel":
+          return yield* dispatch(input.threadId, (common) => ({
+            ...common,
+            type: "queued-run.cancel",
+            runId,
+          }));
+      }
     }),
-  t3_queue_read: (input) =>
-    Effect.gen(function* () {
-      const { projection } = yield* readThread(input.threadId, ["runs", "messages"]);
-      const entry = queueEntry(projection, input.queuedRunId, 16000);
-      return (
-        entry ??
-        (yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: "The queued message was not found.",
-        }))
-      );
-    }),
-  t3_queue_edit: (input) =>
-    dispatch(input.threadId, (common) => ({
-      ...common,
-      type: "queued-run.edit",
-      runId: input.queuedRunId,
-      text: input.text,
-    })),
-  t3_queue_cancel: (input) =>
-    dispatch(input.threadId, (common) => ({
-      ...common,
-      type: "queued-run.cancel",
-      runId: input.queuedRunId,
-    })),
-  t3_queue_reorder: (input) =>
-    dispatch(input.threadId, (common) => ({
-      ...common,
-      type: "queued-run.reorder",
-      runId: input.queuedRunId,
-      beforeRunId: input.beforeRunId,
-    })),
-  t3_queue_promote_to_steer: (input) =>
-    dispatch(input.threadId, (common) => ({
-      ...common,
-      type: "queued-message.promote-to-steer",
-      queuedRunId: input.queuedRunId,
-      targetRunId: input.targetRunId,
-    })),
   t3_thread_group: (input) =>
     Effect.gen(function* () {
       const { scope, threads, projection } = yield* readWritableThread(input.threadId);
@@ -330,6 +483,23 @@ export const ThreadToolkitHandlersLive = ThreadToolkit.toLayer({
       }
       let command: OrchestrationV2Command;
       switch (input.action) {
+        case "pin": {
+          const index = yield* threads.listActiveShellIndex().pipe(Effect.orElseSucceed(() => []));
+          const orderKey = topOfPinnedRunOrderKey(
+            index.flatMap((entry) =>
+              entry.pinnedAt == null
+                ? []
+                : [
+                    {
+                      key: entry.pinOrderKey,
+                      createdAt: DateTime.toEpochMillis(entry.createdAt ?? entry.pinnedAt),
+                    },
+                  ],
+            ),
+          );
+          command = { ...common, type: "thread.pin", ...(orderKey ? { orderKey } : {}) };
+          break;
+        }
         case "snooze":
           command = {
             ...common,

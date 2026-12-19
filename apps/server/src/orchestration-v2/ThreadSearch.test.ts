@@ -137,6 +137,59 @@ const message = (
 });
 
 it.layer(TestLayer)("ThreadSearch", (it) => {
+  it.effect("ranks sidebar matches and scopes messages before taking the agent limit", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const projectId = ProjectId.make("project:instruments");
+      const other = ProjectId.make("project:instruments-other");
+      yield* createProject(projectId);
+      yield* createProject(other);
+      const first = ThreadId.make("thread:first");
+      const second = ThreadId.make("thread:second");
+      const external = ThreadId.make("thread:external");
+      const events = [
+        thread(first, projectId, { title: "Aubergine", branch: "fix/zucchini" }),
+        thread(second, projectId, { title: "Sample" }),
+        thread(external, other, { title: "Sample" }),
+        thread(ThreadId.make("thread:archived-aubergine"), projectId, {
+          title: "Aubergine",
+          archivedAt: at(2),
+        }),
+        thread(ThreadId.make("thread:child-aubergine"), projectId, {
+          title: "Aubergine",
+          subagentOf: first,
+        }),
+        message(first, "first-1", "assistant", "aubergine"),
+        message(second, "second-1", "user", "aubergine and eggplant"),
+        message(external, "external-1", "user", "eggplant", { minute: 18 }),
+      ];
+      for (const event of events) yield* projections.apply(event);
+      const results = yield* search.searchThreads({ projectId, query: "aubergine" });
+      assert.deepStrictEqual(
+        results.matches.map(({ threadId, title, source }) => [threadId, title, source]),
+        [
+          [first, "Aubergine", "title"],
+          [second, "Sample", "user"],
+        ],
+      );
+      for (const [query, expected] of [
+        ["zucchini", first],
+        ["eggplant", second],
+      ] as const) {
+        const { matches } = yield* search.searchThreads({ projectId, query, limit: 1 });
+        assert.deepStrictEqual(
+          matches.map((match) => match.threadId),
+          [expected],
+        );
+      }
+      const byProject = yield* search.searchThreads({ projectId, query: "instruments" });
+      assert.deepStrictEqual(
+        new Set(byProject.matches.map((match) => match.threadId)),
+        new Set([first, second]),
+      );
+    }),
+  );
   it.effect("returns one finished user or assistant match per active thread", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;

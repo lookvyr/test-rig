@@ -1,3 +1,8 @@
+import {
+  orderKeyBetween as between,
+  savedOrderSlot as savedSlot,
+  orderSlotAt as slotAt,
+} from "@t3tools/shared/pinOrderKey";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 
@@ -29,24 +34,7 @@ function timestamp(iso: string | null | undefined) {
   return (iso && Date.parse(iso)) || 0;
 }
 
-// Upstream fractional indexing uses lowercase digits. A leading 0 reserves the
-// tier for rows with an implied date slot. Neither neighbor needs a write.
 const digits = "abcdefghijklmnopqrstuvwxyz";
-const maximum = 26 ** 10 - 1;
-
-function slotAt(ms: number) {
-  let value = maximum - Math.max(0, Math.min(maximum, Math.trunc(ms)));
-  let key = "n";
-  for (let i = 0; i < 10; i++) {
-    key = digits.charAt(value % 26) + key;
-    value = Math.floor(value / 26);
-  }
-  return "0" + key;
-}
-
-function savedSlot(key: string | null | undefined) {
-  return key && /^0?[a-z]*[b-z]$/.test(key) ? key : null;
-}
 
 // The suffix distinguishes simultaneous creations, same-position drops on
 // different clients and identical thread IDs on different servers. Build it
@@ -66,25 +54,6 @@ function suffix(row: OrderRow) {
     result += "aaaa";
   }
   return result + "n";
-}
-
-function between(before: string | null, after: string | null): string | null {
-  if (before !== null && after !== null && before >= after) return null;
-  // Stay in the leading tier when inserting between tiers.
-  const leading = before?.startsWith("0") || after?.startsWith("0");
-  const left = (leading ? before?.slice(1) : before) ?? "";
-  const right = (leading ? (after?.startsWith("0") ? after.slice(1) : null) : after) ?? "";
-  let prefix = leading ? "0" : "";
-  let bounded = right !== "";
-  // Stop at the first digit with room on both sides. Never return a prefix
-  // of the right bound: a tie-break suffix will be appended during sorting.
-  for (let i = 0; ; i++) {
-    const a = i < left.length ? digits.indexOf(left.charAt(i)) : 0;
-    const b = bounded ? digits.indexOf(right.charAt(i)) : 26;
-    if (b - a > 1) return prefix + digits.charAt(Math.round((a + b) / 2));
-    prefix += digits.charAt(a);
-    if (a < b) bounded = false;
-  }
 }
 
 export function sidebarOrder<T extends OrderRow>(
