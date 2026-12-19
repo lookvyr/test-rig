@@ -5,6 +5,7 @@ import {
   type GhosttyColor,
   type GhosttySnapshot,
 } from "./core";
+import type { TerminalFind } from "./find";
 
 export interface GhosttyCellMetrics {
   readonly width: number;
@@ -104,6 +105,7 @@ export function renderGhosttySnapshot(options: {
   readonly focused?: boolean;
   readonly selectionBackground?: string;
   readonly hoveredLinkRange?: GhosttyCellRange | null;
+  readonly find?: { readonly results: TerminalFind; readonly offset: number } | null;
   /** Vertical origin of row 0; defaults to the horizontal padding. */
   readonly originY?: number;
 }): void {
@@ -183,6 +185,21 @@ export function renderGhosttySnapshot(options: {
         }
       }
       backgroundStart = backgroundEnd;
+    }
+
+    // Keep Find highlights separate from selection so Ctrl+C still reaches
+    // the foreground process and Copy always uses the user's actual selection.
+    if (options.find) {
+      const { results, offset } = options.find;
+      for (const range of results.highlights(offset + rowIndex, row.cells)) {
+        context.fillStyle = range.active ? "rgba(245, 158, 11, 0.58)" : "rgba(250, 204, 21, 0.24)";
+        context.fillRect(
+          padding + range.start * metrics.width,
+          top,
+          (range.end - range.start + 1) * metrics.width,
+          metrics.height,
+        );
+      }
     }
 
     let runStart = 0;

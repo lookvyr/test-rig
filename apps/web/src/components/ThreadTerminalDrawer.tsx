@@ -8,6 +8,7 @@ import { type TerminalSessionState } from "@t3tools/client-runtime/state/termina
 import {
   Plus,
   PanelBottomClose,
+  PanelRightClose,
   SquareSplitHorizontal,
   SquareSplitVertical,
   TerminalSquare,
@@ -42,12 +43,16 @@ import {
   type GhosttyTerminalSurfaceOptions,
 } from "~/terminal/ghostty/surface";
 import { type GhosttyColor, type GhosttyTheme } from "~/terminal/ghostty/core";
+import { type TerminalFindStatus } from "~/terminal/ghostty/find";
+import { TerminalFindBar } from "./TerminalFindBar";
 import { useOpenInPreferredEditor } from "../editorPreferences";
-import { isTerminalLinkActivation, resolvePathLinkTarget } from "../terminal-links";
+import { isTerminalLinkActivation, resolveTerminalPathTarget } from "../terminal-links";
 import {
   resolveShortcutCommand,
+  shortcutLabelForCommand,
   isDiffToggleShortcut,
   isTerminalClearShortcut,
+  isTerminalFindShortcut,
   isTerminalNewShortcut,
   isTerminalSplitShortcut,
   isTerminalSplitVerticalShortcut,
@@ -70,6 +75,7 @@ import { terminalEnvironment } from "../state/terminal";
 import { openTerminalLinkInPreview } from "./preview/openTerminalLinkInPreview";
 import { useAtomCommand } from "../state/use-atom-command";
 import { preventTerminalCloseShortcut } from "../lib/terminalCloseShortcut";
+import type { TerminalCloseSource, TerminalCloseTargets } from "../lib/terminalClose";
 import { useTerminalFocusStore } from "../lib/terminalFocus";
 import { resolveTerminalFontPreference, TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../appearanceFonts";
 
@@ -316,6 +322,22 @@ export function TerminalViewport({
 }: TerminalViewportProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<GhosttyTerminalSurface | null>(null);
+  const findInputRef = useRef<HTMLInputElement>(null);
+  const [find, setFind] = useState<(TerminalFindStatus & { query: string }) | null>(null);
+  const openFind = useEffectEvent(() => {
+    if (findInputRef.current) {
+      findInputRef.current.focus();
+      findInputRef.current.select();
+      return;
+    }
+    setFind({ query: "", active: -1, count: 0 });
+  });
+  const closeFind = () => {
+    terminalRef.current?.find("");
+    setFind(null);
+    terminalRef.current?.focus();
+  };
+  const dismissFind = useEffectEvent(closeFind);
   const focusRequest = useTerminalFocusStore((state) =>
     state.request?.threadRef.environmentId === threadRef.environmentId &&
     state.request.threadRef.threadId === threadRef.threadId &&
@@ -459,6 +481,8 @@ export function TerminalViewport({
         onData: (data) => handleData(data),
         onResize: (cols, rows) => void resizeTerminal(cols, rows),
         onSelectionChange: () => handleSelectionChange(),
+        onFindChange: ({ active, count }) =>
+          setFind((current) => current && { ...current, active, count }),
         onCopy: (text) => handleCopy(text),
         beforeKey: (event) => handleBeforeKey(event),
         onLinkActivate: (text, event) => handleLinkActivate(text, event),
@@ -630,6 +654,20 @@ export function TerminalViewport({
         if (preventTerminalCloseShortcut(event, currentKeybindings)) {
           return false;
         }
+        if (!event.isComposing && event.keyCode !== 229) {
+          if (isTerminalFindShortcut(event)) {
+            event.preventDefault();
+            event.stopPropagation();
+            openFind();
+            return false;
+          }
+          if (event.key === "Escape" && findInputRef.current) {
+            event.preventDefault();
+            event.stopPropagation();
+            dismissFind();
+            return false;
+          }
+        }
         if (
           resolveShortcutCommand(event, currentKeybindings, options) === "pullRequest.open" ||
           isTerminalToggleShortcut(event, currentKeybindings, options) ||
@@ -668,7 +706,7 @@ export function TerminalViewport({
         if (!isTerminalLinkActivation(event)) return;
         const latestTerminal = terminalRef.current;
         if (!latestTerminal) return;
-        if (/^https?:\/\//u.test(text)) {
+        if (/^https?:\/\//iu.test(text)) {
           if (!localApi) {
             writeSystemMessage(latestTerminal, "Opening links is unavailable in this browser.");
             return;
@@ -691,7 +729,11 @@ export function TerminalViewport({
           });
           return;
         }
-        const target = resolvePathLinkTarget(text, cwd);
+        const target = resolveTerminalPathTarget(text, cwd);
+        if (!target) {
+          writeSystemMessage(latestTerminal, "Only local files and web links can be opened.");
+          return;
+        }
         void (async () => {
           const result = await openTerminalPath(target);
           if (result._tag === "Success" || isAtomCommandInterrupted(result)) {
@@ -769,9 +811,20 @@ export function TerminalViewport({
             event.stopPropagation();
             const requestId = ++selectionActionRequestIdRef.current;
             void localApi.contextMenu
-              .show([{ id: "paste", label: "Paste" }], { x: event.clientX, y: event.clientY })
+              .show(
+                [
+                  { id: "paste", label: "Paste" },
+                  { id: "find", label: "Find in terminal…" },
+                ],
+                { x: event.clientX, y: event.clientY },
+              )
               .then(async (action) => {
-                if (action !== "paste" || requestId !== selectionActionRequestIdRef.current) return;
+                if (requestId !== selectionActionRequestIdRef.current) return;
+                if (action === "find") {
+                  openFind();
+                  return;
+                }
+                if (action !== "paste") return;
                 await terminal.pasteFromClipboard(
                   readTerminalClipboard,
                   () => requestId === selectionActionRequestIdRef.current,
@@ -964,10 +1017,23 @@ export function TerminalViewport({
     };
   }, [drawerHeight, environmentId, resizeEpoch, terminalId, threadId]);
   return (
-    <div
-      ref={containerRef}
-      className="relative h-full w-full overflow-hidden rounded-[4px] bg-background"
-    />
+    <div className="relative h-full w-full">
+      <div
+        ref={containerRef}
+        className="relative h-full w-full overflow-hidden rounded-[4px] bg-background"
+      />
+      {find && (
+        <TerminalFindBar
+          {...find}
+          inputRef={findInputRef}
+          onFind={(query, direction) => {
+            const status = terminalRef.current?.find(query, direction);
+            if (status) setFind({ query, ...status });
+          }}
+          onClose={closeFind}
+        />
+      )}
+    </div>
   );
 }
 
@@ -995,7 +1061,7 @@ interface ThreadTerminalDrawerProps {
   newShortcutLabel?: string | undefined;
   closeShortcutLabel?: string | undefined;
   onActiveTerminalChange: (terminalId: string) => void;
-  onCloseTerminal: (terminalId: string) => void;
+  onCloseTerminal: (targets: TerminalCloseTargets, source?: TerminalCloseSource) => void;
   onHeightChange: (height: number) => void;
   onAddTerminalContext: (selection: TerminalContextSelection) => void;
   keybindings: ResolvedKeybindingsConfig;
@@ -1264,6 +1330,26 @@ export default function ThreadTerminalDrawer({
   const closeTerminalActionLabel = closeShortcutLabel
     ? `Close Terminal (${closeShortcutLabel})`
     : "Close Terminal";
+  const hideShortcut = shortcutLabelForCommand(
+    keybindings,
+    isPanel ? "rightPanel.toggle" : "terminal.toggle",
+    { context: { terminalFocus: true, terminalOpen: !isPanel, rightPanelOpen: isPanel } },
+  );
+  const hideLabel = isPanel ? "Hide right panel" : "Hide terminal panel";
+  const hideButton = onHide && (
+    <TerminalActionButton
+      className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+      onClick={onHide}
+      label={hideShortcut ? `${hideLabel} (${hideShortcut})` : hideLabel}
+    >
+      {isPanel ? (
+        <PanelRightClose className="size-3.5" />
+      ) : (
+        <PanelBottomClose className="size-3.5" />
+      )}
+      {!hasTerminalSidebar && "Hide"}
+    </TerminalActionButton>
+  );
   const onSplitTerminalAction = useCallback(() => {
     if (hasReachedSplitLimit) return;
     onSplitTerminal();
@@ -1474,7 +1560,7 @@ export default function ThreadTerminalDrawer({
                     aria-label={`Close ${label} tab`}
                     title={`Close ${label} tab`}
                     className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground focus-visible:opacity-100"
-                    onClick={() => terminalGroup.terminalIds.forEach(onCloseTerminal)}
+                    onClick={() => onCloseTerminal(terminalGroup.terminalIds)}
                   >
                     <XIcon className="size-3" />
                   </button>
@@ -1504,15 +1590,7 @@ export default function ThreadTerminalDrawer({
           >
             <SquareSplitVertical className="size-3.5" />
           </TerminalActionButton>
-          {onHide && (
-            <TerminalActionButton
-              className="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-              onClick={onHide}
-              label="Hide terminal panel"
-            >
-              <PanelBottomClose className="size-3.5" />
-            </TerminalActionButton>
-          )}
+          {hideButton}
         </div>
       )}
 
@@ -1558,6 +1636,8 @@ export default function ThreadTerminalDrawer({
             >
               <Trash2 className="size-3.25" />
             </TerminalActionButton>
+            <div className="h-4 w-px bg-border/80" />
+            {hideButton}
           </div>
         </div>
       )}
@@ -1628,7 +1708,7 @@ export default function ThreadTerminalDrawer({
                             {...(terminalLaunchLocation.runtimeEnv
                               ? { runtimeEnv: terminalLaunchLocation.runtimeEnv }
                               : {})}
-                            onSessionExited={() => onCloseTerminal(terminalId)}
+                            onSessionExited={() => onCloseTerminal(terminalId, "exit")}
                             onAddTerminalContext={onAddTerminalContext}
                             focusRequestId={focusRequestId}
                             autoFocus={visible && terminalId === resolvedActiveTerminalId}
@@ -1659,7 +1739,7 @@ export default function ThreadTerminalDrawer({
                   {...(activeTerminalLaunchLocation.runtimeEnv
                     ? { runtimeEnv: activeTerminalLaunchLocation.runtimeEnv }
                     : {})}
-                  onSessionExited={() => onCloseTerminal(resolvedActiveTerminalId)}
+                  onSessionExited={() => onCloseTerminal(resolvedActiveTerminalId, "exit")}
                   onAddTerminalContext={onAddTerminalContext}
                   focusRequestId={focusRequestId}
                   autoFocus={visible}
@@ -1712,6 +1792,7 @@ export default function ThreadTerminalDrawer({
                   >
                     <Trash2 className="size-3.25" />
                   </TerminalActionButton>
+                  {hideButton}
                 </div>
               </div>
 

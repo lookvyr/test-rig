@@ -208,7 +208,11 @@ import {
 
 import { DiffWorkerPoolProvider } from "./DiffWorkerPoolProvider";
 import { BranchToolbar, type BranchToolbarProps } from "./BranchToolbar";
-import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
+import {
+  isTerminalFindShortcut,
+  resolveShortcutCommand,
+  shortcutLabelForCommand,
+} from "../keybindings";
 import ThreadTerminalDrawer from "./ThreadTerminalDrawer";
 import {
   AlarmClockIcon,
@@ -244,6 +248,8 @@ import { deriveThreadContextWindow } from "../lib/contextWindow";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { getTerminalFocusOwner, useTerminalFocusStore } from "../lib/terminalFocus";
+import { useTerminalClose, type CloseTerminals } from "../hooks/useTerminalClose";
+import type { TerminalCloseSource, TerminalCloseTargets } from "../lib/terminalClose";
 import { preventRepeatedTerminalCloseShortcut } from "../lib/terminalCloseShortcut";
 import { resolveNewDraftStartFromOrigin } from "../lib/chatThreadActions";
 import {
@@ -609,6 +615,7 @@ function serverTerminalIdsStrictSubsetOfClient(
 }
 
 interface PersistentThreadTerminalDrawerProps {
+  closeTerminals: CloseTerminals;
   threadRef: { environmentId: EnvironmentId; threadId: ThreadId };
   threadId: ThreadId;
   visible: boolean;
@@ -624,6 +631,7 @@ interface PersistentThreadTerminalDrawerProps {
 }
 
 const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerminalDrawer({
+  closeTerminals,
   threadRef,
   threadId,
   visible,
@@ -638,8 +646,6 @@ const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerminalDra
   onAddTerminalContext,
 }: PersistentThreadTerminalDrawerProps) {
   const openTerminal = useAtomCommand(terminalEnvironment.open, "terminal open");
-  const writeTerminal = useAtomCommand(terminalEnvironment.write, "terminal write");
-  const closeTerminalMutation = useAtomCommand(terminalEnvironment.close, "terminal close");
   const draftThread = useComposerDraftStore((store) => store.getDraftThreadByRef(threadRef));
   const serverThread = useThread(threadRef, { waitForShell: draftThread !== null });
   const projectRef = serverThread
@@ -738,7 +744,6 @@ const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerminalDra
   );
   const storeNewTerminal = useTerminalUiStateStore((state) => state.newTerminal);
   const storeSetActiveTerminal = useTerminalUiStateStore((state) => state.setActiveTerminal);
-  const storeCloseTerminal = useTerminalUiStateStore((state) => state.closeTerminal);
   const reconcileTerminalIds = useTerminalUiStateStore((state) => state.reconcileTerminalIds);
 
   useEffect(() => {
@@ -895,38 +900,12 @@ const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerminalDra
   );
 
   const closeTerminal = useCallback(
-    (terminalId: string) => {
-      const fallbackExitWrite = () =>
-        writeTerminal({
-          environmentId: threadRef.environmentId,
-          input: { threadId, terminalId, data: "exit\n" },
-        });
-
-      void (async () => {
-        const closeResult = await closeTerminalMutation({
-          environmentId: threadRef.environmentId,
-          input: {
-            threadId,
-            terminalId,
-            deleteHistory: true,
-          },
-        });
-        if (closeResult._tag === "Failure" && !isAtomCommandInterrupted(closeResult)) {
-          await fallbackExitWrite();
-        }
-      })();
-
-      storeCloseTerminal(threadRef, terminalId);
-      bumpFocusRequestId();
+    (targets: TerminalCloseTargets, source?: TerminalCloseSource) => {
+      void closeTerminals(threadRef, targets, source).then((closed) => {
+        if (closed) bumpFocusRequestId();
+      });
     },
-    [
-      bumpFocusRequestId,
-      storeCloseTerminal,
-      threadId,
-      threadRef,
-      closeTerminalMutation,
-      writeTerminal,
-    ],
+    [bumpFocusRequestId, closeTerminals, threadRef],
   );
 
   const handleAddTerminalContext = useCallback(
@@ -995,7 +974,8 @@ interface PersistentThreadTerminalPanelProps {
   onSplitTerminalVertical: () => void;
   onNewTerminal: () => void;
   onActiveTerminalChange: (terminalId: string) => void;
-  onCloseTerminal: (terminalId: string) => void;
+  onCloseTerminal: (targets: TerminalCloseTargets, source?: TerminalCloseSource) => void;
+  onHide: () => void;
   splitShortcutLabel?: string | undefined;
   splitVerticalShortcutLabel?: string | undefined;
   newShortcutLabel?: string | undefined;
@@ -1015,6 +995,7 @@ const PersistentThreadTerminalPanel = memo(function PersistentThreadTerminalPane
   onNewTerminal,
   onActiveTerminalChange,
   onCloseTerminal,
+  onHide,
   splitShortcutLabel,
   splitVerticalShortcutLabel,
   newShortcutLabel,
@@ -1146,6 +1127,7 @@ const PersistentThreadTerminalPanel = memo(function PersistentThreadTerminalPane
       closeShortcutLabel={closeShortcutLabel}
       onActiveTerminalChange={onActiveTerminalChange}
       onCloseTerminal={onCloseTerminal}
+      onHide={onHide}
       onHeightChange={() => undefined}
       onAddTerminalContext={onAddTerminalContext}
       terminalLabelsById={terminalLabelsById}
@@ -1194,7 +1176,7 @@ function ChatViewContent(props: ChatViewProps) {
   });
   const openTerminal = useAtomCommand(terminalEnvironment.open, "terminal open");
   const writeTerminal = useAtomCommand(terminalEnvironment.write, "terminal write");
-  const closeTerminalMutation = useAtomCommand(terminalEnvironment.close, "terminal close");
+  const { closeTerminals, terminalCloseDialog } = useTerminalClose();
   const createThread = useAtomCommand(threadEnvironment.create, { reportFailure: false });
   const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const forkThreadFromRun = useAtomCommand(threadEnvironment.forkFromRun, { reportFailure: false });
@@ -1431,7 +1413,6 @@ function ChatViewContent(props: ChatViewProps) {
   const storeSplitTerminalVertical = useTerminalUiStateStore((s) => s.splitTerminalVertical);
   const storeNewTerminal = useTerminalUiStateStore((s) => s.newTerminal);
   const storeSetActiveTerminal = useTerminalUiStateStore((s) => s.setActiveTerminal);
-  const storeCloseTerminal = useTerminalUiStateStore((s) => s.closeTerminal);
   const serverThreadRefs = useThreadRefs();
   const serverThreadKeys = useMemo(() => serverThreadRefs.map(scopedThreadKey), [serverThreadRefs]);
   const draftThreadsByThreadKey = useComposerDraftStore((store) => store.draftThreadsByThreadKey);
@@ -3170,37 +3151,13 @@ function ChatViewContent(props: ChatViewProps) {
     storeNewTerminal,
   ]);
   const closeTerminal = useCallback(
-    (terminalId: string) => {
-      if (!activeThreadId || !activeThreadRef) return;
-      const fallbackExitWrite = () =>
-        writeTerminal({
-          environmentId,
-          input: { threadId: activeThreadId, terminalId, data: "exit\n" },
-        });
-      void (async () => {
-        const closeResult = await closeTerminalMutation({
-          environmentId,
-          input: {
-            threadId: activeThreadId,
-            terminalId,
-            deleteHistory: true,
-          },
-        });
-        if (closeResult._tag === "Failure" && !isAtomCommandInterrupted(closeResult)) {
-          await fallbackExitWrite();
-        }
-      })();
-      storeCloseTerminal(activeThreadRef, terminalId);
-      setTerminalFocusRequestId((value) => value + 1);
+    (targets: TerminalCloseTargets, source?: TerminalCloseSource) => {
+      if (!activeThreadRef) return;
+      void closeTerminals(activeThreadRef, targets, source).then((closed) => {
+        if (closed) setTerminalFocusRequestId((value) => value + 1);
+      });
     },
-    [
-      activeThreadId,
-      activeThreadRef,
-      closeTerminalMutation,
-      environmentId,
-      storeCloseTerminal,
-      writeTerminal,
-    ],
+    [activeThreadRef, closeTerminals],
   );
   const runProjectScript = useCallback(
     async (
@@ -3823,21 +3780,6 @@ function ChatViewContent(props: ChatViewProps) {
     },
     [activeRightPanelSurface, activeThreadRef],
   );
-  const closePanelTerminal = useCallback(
-    (terminalId: string) => {
-      if (!activeThreadRef || activeRightPanelSurface?.kind !== "terminal") return;
-      void closeTerminalMutation({
-        environmentId: activeThreadRef.environmentId,
-        input: { threadId: activeThreadRef.threadId, terminalId, deleteHistory: true },
-      });
-      storeCloseTerminal(activeThreadRef, terminalId);
-      useRightPanelStore
-        .getState()
-        .closeTerminal(activeThreadRef, activeRightPanelSurface.id, terminalId);
-      setTerminalFocusRequestId((value) => value + 1);
-    },
-    [activeRightPanelSurface, activeThreadRef, closeTerminalMutation, storeCloseTerminal],
-  );
   const activateRightPanelSurface = useCallback(
     (surface: RightPanelSurface) => {
       if (!activeThreadRef) return;
@@ -3868,37 +3810,6 @@ function ChatViewContent(props: ChatViewProps) {
       threadKey === routeThreadKey ? null : routeThreadKey,
     );
   }, [canMaximizeRightPanel, routeThreadKey]);
-  const cleanupRightPanelSurfaces = useCallback(
-    (surfaces: readonly RightPanelSurface[]) => {
-      if (!activeThreadRef) return;
-      for (const surface of surfaces) {
-        if (surface.kind === "preview" && surface.resourceId) {
-          void closePreviewSession({
-            closePreview,
-            snapshot: activePreviewState.sessions[surface.resourceId] ?? null,
-            tabId: surface.resourceId,
-            threadRef: activeThreadRef,
-          });
-        }
-        if (surface.kind === "terminal") {
-          for (const terminalId of surface.terminalIds) {
-            storeCloseTerminal(activeThreadRef, terminalId);
-            void closeTerminalMutation({
-              environmentId: activeThreadRef.environmentId,
-              input: { threadId: activeThreadRef.threadId, terminalId, deleteHistory: true },
-            });
-          }
-        }
-      }
-    },
-    [
-      activeThreadRef,
-      activePreviewState.sessions,
-      closePreview,
-      closeTerminalMutation,
-      storeCloseTerminal,
-    ],
-  );
   const syncActivePreviewSurface = useCallback(() => {
     if (!activeThreadRef) return;
     const nextActiveSurface = selectActiveRightPanelSurface(
@@ -3912,16 +3823,35 @@ function ChatViewContent(props: ChatViewProps) {
   const closeRightPanelSurfaces = useCallback(
     async (surfaces: readonly RightPanelSurface[]) => {
       if (!activeThreadRef) return;
+      const terminalIds = surfaces.flatMap((surface) =>
+        surface.kind === "terminal" ? surface.terminalIds : [],
+      );
+      // Cancel or failure must also leave the non-terminal tabs untouched.
+      if (terminalIds.length && !(await closeTerminals(activeThreadRef, terminalIds))) return;
       for (const surface of surfaces) {
+        // The close handler removed only the requested panes. Keep any new splits.
+        if (surface.kind === "terminal") continue;
         if (surface.kind === "side-chat") void closeSideChat(surface.threadId);
-      }
-      cleanupRightPanelSurfaces(surfaces);
-      for (const surface of surfaces) {
+        if (surface.kind === "preview" && surface.resourceId) {
+          void closePreviewSession({
+            closePreview,
+            snapshot: activePreviewState.sessions[surface.resourceId] ?? null,
+            tabId: surface.resourceId,
+            threadRef: activeThreadRef,
+          });
+        }
         useRightPanelStore.getState().closeSurface(activeThreadRef, surface.id);
       }
       syncActivePreviewSurface();
     },
-    [activeThreadRef, closeSideChat, cleanupRightPanelSurfaces, syncActivePreviewSurface],
+    [
+      activeThreadRef,
+      activePreviewState.sessions,
+      closePreview,
+      closeSideChat,
+      closeTerminals,
+      syncActivePreviewSurface,
+    ],
   );
   const closeRightPanelSurface = useCallback(
     (surface: RightPanelSurface) => {
@@ -4833,6 +4763,8 @@ function ChatViewContent(props: ChatViewProps) {
         event.stopPropagation();
         return;
       }
+      if (event.target instanceof Element && event.target.closest("[data-terminal-close-dialog]"))
+        return;
       if (!activeThreadId || isCommandPaletteOpen()) {
         return;
       }
@@ -4840,6 +4772,8 @@ function ChatViewContent(props: ChatViewProps) {
         (event.target instanceof Element && event.target.closest("[data-side-chat]") !== null) ||
         document.querySelector("[data-side-chat] [data-composer-model-picker-open]") !== null;
       const terminalFocusOwner = getTerminalFocusOwner();
+      // Let the focused pane handle Find before the right-panel maximize binding.
+      if (terminalFocusOwner !== null && isTerminalFindShortcut(event)) return;
       if (event.defaultPrevented && terminalFocusOwner === null) {
         return;
       }
@@ -5032,8 +4966,7 @@ function ChatViewContent(props: ChatViewProps) {
             : null;
         if (panelTerminalId === null && !terminalUiState.terminalOpen) return;
         const terminalId = panelTerminalId ?? terminalUiState.activeTerminalId;
-        if (panelTerminalId !== null) closePanelTerminal(terminalId);
-        else closeTerminal(terminalId);
+        closeTerminal(terminalId);
         return;
       }
 
@@ -5117,7 +5050,6 @@ function ChatViewContent(props: ChatViewProps) {
     terminalUiState.activeTerminalId,
     activeThreadId,
     closeTerminal,
-    closePanelTerminal,
     createNewTerminal,
     createBrowserSurface,
     setTerminalOpen,
@@ -6604,7 +6536,8 @@ function ChatViewContent(props: ChatViewProps) {
         onSplitTerminalVertical={splitPanelTerminalVertical}
         onNewTerminal={addTerminalSurface}
         onActiveTerminalChange={activatePanelTerminal}
-        onCloseTerminal={closePanelTerminal}
+        onCloseTerminal={closeTerminal}
+        onHide={closePreviewPanel}
         splitShortcutLabel={splitTerminalShortcutLabel ?? undefined}
         splitVerticalShortcutLabel={splitTerminalVerticalShortcutLabel ?? undefined}
         newShortcutLabel={newTerminalShortcutLabel ?? undefined}
@@ -6670,6 +6603,7 @@ function ChatViewContent(props: ChatViewProps) {
   if (scratchWorkspace.pending) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+        {terminalCloseDialog}
         {scratchWorkspace.blockedByTerminals ? (
           <>
             <p>
@@ -6678,21 +6612,7 @@ function ChatViewContent(props: ChatViewProps) {
             </p>
             <p>Running commands will continue until you close their terminal.</p>
             {allocatableActiveTerminalIds.map((terminalId) => (
-              <button
-                key={terminalId}
-                type="button"
-                onClick={() => {
-                  closeTerminal(terminalId);
-                  if (activeThreadRef) {
-                    for (const surface of rightPanelState.surfaces) {
-                      if (surface.kind === "terminal")
-                        useRightPanelStore
-                          .getState()
-                          .closeTerminal(activeThreadRef, surface.id, terminalId);
-                    }
-                  }
-                }}
-              >
+              <button key={terminalId} type="button" onClick={() => closeTerminal(terminalId)}>
                 Close {terminalId} (
                 {activeThreadKnownSessions.find((s) => s.target.terminalId === terminalId)?.state
                   .summary?.cwd ?? "previous workspace"}
@@ -6716,6 +6636,7 @@ function ChatViewContent(props: ChatViewProps) {
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background">
+      {terminalCloseDialog}
       {rightPanelOpen && !shouldUseRightPanelSheet ? panelLayoutControls : null}
       <div
         className={cn(
@@ -7276,6 +7197,7 @@ function ChatViewContent(props: ChatViewProps) {
 
         {mountedTerminalThreadRefs.map(({ key: mountedThreadKey, threadRef: mountedThreadRef }) => (
           <PersistentThreadTerminalDrawer
+            closeTerminals={closeTerminals}
             key={mountedThreadKey}
             threadRef={mountedThreadRef}
             threadId={mountedThreadRef.threadId}

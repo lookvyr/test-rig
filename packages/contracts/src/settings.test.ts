@@ -27,6 +27,14 @@ describe("ClientSettings Working shelf", () => {
   });
 });
 
+describe("Terminal close confirmation", () => {
+  it("protects busy sessions on upgrade and persists an explicit opt-out", () => {
+    expect(decodeClientSettings({}).confirmTerminalClose).toBe(true);
+    const patch = decodeClientSettingsPatch({ confirmTerminalClose: false });
+    expect(decodeClientSettings(patch).confirmTerminalClose).toBe(false);
+  });
+});
+
 describe("MCP settings contracts", () => {
   it("defaults provider eligibility and treats variables as secrets", () => {
     const settings = decodeServerSettings({

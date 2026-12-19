@@ -4867,6 +4867,16 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             clear: () => Effect.void,
             restart: () => Effect.succeed(snapshot),
             close: () => Effect.void,
+            closeSelected: ({ terminalIds }) =>
+              Effect.succeed({
+                status: "confirm" as const,
+                reason: "busy" as const,
+                snapshot: terminalIds.map((terminalId) => ({
+                  terminalId,
+                  pid: 1234,
+                  inputCount: 2,
+                })),
+              }),
           },
         },
       });
@@ -4926,6 +4936,21 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         ),
       );
       assert.equal(restarted.terminalId, "default");
+
+      const guarded = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.terminalCloseSelected]({
+            threadId: "thread-1",
+            terminalIds: ["default"],
+            condition: "idle",
+          }),
+        ),
+      );
+      assert.deepStrictEqual(guarded, {
+        status: "confirm",
+        reason: "busy",
+        snapshot: [{ terminalId: "default", pid: 1234, inputCount: 2 }],
+      });
 
       yield* Effect.scoped(
         withWsRpcClient(wsUrl, (client) =>

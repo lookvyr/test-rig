@@ -17,6 +17,7 @@ import {
   isOpenFavoriteEditorShortcut,
   isTerminalClearShortcut,
   isTerminalCloseShortcut,
+  isTerminalFindShortcut,
   isTerminalNewShortcut,
   isTerminalSplitShortcut,
   isTerminalSplitVerticalShortcut,
@@ -43,6 +44,22 @@ function event(overrides: Partial<ShortcutEventLike> = {}): ShortcutEventLike {
     ...overrides,
   };
 }
+
+describe("terminal Find", () => {
+  it("reserves Cmd+F on macOS and Ctrl+Shift+F elsewhere only on keydown", () => {
+    const mac = event({ key: "f", metaKey: true });
+    const other = event({ key: "F", ctrlKey: true, shiftKey: true });
+    assert.isTrue(isTerminalFindShortcut(mac, "MacIntel"));
+    assert.isFalse(isTerminalFindShortcut(other, "MacIntel"));
+    for (const platform of ["Linux", "Win32"]) {
+      assert.isTrue(isTerminalFindShortcut(other, platform));
+      assert.isFalse(isTerminalFindShortcut(mac, platform));
+      assert.isFalse(isTerminalFindShortcut({ ...other, type: "keyup" }, platform));
+      assert.isFalse(isTerminalFindShortcut({ ...other, altKey: true }, platform));
+      assert.isFalse(isTerminalFindShortcut({ ...other, shiftKey: false }, platform));
+    }
+  });
+});
 
 function modShortcut(
   key: string,

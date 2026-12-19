@@ -16,8 +16,40 @@ at either end. Customize these as **Terminal: Previous Tab** and **Terminal: Nex
 Tab** in Settings → Keybindings.
 
 The split buttons create side-by-side or stacked panes inside the current tab.
-Split panes each have their own label and close button. A tab’s **×** immediately closes all its panes. The close-terminal shortcut closes only the focused pane.
+Each pane has its own label and close button.
 
-**Hide terminal panel** and Cmd/Ctrl+J hide the panel without stopping its sessions.
-Opening it again restores the tabs. Worktree setup and project actions keep using
-their existing checkout and terminal sessions; switching tabs does not restart them.
+## Hide or close
+
+Choose **Hide** to keep a command running in the background. Hover over the
+button to see the configured shortcut. **Cmd/Ctrl+J** toggles the bottom panel.
+**Cmd+Option+B** on macOS or **Ctrl+Alt+B** on Windows/Linux toggles the right
+panel. Reopening a panel restores its sessions.
+
+A pane’s **×** or **Cmd/Ctrl+W** closes just that pane. A tab’s **×** closes
+all its panes. Closing stops the processes and clears the terminal history.
+If a command is running or its status can’t be checked, Test Rig asks once
+before closing any selected panes. **Cancel** keeps them all open. Idle and
+exited shells close without prompting.
+
+To disable the prompt, turn off **Settings → General → Confirmations → Confirm
+closing busy terminals**. This preference applies to this device.
+
+## Find in terminal
+
+Focus a pane and press **Cmd+F** on macOS or **Ctrl+Shift+F** on Windows/Linux.
+You can also right-click empty terminal space and choose **Find in terminal…**.
+Find searches that pane’s scrollback and visible output, starting at the newest
+match. Matches ignore letter case and can span a visually wrapped line.
+
+Press **Enter** for the next match or **Shift+Enter** for the previous one. The
+arrows wrap at either end. **Escape** clears the highlights and returns focus to
+the shell. **Ctrl+F** remains available to the shell.
+
+## Open a path or web link
+
+Hold **Cmd** on macOS or **Ctrl** on Windows/Linux and click a local path to
+open it in your preferred editor. Locations such as `src/日本/main.ts:12:4`
+include the line and column. Paths with spaces work in Node stack traces,
+inside quotes, and with shell escapes such as `./my\ script.sh`.
+HTTP and HTTPS links open as web pages. Remote file URLs and network shares
+are excluded from automatic path detection.
