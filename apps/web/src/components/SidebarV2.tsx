@@ -128,6 +128,7 @@ import {
   resolveSnoozeChoice,
   useThreadActionMenu,
 } from "../hooks/useThreadActionMenu";
+import { useStableCallback } from "../hooks/useStableCallback";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { openCommandPalette } from "../commandPaletteBus";
 import { startNewThreadFromContext } from "../lib/chatThreadActions";
@@ -2935,7 +2936,9 @@ export default function SidebarV2() {
     ],
   );
 
-  const handleThreadContextMenu = useCallback(
+  // Menu commands follow the current route and group roster. A new handler on
+  // every navigation would invalidate every memoized row in a large sidebar.
+  const handleThreadContextMenu = useStableCallback(
     (
       threadRef: ScopedThreadRef,
       position: { x: number; y: number },
@@ -2959,7 +2962,6 @@ export default function SidebarV2() {
       });
       void menu?.show(position);
     },
-    [createThreadMenu, handleMultiSelectContextMenu, startThreadRename],
   );
 
   const handleThreadSearchKeyDown = useCallback(
