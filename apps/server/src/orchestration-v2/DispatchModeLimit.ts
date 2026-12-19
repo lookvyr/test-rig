@@ -1,3 +1,4 @@
+import { hasPendingBackgroundSubagent } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type {
   OrchestrationV2ServerCommand,
   OrchestrationV2ThreadShell,
@@ -47,10 +48,7 @@ export const isLiveCallerShell = (
   shell.archivedAt === null &&
   shell.providerInstanceId === providerInstanceId &&
   (shell.activeRunId !== null ||
-    (shell.pendingBackgroundTasks?.some(
-      (task) => task.kind === "subagent" && task.providerInstanceId === providerInstanceId,
-    ) ??
-      false));
+    hasPendingBackgroundSubagent(shell.pendingBackgroundTasks, providerInstanceId));
 
 type Modes = Pick<OrchestrationV2ThreadShell, "runtimeMode" | "interactionMode">;
 type Actor = { readonly threadId: ThreadId; readonly providerInstanceId: ProviderInstanceId };

@@ -10,6 +10,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
   ProviderTurnId,
   RuntimeRequestId,
   ThreadId,
@@ -951,5 +952,70 @@ it.effect("deletion follows nested and archived children, preserving separate fo
     for (const id of [threadId, childId, nestedId])
       assert.isNotNull((yield* projections.getThread(id)).deletedAt);
     assert.isNull((yield* projections.getThread(forkId)).deletedAt);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("only a live provider-native subagent can delegate from a settled parent run", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:background-parent");
+    yield* createWatchingThread(threadId, 8);
+    yield* send(threadId, "Inspect", "start_immediately");
+    const initial = yield* orchestrator.getThreadProjection(threadId);
+    const run = initial.runs[0]!;
+    const now = yield* DateTime.now;
+    const providerThreadId = ProviderThreadId.make("provider:background-parent");
+    const driver = ProviderDriverKind.make("codex");
+    yield* projections.apply({
+      id: EventId.make("event:foreground-complete"),
+      type: "run.updated",
+      threadId,
+      runId: run.id,
+      occurredAt: now,
+      payload: { ...run, status: "completed", providerThreadId, completedAt: now },
+    });
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(delegate(threadId, "No active worker"))));
+    yield* projections.apply({
+      id: EventId.make("event:native-roster"),
+      type: "provider-thread.updated",
+      threadId,
+      driver,
+      providerInstanceId: instanceId,
+      occurredAt: now,
+      payload: {
+        id: providerThreadId,
+        driver,
+        providerInstanceId: instanceId,
+        providerSessionId: null,
+        appThreadId: threadId,
+        ownerNodeId: run.rootNodeId,
+        nativeThreadRef: { driver, nativeId: "native-1", strength: "strong" },
+        nativeConversationHeadRef: null,
+        status: "active",
+        firstRunOrdinal: 1,
+        lastRunOrdinal: 1,
+        handoffIds: [],
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+        pendingBackgroundTasks: [{ taskId: "native-worker", kind: "subagent", runId: run.id }],
+      },
+    });
+    yield* projections.apply({
+      id: EventId.make("event:native-active"),
+      type: "thread.metadata-updated",
+      threadId,
+      occurredAt: now,
+      payload: { ...initial.thread, activeProviderThreadId: providerThreadId },
+    });
+    const child = yield* delegate(threadId, "Follow the incident");
+    assert.equal((yield* projections.getThread(child)).lineage.parentThreadId, threadId);
+    yield* orchestrator.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("stop-native-parent"),
+      threadId,
+    });
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(delegate(threadId, "A late call after stop"))));
   }).pipe(Effect.provide(testLayer)),
 );

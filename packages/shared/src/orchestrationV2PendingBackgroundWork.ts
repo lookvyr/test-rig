@@ -111,6 +111,18 @@ export function deriveBlockedOnThreadWait(input: {
   return hasWait;
 }
 
+/** A provider instance's background subagent outlives its run and still calls tools. */
+export function hasPendingBackgroundSubagent(
+  tasks: ReadonlyArray<PendingBackgroundWorkTask> | undefined,
+  providerInstanceId: OrchestrationV2ProviderThread["providerInstanceId"] | undefined,
+): boolean {
+  return (
+    tasks?.some(
+      (task) => task.kind === "subagent" && task.providerInstanceId === providerInstanceId,
+    ) ?? false
+  );
+}
+
 /**
  * Whether background work left behind by a completed root run holds back its
  * completion alert (desktop/web notification and the mobile push). Commands,
@@ -232,7 +244,8 @@ function pendingTaskFromTurnItem(
       return {
         ...named,
         kind: "subagent",
-        ...(item.owningProviderInstanceId === undefined
+        // A separate app-owned child cannot make its parent's provider credential live.
+        ...(item.origin === "app_owned" || item.owningProviderInstanceId === undefined
           ? {}
           : { providerInstanceId: item.owningProviderInstanceId }),
         ...(item.childThreadId == null ? {} : { childThreadId: item.childThreadId }),

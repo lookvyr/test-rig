@@ -1632,6 +1632,7 @@ describe("OrchestratorMcpService provider resolution", () => {
 
   it.effect.each([
     "timeout",
+    "interrupted",
     "completed",
     "deleted",
     "live-question",
@@ -1742,6 +1743,21 @@ describe("OrchestratorMcpService provider resolution", () => {
         const beforeWait = childReads;
         yield* TestClock.adjust("500 millis");
         assert.equal(childReads, beforeWait);
+        if (outcome === "interrupted") {
+          yield* Fiber.interrupt(waiting);
+          const written = yield* Ref.get(commands);
+          assert.deepEqual(
+            written.map((command) => command.type),
+            ["delegated_task.request", "delegated_task.wake-policy"],
+          );
+          const wake = written.at(-1);
+          assert.equal(
+            wake?.type === "delegated_task.wake-policy" ? wake.completionWake : null,
+            "always",
+          );
+          assert.equal(childReads, beforeWait);
+          return;
+        }
         if (outcome === "deleted") {
           yield* Deferred.succeed(updated, {
             sequence: 2,

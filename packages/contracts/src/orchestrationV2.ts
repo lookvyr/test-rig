@@ -1063,7 +1063,6 @@ function kindUnionWithFallback<
 }
 
 const PendingBackgroundTaskFields = {
-  runId: Schema.optional(RunId),
   taskId: TrimmedNonEmptyString,
   /** Originating run, when known, and activity key when it differs from the task ID. */
   runId: Schema.optional(RunId),
