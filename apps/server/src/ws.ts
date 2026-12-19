@@ -626,6 +626,7 @@ const makeWsRpcLayer = (
           shellResumeCompletionMarker: true,
           shellThreadFamilies: true,
           shellOlderSettled: true,
+          compactShellV1: true,
           threadResumeCompletionMarker: true,
           threadTextDeltasV1: true,
           threadSnapshotPagination: true,

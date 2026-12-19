@@ -6,6 +6,7 @@ import {
   type ServerConfig,
   type ThreadId,
 } from "@t3tools/contracts";
+import { expandShellItem } from "@t3tools/shared/orchestrationV2ShellWire";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -263,16 +264,18 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       ORCHESTRATION_V2_WS_METHODS.subscribeShell,
       Effect.fn("EnvironmentShellState.makeSubscribeInput")(function* (session) {
         yield* Ref.set(activeSubscriptionSession, session);
-        const { supportsCompletionMarker, omitIdleSubagents, omitOlderSettled } =
+        const { supportsCompletionMarker, omitIdleSubagents, omitOlderSettled, compactShellV1 } =
           yield* session.initialConfig.pipe(
             Effect.map((config) => ({
               supportsCompletionMarker: config.shellResumeCompletionMarker === true,
+              compactShellV1: config.compactShellV1 === true,
               omitIdleSubagents: config.shellThreadFamilies === true,
               omitOlderSettled:
                 config.shellOlderSettled === true && config.shellThreadFamilies === true,
             })),
             Effect.orElseSucceed(() => ({
               supportsCompletionMarker: false,
+              compactShellV1: false,
               omitIdleSubagents: false,
               omitOlderSettled: false,
             })),
@@ -304,6 +307,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           const httpSnapshot = yield* snapshotLoader.load(prepared, {
             omitIdleSubagents,
             omitOlderSettled,
+            ...(compactShellV1 ? { compactShellV1: true } : {}),
           });
           if (Option.isSome(httpSnapshot)) {
             yield* applyItems([{ kind: "snapshot", snapshot: httpSnapshot.value }]);
@@ -313,6 +317,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         }
 
         const omission = {
+          ...(compactShellV1 ? { compactShellV1: true as const } : {}),
           ...(omitIdleSubagents ? { omitIdleSubagents: true as const } : {}),
           ...(omitOlderSettled ? { omitOlderSettled: true as const } : {}),
         };
@@ -344,7 +349,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         retryExpectedFailureAfter: "250 millis",
         resubscribe: foregroundResubscriptions,
       },
-    ).pipe(Stream.runForEachArray(applyItems)),
+    ).pipe(Stream.map(expandShellItem), Stream.runForEachArray(applyItems)),
   );
   yield* SubscriptionRef.changes(supervisor.state).pipe(
     Stream.runForEach((connectionState) => {

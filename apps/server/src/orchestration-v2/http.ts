@@ -5,6 +5,7 @@ import {
   TurnItemId,
   type OrchestrationProjectShell,
 } from "@t3tools/contracts";
+import { compactShellSnapshot } from "@t3tools/shared/orchestrationV2ShellWire";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
@@ -161,6 +162,11 @@ export const orchestrationHttpApiLayer = HttpApiBuilder.group(
             omitIdleSubagents: args.query.omitIdleSubagents === "1",
             omitOlderSettled: args.query.omitOlderSettled === "1",
           }).pipe(
+            Effect.map((snapshot) =>
+              args.query.compactShell === "1"
+                ? { compactShellV1: compactShellSnapshot(snapshot) }
+                : snapshot,
+            ),
             Effect.catch((cause) =>
               failEnvironmentInternal("orchestration_snapshot_failed", cause),
             ),
