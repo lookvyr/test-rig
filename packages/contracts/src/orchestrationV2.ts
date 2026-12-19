@@ -3046,6 +3046,10 @@ export const OrchestrationV2Command = Schema.Union([
     type: Schema.Literal("thread.create"),
     ...OrchestrationV2CreationFields,
     initialGroupId: Schema.optional(ThreadGroupId),
+    /** Set only by the server after checking GitHub access and the review URL. */
+    reviewPullRequest: Schema.optional(
+      Schema.Struct({ ...ThreadPullRequestKey.fields, url: TrimmedNonEmptyString }),
+    ),
     commandId: CommandId,
     threadId: ThreadId,
     projectId: ProjectId,

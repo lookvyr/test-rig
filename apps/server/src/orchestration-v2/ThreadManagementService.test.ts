@@ -51,6 +51,12 @@ it("stamps authoritative provenance on commands that create threads or messages"
     threadId: ThreadId.make("thread:thread-management:create"),
     projectId: ProjectId.make("project:thread-management"),
     title: "Thread management",
+    reviewPullRequest: {
+      host: "github.com",
+      repository: "example/repo",
+      number: 42,
+      url: "https://github.com/example/repo/pull/42",
+    },
     modelSelection: {
       instanceId: ProviderInstanceId.make("codex"),
       model: "gpt-5-codex",
@@ -61,15 +67,12 @@ it("stamps authoritative provenance on commands that create threads or messages"
     worktreePath: null,
   };
 
-  expect(
-    ThreadManagementService.withCreationProvenance(command, {
-      createdBy: "user",
-      creationSource: "web",
-    }),
-  ).toMatchObject({
+  const stamped = ThreadManagementService.withCreationProvenance(command, {
     createdBy: "user",
     creationSource: "web",
   });
+  expect(stamped).toMatchObject({ createdBy: "user", creationSource: "web" });
+  expect(stamped).not.toHaveProperty("reviewPullRequest");
 });
 
 it("leaves commands that do not create durable authored content unchanged", () => {

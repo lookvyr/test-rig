@@ -21,6 +21,7 @@ import * as ServerConfig from "../../../config.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as Project from "../../../project/ProjectService.ts";
+import { v2Project } from "../../../orchestration-v2/testkit/fixtures.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { ProjectHandlersLive } from "../project/handlers.ts";
@@ -102,7 +103,9 @@ it.effect(
             } as unknown as ThreadLaunch.ThreadLaunchResult);
           },
         }),
-        Layer.mock(Project.ProjectService)({}),
+        Layer.mock(Project.ProjectService)({
+          getById: (id) => Effect.succeed(Option.some({ ...v2Project, id, deletedAt: null })),
+        }),
         ServerSettings.layerTest(),
         Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
       ).pipe(

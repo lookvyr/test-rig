@@ -2882,7 +2882,7 @@ it.effect(
       threadId: ThreadId.make("thread:launch-parent"),
       providerSessionId: "parent-session",
       providerInstanceId: modelSelection.instanceId,
-      capabilities: new Set(["orchestration"] as const),
+      capabilities: new Set(["orchestration", "pull-requests"] as const),
       issuedAt: 1,
     };
     const dependencies = Layer.mergeAll(
@@ -2923,7 +2923,27 @@ it.effect(
         title: "Review code\nMore details",
         message: "Inspect test coverage",
         clientRequestId: "first-review",
+        reviewPullRequest: "https://github.com/Example/Repo/pull/42/files?variant=diff",
       };
+      for (const reviewPullRequest of [
+        "https://github.com/Example/Repo/issues/42",
+        "https://github.com.example.test/Example/Repo/pull/42",
+        "https://user@github.com/Example/Repo/pull/42",
+        "https://gitlab.com/Example/Repo/-/merge_requests/42",
+      ]) {
+        assert.include(yield* launch({ ...input, reviewPullRequest }), { code: "invalid_request" });
+      }
+      const denied = yield* launch(input).pipe(
+        Effect.provideService(McpInvocation.McpInvocationContext, {
+          ...scope,
+          capabilities: new Set(["orchestration"]),
+        }),
+      );
+      assert.include(denied, { code: "capability_denied" });
+      const disabled = yield* launch(input).pipe(
+        Effect.provide(ServerSettings.layerTest({ sourceControlProviders: { github: false } })),
+      );
+      assert.include(disabled, { code: "capability_denied" });
       const [first, raced] = yield* Effect.all([launch(input), launch(input)], {
         concurrency: "unbounded",
       });
@@ -2933,6 +2953,16 @@ it.effect(
       const threadId = first.threadId;
       const original = yield* threads.getThreadProjection(threadId);
       assert.equal(original.thread.title, "Review code");
+      const review = original.thread.pullRequests?.[0];
+      assert.include(review, {
+        source: "agent",
+        reviewTarget: true,
+        host: "github.com",
+        repository: "example/repo",
+        number: 42,
+        url: "https://github.com/example/repo/pull/42",
+      });
+      assert.deepEqual((yield* threads.getThreadShell(threadId))?.pullRequests, [review]);
       assert.equal(original.runs.length, 1);
       assert.equal(original.messages[0]?.senderThreadId, scope.threadId);
       const group = { id: "reviewers", name: "Reviewers" };
@@ -2973,6 +3003,16 @@ it.effect(
       assert.include(yield* launch({ title: "Generate", message: "   ", generateTitle: true }), {
         code: "invalid_request",
       });
+      yield* threads.dispatch({
+        type: "thread.pull-request.unlink",
+        threadId,
+        commandId: CommandId.make("unlink-review-target"),
+        host: "github.com",
+        repository: "example/repo",
+        number: 42,
+      });
+      const unlinked = yield* threads.getThreadShell(threadId);
+      assert.isFalse(unlinked?.pullRequests?.some((link) => link.reviewTarget === true) ?? false);
       const idle = yield* launch({ title: "Idle", message: "  \n" });
       assert.include(idle, { status: null, runId: null });
     }).pipe(Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provideMerge(dependencies))));

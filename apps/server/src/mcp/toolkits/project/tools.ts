@@ -123,6 +123,12 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
           "Queue a status message to this caller when the first run and its delegates finish. Best effort for 24 hours. A restart can drop the notice.",
       }),
     ),
+    reviewPullRequest: Schema.optional(
+      TrimmedNonEmptyString.annotate({
+        description:
+          "Dedicated review of this GitHub pull request URL. The thread can settle when that PR merges. Include the review instructions in message.",
+      }),
+    ),
     generateTitle: Schema.optional(
       Schema.Boolean.annotate({
         description:

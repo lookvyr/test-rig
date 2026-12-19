@@ -106,9 +106,9 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
           ...input.sourceProjection.thread,
           // Grouping is decided under the dispatch locks, after checking Labs and lineage.
           group: null,
-          // PR context follows the conversation; watching remains the source thread's job.
+          // Keep the PR context. Only the original thread watches or reviews it.
           pullRequests: input.sourceProjection.thread.pullRequests?.map(
-            ({ watch: _watch, ...link }) => link,
+            ({ watch: _watch, reviewTarget: _reviewTarget, ...link }) => link,
           ),
           createdBy: input.createdBy,
           creationSource: input.creationSource,

@@ -23,6 +23,7 @@ import {
   type GitManagerServiceError,
   type TaskFolder,
   ThreadId,
+  type ThreadPullRequestKey,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -76,6 +77,7 @@ export interface ThreadLaunchInput {
   readonly threadId?: ThreadId | undefined;
   readonly reuseExistingThread?: boolean | undefined;
   readonly initialGroupId?: string | undefined;
+  readonly reviewPullRequest?: ThreadPullRequestKey & { readonly url: string };
   readonly projectId: ProjectId;
   readonly title: string;
   readonly generateTitle?: boolean | undefined;
@@ -1009,6 +1011,9 @@ const make = Effect.gen(function* () {
                 ...(input.initialGroupId === undefined
                   ? {}
                   : { initialGroupId: input.initialGroupId }),
+                ...(input.reviewPullRequest === undefined
+                  ? {}
+                  : { reviewPullRequest: input.reviewPullRequest }),
                 projectId: input.projectId,
                 title: input.title,
                 modelSelection: input.modelSelection,

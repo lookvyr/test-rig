@@ -134,6 +134,8 @@ export const ThreadPullRequestLink = Schema.Struct({
   ...ThreadPullRequestKey.fields,
   url: TrimmedNonEmptyString,
   source: ThreadPullRequestLinkSource,
+  /** A dedicated review launched for this PR. Ordinary references never set this. */
+  reviewTarget: Schema.optional(Schema.Literal(true)),
   linkedAt: IsoDateTime,
   snapshot: Schema.NullOr(ThreadPullRequestSnapshot),
   stack: Schema.NullOr(ThreadPullRequestStack),

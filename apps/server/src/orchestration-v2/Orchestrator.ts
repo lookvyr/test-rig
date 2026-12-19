@@ -2501,6 +2501,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       branch: command.branch,
       worktreePath: command.worktreePath,
       activeProviderThreadId: null,
+      ...(command.reviewPullRequest === undefined
+        ? {}
+        : {
+            pullRequests: [
+              {
+                ...command.reviewPullRequest,
+                source: "agent" as const,
+                reviewTarget: true as const,
+                linkedAt: DateTime.formatIso(now),
+                snapshot: null,
+                stack: null,
+              },
+            ],
+          }),
       lineage: {
         parentThreadId: null,
         relationshipToParent: null,
@@ -3384,7 +3398,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             if (!existing) return thread;
             pullRequests = links.map((link) =>
               link === existing
-                ? { ...withPullRequestWatch(link, undefined), source: "stack-dismissed" as const }
+                ? {
+                    ...withPullRequestWatch(link, undefined),
+                    source: "stack-dismissed" as const,
+                    reviewTarget: undefined,
+                  }
                 : link,
             );
           } else {

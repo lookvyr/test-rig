@@ -38,6 +38,19 @@ function makeSourceThread(): OrchestrationV2AppThread {
     sideOfThreadId: ThreadId.make("temporary-side-parent"),
     projectId: ProjectId.make("project:fork-snooze"),
     title: "Snoozed source",
+    pullRequests: [
+      {
+        host: "github.com",
+        repository: "example/repo",
+        number: 42,
+        url: "https://github.com/example/repo/pull/42",
+        reviewTarget: true,
+        source: "agent",
+        linkedAt: DateTime.formatIso(sourceCreatedAt),
+        snapshot: null,
+        stack: null,
+      },
+    ],
     providerInstanceId,
     modelSelection,
     runtimeMode: "full-access",
@@ -146,6 +159,8 @@ it.effect("keeps a fork awake when its source thread is snoozed", () =>
     const sourceRun = makeSourceRun("completed");
     const result = yield* planFork(sourceRun);
 
+    assert.equal(result.targetThread.pullRequests?.[0]?.number, 42);
+    assert.isUndefined(result.targetThread.pullRequests?.[0]?.reviewTarget);
     assert.isNull(result.targetThread.snoozedUntil);
     assert.isNull(result.targetThread.snoozedAt);
     assert.equal(result.targetThread.projectId, sourceThread.projectId);

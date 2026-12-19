@@ -7,6 +7,8 @@ import {
   ProjectId,
   type ProjectScript,
 } from "@t3tools/contracts";
+import { parseChangeRequestUrl } from "@t3tools/shared/changeRequestUrl";
+import { isGitHubTarget, requireGitHubEnabled } from "../github/access.ts";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -89,6 +91,14 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
         caller.interactionMode,
         input.interactionMode,
       );
+      if (input.reviewPullRequest !== undefined) {
+        if (!scope.capabilities.has("pull-requests"))
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "A review thread requires pull request access.",
+          });
+        yield* requireGitHubEnabled;
+      }
       const commandId =
         input.clientRequestId === undefined
           ? yield* newCommandId()
@@ -142,6 +152,45 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
           message:
             "A launch retry requires the original thread and project. Use a fresh key for a new thread.",
         });
+      const projects = yield* Project.ProjectService;
+      const project =
+        replaying && input.reviewPullRequest === undefined
+          ? undefined
+          : yield* projects.getById(projectId).pipe(
+              Effect.mapError(unavailable),
+              Effect.flatMap(
+                Option.match({
+                  onNone: () =>
+                    Effect.fail(
+                      new OrchestratorMcpFailure({
+                        code: "invalid_request",
+                        message: "The project was not found.",
+                      }),
+                    ),
+                  onSome: Effect.succeed,
+                }),
+              ),
+            );
+      let reviewPullRequest;
+      if (input.reviewPullRequest !== undefined) {
+        const parsed = parseChangeRequestUrl(input.reviewPullRequest);
+        if (
+          parsed === null ||
+          !isGitHubTarget({ ...parsed, url: input.reviewPullRequest }, project)
+        )
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Pass a GitHub pull request URL for github.com or the project's GitHub host.",
+          });
+        // Persist the identity and canonical URL, never tokens or other query parameters.
+        const { host, repository, number } = parsed;
+        reviewPullRequest = {
+          host,
+          repository,
+          number,
+          url: `https://${host}/${repository}/pull/${number}`,
+        };
+      }
       const previous =
         replaying && requested.length > 0
           ? yield* threads
@@ -163,6 +212,7 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
         commandId,
         threadId,
         projectId,
+        ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }),
         title: firstLineTitle(input.title) ?? input.title,
         ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
         modelSelection,
