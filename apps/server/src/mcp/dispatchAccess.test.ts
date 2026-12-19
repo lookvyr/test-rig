@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
@@ -26,6 +27,8 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import { V2SqlitePersistenceMemory as database } from "../persistence/Layers/V2Sqlite.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { dispatchFailure, readWritableThread } from "./threadAccess.ts";
+import { ThreadToolkit } from "./toolkits/thread/tools.ts";
+import { ThreadToolkitHandlersLive } from "./toolkits/thread/handlers.ts";
 import * as Metadata from "./ThreadMetadataMcpService.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
@@ -125,6 +128,34 @@ const prepare = (name: string, mode: RuntimeMode) =>
   });
 
 it.layer(layer)("MCP writes rechecked inside orchestration dispatch", (it) => {
+  for (const [mode, destination] of [
+    ["auto", "full-access"],
+    ["full-access", "auto"],
+  ] as const) {
+    it.effect(
+      `a live ${mode} caller pins and unpins a ${destination} thread in another project through the MCP toolkit`,
+      () =>
+        Effect.gen(function* () {
+          const { scope, target, updateMode, orchestrator } = yield* prepare(`peer-${mode}`, mode);
+          yield* updateMode(target, destination);
+          const toolkit = yield* ThreadToolkit.pipe(Effect.provide(ThreadToolkitHandlersLive));
+          for (const action of ["pin", "unpin"] as const) {
+            const results = yield* toolkit
+              .handle("t3_thread_organize", { action, threadId: target })
+              .pipe(
+                Stream.unwrap,
+                Stream.runCollect,
+                Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+              );
+            assert.property(results.at(-1)?.result, "sequence");
+            const shell = yield* orchestrator.getThreadShell(target);
+            assert.equal(shell?.runtimeMode, destination);
+            assert.equal(shell?.pinnedAt != null, action === "pin");
+          }
+        }),
+    );
+  }
+
   it.effect("a user raising the target after preflight blocks a manual-mode caller", () =>
     Effect.gen(function* () {
       const { target, updateMode, rename, orchestrator } = yield* prepare(
