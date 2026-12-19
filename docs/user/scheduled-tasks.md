@@ -8,10 +8,10 @@ Closing the browser leaves a separately running server active.
 
 ## Choose a destination
 
-| Destination | What happens |
-| --- | --- |
-| **New thread each run** | Each run starts its own conversation with the saved workspace, model and permissions. |
-| **Continue one thread** | The agent can refer to the earlier conversation on each run. |
+| Destination                      | What happens                                                                                        |
+| -------------------------------- | --------------------------------------------------------------------------------------------------- |
+| **New thread each run**          | Each run starts its own conversation with the saved workspace, model and permissions.               |
+| **Continue one thread**          | The agent can refer to the earlier conversation on each run.                                        |
 | **Fresh sessions in one thread** | Each run starts a separate session without earlier context. The thread and workspace stay together. |
 
 For either reusable destination, choose an existing thread in the project or
