@@ -2203,6 +2203,12 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   latestRunRequestedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   latestRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   latestRunCompletedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  /** User requested Stop, even if the running provider later reported success. */
+  latestRunStopRequested: Schema.optional(Schema.Boolean),
+  /** Progress notification wake, with no subsequent user steer in the same turn. */
+  latestRunBackgroundWake: Schema.optional(Schema.Boolean),
+  /** A scheduled check finished without a visible reply. */
+  latestRunQuiet: Schema.optional(Schema.Boolean),
   activeRunId: Schema.NullOr(RunId),
   /**
    * orchestrationV2RunWorkStartedAt of the activity-owning run: a wake keeps

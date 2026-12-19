@@ -307,4 +307,65 @@ describe("live thread notifications", () => {
     emit([row({ projectId: "project:allowed", pendingRuntimeRequest: requests })]);
     expect(client.show).toHaveBeenCalledTimes(2);
   });
+
+  it.each(["latestRunQuiet", "latestRunStopRequested"] as const)(
+    "silences a completion marked %s",
+    (field) => {
+      client.inApp = true;
+      const { emit } = harness();
+      emit([row()]);
+      emit([row({ ...done, [field]: true })]);
+      expect(client.show).not.toHaveBeenCalled();
+    },
+  );
+  it("keeps a pull request watch quiet while the thread is still working", () => {
+    client.inApp = true;
+    const { emit } = harness();
+    emit([row()]);
+    emit([
+      row({
+        ...done,
+        pendingBackgroundTasks: [
+          { kind: "monitor", taskId: "pull-request-watch:sample", awaited: true },
+        ],
+      }),
+    ]);
+    expect(client.show).not.toHaveBeenCalled();
+  });
+  it("holds monitor progress until the last wake, then waits for possible follow-ups", () => {
+    vi.useFakeTimers();
+    try {
+      client.inApp = true;
+      const { emit } = harness();
+      emit([row()]);
+      emit([
+        row({
+          ...done,
+          latestRunBackgroundWake: true,
+          pendingBackgroundTasks: [{ kind: "monitor", taskId: "monitor:build" }],
+        }),
+      ]);
+      vi.advanceTimersByTime(6000);
+      expect(client.show).not.toHaveBeenCalled();
+      emit([row({ ...done, latestRunBackgroundWake: true, pendingBackgroundTasks: [] })]);
+      vi.advanceTimersByTime(4999);
+      expect(client.show).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(client.show).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("announces a person-only action from a delegated background task once", () => {
+    client.inApp = true;
+    const { emit } = harness();
+    emit([row()]);
+    const pendingBackgroundTasks = [
+      { kind: "background_task", taskId: "auth", needsUserAction: true },
+    ];
+    emit([row({ ...done, pendingBackgroundTasks })]);
+    emit([row({ ...done, pendingBackgroundTasks })]);
+    expect(client.show).toHaveBeenCalledOnce();
+    expect(client.show).toHaveBeenCalledWith(expect.objectContaining({ title: "Input needed" }));
+  });
 });

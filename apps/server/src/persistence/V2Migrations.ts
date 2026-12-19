@@ -16,6 +16,7 @@ import threadGroupIndex from "./Migrations/051_ThreadGroupIndex.ts";
 import runRestartContinuationIndex from "./Migrations/220_RunRestartContinuationIndex.ts";
 import backgroundWorkIndexes from "./Migrations/230_BackgroundWorkIndexes.ts";
 import scheduledTaskDelivery from "./Migrations/250_ScheduledTaskDelivery.ts";
+import threadNotificationIndex from "./Migrations/251_ThreadNotificationIndex.ts";
 import projectOrganization from "./Migrations/270_ProjectOrganization.ts";
 // V1 retains its historical ledger. Only the snapshot-backed V2 layer runs these entries.
 export const runV2Migrations = Effect.fn("runV2Migrations")(function* () {
@@ -38,6 +39,7 @@ export const runV2Migrations = Effect.fn("runV2Migrations")(function* () {
         ["220_RunRestartContinuationIndex", runRestartContinuationIndex],
         ["230_BackgroundWorkIndexes", backgroundWorkIndexes],
         ["250_ScheduledTaskDelivery", scheduledTaskDelivery],
+        ["251_ThreadNotificationIndex", threadNotificationIndex],
         ["270_ProjectOrganization", projectOrganization],
       ]),
     ),

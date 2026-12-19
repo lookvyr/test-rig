@@ -72,7 +72,17 @@ function readThread(
   const request = source.pendingRuntimeRequest ?? childRequest;
   const idle = source.activeRunId === null && source.latestRunId !== null;
   const finished = idle && (source.status === "completed" || source.status === "idle");
-  const waiting = backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks);
+  // A monitor can send a wake for every line. Only report the final wake. A PR
+  // watch retains its normal Test Rig Working status while it is active.
+  const monitorWake =
+    source.latestRunBackgroundWake === true &&
+    thread.pendingBackgroundTasks.some(
+      (task) => task.kind === "monitor" && !task.taskId.startsWith("pull-request-watch:"),
+    );
+  const waiting = backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks) || monitorWake;
+  const action = thread.pendingBackgroundTasks.find(
+    (task) => "needsUserAction" in task && task.needsUserAction === true,
+  );
   const status: Status | null = request
     ? request.kind === "user_input" || request.kind === "auth_refresh"
       ? "input"
@@ -81,12 +91,14 @@ function readThread(
       ? source.lastErrorClass === "usage_limit"
         ? "limited"
         : "failed"
-      : finished && source.hasActionableProposedPlan && source.interactionMode === "plan"
-        ? "plan"
-        : finished && !waiting
-          ? "completed"
-          : null;
-  const requestId = request?.id ?? null;
+      : action
+        ? "input"
+        : finished && source.hasActionableProposedPlan && source.interactionMode === "plan"
+          ? "plan"
+          : finished && !waiting
+            ? "completed"
+            : null;
+  const requestId = request?.id ?? (status === "input" ? action?.taskId : null) ?? null;
   const attention =
     status !== null && status !== "completed"
       ? `${status}:${requestId ?? source.latestRunId}`
@@ -102,8 +114,6 @@ function readThread(
         : Number.isFinite(completion)
           ? completion
           : null;
-  const releasedBackground =
-    prior !== undefined && backgroundWorkHoldsCompletion(prior.source.pendingBackgroundTasks ?? []);
   return {
     source,
     childRequest,
@@ -114,7 +124,7 @@ function readThread(
     visitedAt: thread.lastVisitedAt ? Date.parse(thread.lastVisitedAt) : -Infinity,
     settled: status === "completed",
     snoozed: isSnoozedForNotification(thread, completedAt, now),
-    backgroundWake: releasedBackground,
+    backgroundWake: source.latestRunBackgroundWake === true,
   };
 }
 
@@ -300,6 +310,8 @@ export function startThreadNotifications(registry: AtomRegistry.AtomRegistry, ro
             // Interrupted, rolled-back and cancelled runs never reach the completed state.
             quiet:
               !inScope(environmentId, state) ||
+              state.source.latestRunStopRequested === true ||
+              state.source.latestRunQuiet === true ||
               state.source.status === "interrupted" ||
               state.source.status === "cancelled" ||
               state.source.status === "rolled_back",

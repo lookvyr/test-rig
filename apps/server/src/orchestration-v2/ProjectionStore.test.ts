@@ -23,6 +23,7 @@ import {
   RuntimeRequestId,
   RunAttemptId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
   type ThreadPullRequestLink,
@@ -3401,6 +3402,209 @@ it.layer(TestLayer)("ProjectionStoreV2", (it) => {
           ),
         );
       }),
+  );
+
+  it.effect.each([
+    "empty schedule",
+    "whitespace schedule",
+    "schedule with reply",
+    "schedule with page",
+    "stop requested",
+    "stop cancelled",
+    "monitor progress",
+    "command progress",
+    "monitor steered",
+    "monitor finished",
+    "agent progress",
+  ] as const)("keeps live and stored notification flags consistent for %s", (scenario) =>
+    Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const caseId = scenario.replaceAll(" ", "-");
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make(`thread:projection-shell-alerts:${caseId}`);
+      const projectId = ProjectId.make(`project:projection-shell-alerts:${caseId}`);
+      const runId = RunId.make(`run:projection-shell-alerts:${caseId}`);
+      const rootNodeId = NodeId.make(`node:projection-shell-alerts:${caseId}`);
+      const run = {
+        id: runId,
+        threadId,
+        ordinal: 1,
+        providerInstanceId,
+        modelSelection,
+        providerThreadId: null,
+        userMessageId: MessageId.make(`message:projection-shell-alerts:${caseId}`),
+        rootNodeId,
+        activeAttemptId: null,
+        status: "completed" as const,
+        requestedAt: now,
+        startedAt: now,
+        completedAt: now,
+        checkpointId: null,
+        contextHandoffId: null,
+      };
+
+      yield* projectionStore.apply({
+        id: EventId.make(`event:projection-shell-alerts:thread:${caseId}`),
+        type: "thread.created",
+        threadId,
+        occurredAt: now,
+        payload: {
+          createdBy: "user",
+          creationSource: "web",
+          id: threadId,
+          projectId,
+          title: "Check delivery",
+          providerInstanceId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: null,
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: threadId,
+          },
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        },
+      });
+
+      const event = { threadId, runId, nodeId: rootNodeId, driver, occurredAt: now };
+      yield* projectionStore.apply({
+        ...event,
+        id: EventId.make(`event:alerts:run:${caseId}`),
+        type: "run.created",
+        payload: run,
+      });
+      const isScheduled = scenario.includes("schedule");
+      const progressKind =
+        scenario === "command progress"
+          ? ("command" as const)
+          : scenario === "agent progress"
+            ? ("subagent" as const)
+            : ("monitor" as const);
+      const prompt = {
+        id: run.userMessageId,
+        threadId,
+        runId,
+        nodeId: null,
+        role: "user" as const,
+        text: "Review for changes",
+        createdBy: "agent" as const,
+        creationSource: "server" as const,
+        attachments: [],
+        streaming: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      yield* projectionStore.apply({
+        ...event,
+        id: EventId.make(`event:alerts:prompt:${caseId}`),
+        type: "message.updated",
+        payload: {
+          ...prompt,
+          ...(isScheduled
+            ? { scheduledTaskId: ScheduledTaskId.make(`task:check:${caseId}`) }
+            : scenario.startsWith("stop")
+              ? {}
+              : {
+                  notification: {
+                    source: { kind: progressKind },
+                    outcome:
+                      scenario === "monitor finished"
+                        ? ("completed" as const)
+                        : ("updated" as const),
+                    summary: "Progress",
+                  },
+                }),
+        },
+      });
+      if (
+        scenario === "schedule with reply" ||
+        scenario === "monitor steered" ||
+        scenario === "whitespace schedule"
+      ) {
+        yield* projectionStore.apply({
+          ...event,
+          id: EventId.make(`event:alerts:reply:${caseId}`),
+          type: "message.updated",
+          payload: {
+            ...prompt,
+            id: MessageId.make(`message:alerts:reply:${caseId}`),
+            role: scenario === "monitor steered" ? "user" : "assistant",
+            createdBy: scenario === "monitor steered" ? "user" : "agent",
+            text: scenario === "whitespace schedule" ? " \t\u00a0\u3000\n" : "Some changes",
+          },
+        });
+      }
+      if (
+        scenario === "schedule with page" ||
+        scenario === "stop requested" ||
+        scenario === "stop cancelled"
+      ) {
+        yield* projectionStore.apply({
+          ...event,
+          id: EventId.make(`event:alerts:item:${caseId}`),
+          type: "turn-item.updated",
+          payload: {
+            id: TurnItemId.make(`item:alerts:${caseId}`),
+            threadId,
+            runId,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            title: "Work",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            status: scenario === "stop cancelled" ? "cancelled" : "completed",
+            ...(scenario === "schedule with page"
+              ? {
+                  type: "dynamic_tool" as const,
+                  toolName: "html_render",
+                  input: {},
+                  output: {
+                    htmlRender: {
+                      attachmentId: "thread-abc-123.html",
+                      title: "Chart",
+                      height: 420,
+                    },
+                  },
+                }
+              : { type: "run_interrupt_request" as const, message: "Stop" }),
+          },
+        });
+      }
+      const sqlShell = (yield* projectionStore.getShellSnapshot()).threads.find(
+        (row) => row.id === threadId,
+      );
+      const memoryShell = ProjectionStore.threadShellFromProjection(
+        yield* projectionStore.getThreadProjection(threadId),
+      );
+      for (const shell of [sqlShell, memoryShell]) {
+        assert.equal(shell?.latestRunId, runId);
+        assert.equal(
+          shell?.latestRunQuiet === true,
+          scenario === "empty schedule" || scenario === "whitespace schedule",
+        );
+        assert.equal(shell?.latestRunStopRequested === true, scenario === "stop requested");
+        assert.equal(
+          shell?.latestRunBackgroundWake === true,
+          scenario === "monitor progress" || scenario === "command progress",
+        );
+      }
+    }),
   );
 
   it.effect("only exposes interruptible runs through the shell activeRunId", () =>
