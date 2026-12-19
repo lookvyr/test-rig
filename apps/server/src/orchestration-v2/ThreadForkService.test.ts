@@ -55,6 +55,10 @@ function makeSourceThread(): OrchestrationV2AppThread {
     modelSelection,
     runtimeMode: "full-access",
     interactionMode: "plan",
+    toolOverrides: {
+      mcpServers: { docs: false, examples: true },
+      skills: { "00000000-0000-4000-8000-000000000000": false },
+    },
     branch: "feature/source",
     worktreePath: "/tmp/source-worktree",
     activeProviderThreadId: ProviderThreadId.make("provider-thread:fork-snoozed-source"),
@@ -120,11 +124,12 @@ function makeSourceProjection(sourceRun: OrchestrationV2Run): OrchestrationV2Thr
   };
 }
 
-const planFork = (sourceRun: OrchestrationV2Run) =>
+const planFork = (sourceRun: OrchestrationV2Run, sideChat = false) =>
   Effect.gen(function* () {
     const service = yield* ThreadForkService.ThreadForkServiceV2;
     return yield* service.plan({
       sourceProjection: makeSourceProjection(sourceRun),
+      sideChat,
       sourceRun,
       sourceProviderThread: undefined,
       canonicalSourcePoint: {
@@ -182,6 +187,14 @@ it.effect("keeps a fork awake when its source thread is snoozed", () =>
       threadId: sourceThreadId,
       runId: sourceRunId,
     });
+  }),
+);
+
+it.effect.each([false, true])("keeps source tool choices on a fork (side chat %s)", (sideChat) =>
+  Effect.gen(function* () {
+    const { targetThread } = yield* planFork(makeSourceRun("completed"), sideChat);
+    assert.equal(targetThread.lineage.sideChat ?? false, sideChat);
+    assert.deepEqual(targetThread.toolOverrides, makeSourceThread().toolOverrides);
   }),
 );
 
