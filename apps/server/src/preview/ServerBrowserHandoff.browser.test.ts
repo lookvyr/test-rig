@@ -158,8 +158,8 @@ it.live(
         yield* viewer.input({ type: "releaseControl" });
         const released = yield* status();
         expect(released.control?.owner).toBe("agent");
-        const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
-        expect(encodeJson(released)).not.toContain("synthetic");
+        const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+        expect(yield* encodeJson(released)).not.toContain("synthetic");
         expect(yield* pageTitle()).toBe("Authorized");
       }).pipe(Effect.scoped, Effect.provide(layer(executable)));
     }).pipe(Effect.scoped),

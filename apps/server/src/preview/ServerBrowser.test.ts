@@ -1087,9 +1087,9 @@ it.live("an HTTP Basic challenge asks for credentials and sends them to Chromium
         },
       });
       const outputs = yield* Queue.clear(viewer.output);
-      const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
-      expect(encodeJson(outputs)).not.toContain("hunter2");
-      expect(encodeJson(yield* Queue.clear(watcher.output))).not.toContain("hunter2");
+      const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+      expect(yield* encodeJson(outputs)).not.toContain("hunter2");
+      expect(yield* encodeJson(yield* Queue.clear(watcher.output))).not.toContain("hunter2");
       expect(outputs).toContainEqual(expect.objectContaining({ _tag: "control", dialog: null }));
     }),
   ).pipe(Effect.provide(layer)),
