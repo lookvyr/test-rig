@@ -28,6 +28,20 @@ A project can cover several repositories: every repository inside its folder, an
 add under **Settings → Projects → Repositories**. See
 [Projects with several repositories](multi-repo-projects.md).
 
+## Pin, archive and restore
+
+Open the project filter in the sidebar and choose the **…** button beside a
+project. **Pin project** keeps it above unpinned projects. **Archive project**
+hides its conversations from the sidebar, sidebar search and the new thread
+picker. Existing files, threads and running work stay in place. Use the same
+filter and choose **Restore** under **Archived projects** to bring it back.
+The filter stays available even when all projects are archived.
+
+When a project groups several checkouts, each has its own controls. Archiving
+one checkout leaves the others visible.
+
+You can also [ask an agent to organize projects or launch threads](launching-threads.md).
+
 ## Projects settings
 
 Open **Settings → Projects** and choose a project to manage it in one place:
