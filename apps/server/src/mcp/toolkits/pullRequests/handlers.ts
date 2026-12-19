@@ -53,6 +53,11 @@ import {
   type ThreadPullRequestEntry,
 } from "./tools.ts";
 
+type LinkedThread = Pick<
+  OrchestrationV2ThreadShell,
+  "id" | "projectId" | "pullRequests" | "linkedPullRequest" | "pullRequestAssociation"
+>;
+
 interface ResolvedTarget {
   readonly host: string;
   readonly repository: string;
@@ -228,7 +233,7 @@ const make = Effect.gen(function* () {
   });
 
   const projectOf = (
-    thread: OrchestrationV2ThreadShell,
+    thread: LinkedThread,
     Failure:
       | typeof PullRequestLinkFailedError
       | typeof PullRequestUnlinkFailedError
@@ -267,7 +272,7 @@ const make = Effect.gen(function* () {
     const { thread, caller } = yield* requireThread(PullRequestWatchFailedError, input.threadId);
     const project = yield* projectOf(thread, PullRequestWatchFailedError);
     const target = yield* resolveTarget(input, project);
-    const watchedLink = (shell: OrchestrationV2ThreadShell) =>
+    const watchedLink = (shell: LinkedThread) =>
       threadPullRequestsOf(shell).find(
         (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, target),
       );
@@ -315,7 +320,7 @@ const make = Effect.gen(function* () {
   });
 
   const link = Effect.fn("PullRequestsToolkit.link")(function* (
-    thread: OrchestrationV2ThreadShell,
+    thread: LinkedThread,
     target: ResolvedTarget,
   ) {
     const existing = visibleThreadPullRequests(threadPullRequestsOf(thread)).some((item) =>
@@ -338,7 +343,7 @@ const make = Effect.gen(function* () {
   });
 
   const unlink = Effect.fn("PullRequestsToolkit.unlink")(function* (
-    thread: OrchestrationV2ThreadShell,
+    thread: LinkedThread,
     target: ResolvedTarget,
   ) {
     const { host, repository, number } = target;
