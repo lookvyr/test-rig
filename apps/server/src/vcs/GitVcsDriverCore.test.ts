@@ -2028,6 +2028,36 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("applies tracked-only removal without cleaning files before Git accepts", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const worktree = path.join(yield* makeTmpDir("git-worktrees-"), "locked");
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* driver.createWorktree({
+          cwd,
+          path: worktree,
+          refName: initialBranch,
+          newRefName: "feature/locked",
+        });
+        yield* writeTextFile(worktree, "notes.txt", "draft\n");
+        yield* git(cwd, ["worktree", "lock", worktree]);
+        const remove = driver.removeWorktree({
+          cwd,
+          path: worktree,
+          force: false,
+          allowUntracked: true,
+        });
+        yield* remove.pipe(Effect.flip);
+        assert.equal(yield* fs.readFileString(path.join(worktree, "notes.txt")), "draft\n");
+        yield* git(cwd, ["worktree", "unlock", worktree]);
+        yield* remove;
+        assert.isFalse(yield* fs.exists(worktree));
+      }),
+    );
+
     it.effect("keeps hidden nonignored untracked files unless removal is forced", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

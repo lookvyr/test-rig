@@ -13,6 +13,8 @@
  * @module TaskFolders
  */
 import {
+  type ThreadId,
+  type GitCommandError,
   type ProjectId,
   TASK_FOLDER_DEFAULT_REPOSITORIES_MAX,
   type TaskFolder,
@@ -33,6 +35,15 @@ import * as NodeFSP from "node:fs/promises";
 import { ServerConfig } from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { withWorktreeLease } from "./worktreeLifecycle.ts";
+import {
+  canonicalWorktreePath,
+  findCheckoutOwners,
+  hasOtherOwner,
+  sharedCheckoutMessage,
+  type CheckoutOwners,
+} from "./worktreeOwners.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { managedWorktreesDirectories, resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import { discoverRepositories, isWithinRoot } from "./WorkspaceFolders.ts";
@@ -79,7 +90,14 @@ export class TaskFolders extends Context.Service<
       readonly addedFolders: ReadonlyArray<{ readonly path: string }>;
     }) => Effect.Effect<boolean>;
     /** The task folder a path belongs to, read from its record; none for a single worktree. */
-    readonly find: (worktreePath: string) => Effect.Effect<Option.Option<TaskFolder>>;
+    readonly find: (
+      worktreePath: string,
+      options?: { readonly includeNested?: boolean },
+    ) => Effect.Effect<Option.Option<TaskFolder>>;
+    /** Current ownership of a single worktree or the whole task folder it represents. */
+    readonly checkoutOwners: (
+      worktreePath: string,
+    ) => Effect.Effect<CheckoutOwners, TaskFolderError>;
     /**
      * Lays out a new task folder on `branch`, or on `branch-2` and so on when a repository has a
      * branch of that name already; the result says which. Each repository starts from `baseRef`
@@ -116,6 +134,8 @@ export class TaskFolders extends Context.Service<
       readonly taskFolder: TaskFolder;
       readonly force: boolean;
       readonly keepRecord?: boolean;
+      readonly allowedThreadIds?: ReadonlyArray<ThreadId>;
+      readonly allowUntracked?: boolean;
       /** Why a checkout stays, or null when it may go. */
       readonly inspect?: (checkout: TaskFolderCheckout) => Effect.Effect<string | null>;
     }) => Effect.Effect<TaskFolderRemoval, TaskFolderError>;
@@ -149,6 +169,7 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const git = yield* GitWorkflow.GitWorkflowService;
   const projects = yield* ProjectStore.ProjectStoreV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
   const settings = yield* ServerSettings.ServerSettingsService;
   const config = yield* ServerConfig;
 
@@ -209,10 +230,39 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const find: TaskFolders["Service"]["find"] = (worktreePath) =>
-    findTaskFolder(worktreePath).pipe(
+  const find: TaskFolders["Service"]["find"] = (worktreePath, options) =>
+    findTaskFolder(worktreePath, options).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
+    );
+
+  const paths = { fs: fileSystem, path };
+  const readOwners = Effect.fn("TaskFolders.readOwners")(function* (root: string) {
+    const owners = yield* findCheckoutOwners(
+      paths,
+      root,
+      yield* projections.listWorktreeOwners(),
+      yield* projects.listShells(),
+    );
+    return { root, ...owners };
+  });
+  const checkoutOwners: TaskFolders["Service"]["checkoutOwners"] = (worktreePath) =>
+    Effect.gen(function* () {
+      if (!path.isAbsolute(worktreePath))
+        return yield* failure("remove", "Expected an absolute worktree path.");
+      const canonical = yield* canonicalWorktreePath(paths, worktreePath);
+      const record = yield* find(canonical, { includeNested: true });
+      // A single repository inside a task folder is never independently
+      // disposable. Never widen a request for a constituent to the whole task.
+      if (Option.isSome(record) && record.value.projectPath !== canonical)
+        return { root: canonical, projectUsesPath: true, threads: [] };
+      if (Option.isSome(record))
+        return { ...(yield* readOwners(record.value.root)), taskFolder: record.value };
+      return yield* readOwners(canonical);
+    }).pipe(
+      Effect.mapError((cause) =>
+        failure("remove", "Could not verify checkout ownership. The checkout was kept.", cause),
+      ),
     );
 
   const writeRecord = (taskFolder: TaskFolder) =>
@@ -393,7 +443,7 @@ const make = Effect.gen(function* () {
       : []),
   ];
 
-  const removeCheckout = (checkout: TaskFolderCheckout, force: boolean) =>
+  const removeCheckout = (checkout: TaskFolderCheckout, force: boolean, allowUntracked = false) =>
     exists(checkout.worktreePath).pipe(
       Effect.flatMap((present) =>
         present
@@ -401,6 +451,7 @@ const make = Effect.gen(function* () {
               cwd: checkout.repositoryPath,
               path: checkout.worktreePath,
               force,
+              ...(allowUntracked ? { allowUntracked: true } : {}),
             })
           : git.pruneWorktrees({ cwd: checkout.repositoryPath }),
       ),
@@ -517,10 +568,19 @@ const make = Effect.gen(function* () {
     input: Parameters<TaskFolders["Service"]["remove"]>[0],
   ) {
     const { taskFolder, force, inspect } = input;
+    const checkOwnership = Effect.gen(function* () {
+      const owners = yield* readOwners(taskFolder.root);
+      if (
+        hasOtherOwner(owners, input.allowedThreadIds) ||
+        owners.threads.some((owner) => owner.worktreePath !== taskFolder.projectPath)
+      )
+        return yield* failure("remove", sharedCheckoutMessage);
+    });
     if (!(yield* isManaged(taskFolder.root))) {
       return yield* failure("remove", `${taskFolder.root} is not in a worktree folder.`);
     }
     const checkouts = checkoutsOf(taskFolder);
+    yield* checkOwnership;
     const foreign = new Set<string>();
     for (const checkout of checkouts) {
       if (!(yield* exists(checkout.worktreePath))) continue;
@@ -561,6 +621,7 @@ const make = Effect.gen(function* () {
         continue;
       }
       if (inspect === undefined) {
+        yield* checkOwnership;
         yield* removeCheckout(checkout, force).pipe(
           Effect.mapError((cause) =>
             failure("remove", `Could not remove the worktree of ${checkout.name}.`, cause),
@@ -573,7 +634,8 @@ const make = Effect.gen(function* () {
           continue;
         }
         // Not forced: Git still refuses a checkout that gained changes since the inspection.
-        const gone = yield* removeCheckout(checkout, false).pipe(
+        yield* checkOwnership;
+        const gone = yield* removeCheckout(checkout, false, input.allowUntracked).pipe(
           Effect.as(true),
           Effect.catch(() => Effect.succeed(false)),
         );
@@ -586,6 +648,7 @@ const make = Effect.gen(function* () {
     }
     // What stays keeps its folder and links, so it can still be worked in.
     if (kept.length > 0) return { removed, kept } satisfies TaskFolderRemoval;
+    yield* checkOwnership;
     forgetTaskFolder(taskFolder.root);
     if (yield* teardown(taskFolder.root)) {
       if (input.keepRecord !== true) {
@@ -597,6 +660,7 @@ const make = Effect.gen(function* () {
       return { removed, kept } satisfies TaskFolderRemoval;
     }
     if (inspect === undefined && force) {
+      yield* checkOwnership;
       // Forced, as for a single worktree: what is left are files the thread wrote beside the
       // links. Removal never follows a link, so the originals stay.
       forgetTaskFolder(taskFolder.root);
@@ -973,10 +1037,45 @@ const make = Effect.gen(function* () {
       Effect.withSpan("TaskFolders.restore"),
     );
 
-  return TaskFolders.of({ covers, find, create, addRepository, remove, restore });
+  return TaskFolders.of({ covers, find, checkoutOwners, create, addRepository, remove, restore });
 });
 
 export const layer = Layer.effect(TaskFolders, make);
+
+/** Both explicit deletion and failed setup must check the live owners after
+ * any confirmation, agent shutdown, or worktree creation has completed. */
+export const removeUnsharedCheckout = (
+  taskFolders: TaskFolders["Service"],
+  git: Pick<GitWorkflow.GitWorkflowService["Service"], "removeWorktree">,
+  input: {
+    readonly cwd: string;
+    readonly path: string;
+    readonly force?: boolean | undefined;
+    readonly allowedThreadId?: ThreadId;
+    readonly taskFolder?: TaskFolder | null;
+  },
+): Effect.Effect<void, GitCommandError | TaskFolderError> =>
+  withWorktreeLease(
+    input.path,
+    Effect.gen(function* () {
+      const owners = yield* taskFolders.checkoutOwners(input.path);
+      const allowedThreadIds = owners.threads
+        .filter((owner) => owner.id === input.allowedThreadId && owner.worktreePath === input.path)
+        .map((owner) => owner.id);
+      if (hasOtherOwner(owners, allowedThreadIds))
+        return yield* new TaskFolderError({ operation: "remove", detail: sharedCheckoutMessage });
+      const taskFolder = input.taskFolder ?? owners.taskFolder;
+      if (taskFolder !== undefined) {
+        yield* taskFolders.remove({ taskFolder, force: input.force === true, allowedThreadIds });
+      } else {
+        yield* git.removeWorktree({
+          cwd: input.cwd,
+          path: owners.root,
+          force: input.force === true,
+        });
+      }
+    }),
+  );
 
 /** For tests of single-repository projects: none covers other repositories. */
 export const layerTest = Layer.succeed(
@@ -984,6 +1083,7 @@ export const layerTest = Layer.succeed(
   TaskFolders.of({
     covers: () => Effect.succeed(false),
     find: () => Effect.succeed(Option.none()),
+    checkoutOwners: (root) => Effect.succeed({ root, threads: [], projectUsesPath: false }),
     create: () => Effect.die("TaskFolders.create is not available in tests."),
     addRepository: () => Effect.die("TaskFolders.addRepository is not available in tests."),
     remove: () => Effect.succeed({ removed: [], kept: [] }),

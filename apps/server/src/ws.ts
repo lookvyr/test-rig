@@ -1475,28 +1475,18 @@ const makeWsRpcLayer = (
         [WS_METHODS.vcsRemoveWorktree]: (input) =>
           observeRpcEffect(
             WS_METHODS.vcsRemoveWorktree,
-            // A thread's folder may be a task folder: its repositories' worktrees go with it.
-            taskFolders.find(input.path).pipe(
-              Effect.flatMap(
-                Option.match({
-                  onNone: () =>
-                    gitWorkflow
-                      .removeWorktree(input)
-                      .pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
-                  onSome: (taskFolder) =>
-                    taskFolders.remove({ taskFolder, force: input.force === true }).pipe(
-                      Effect.mapError(
-                        (cause) =>
-                          new GitCommandError({
-                            operation: "TaskFolders.remove",
-                            command: "git worktree remove",
-                            cwd: input.cwd,
-                            detail: cause.detail,
-                          }),
-                      ),
-                    ),
-                }),
+            TaskFolders.removeUnsharedCheckout(taskFolders, gitWorkflow, input).pipe(
+              Effect.mapError((cause) =>
+                cause._tag === "GitCommandError"
+                  ? cause
+                  : new GitCommandError({
+                      operation: "TaskFolders.remove",
+                      command: "git worktree remove",
+                      cwd: input.cwd,
+                      detail: cause.detail,
+                    }),
               ),
+              Effect.tap(() => refreshGitStatus(input.cwd)),
             ),
             { "rpc.aggregate": "vcs" },
           ),

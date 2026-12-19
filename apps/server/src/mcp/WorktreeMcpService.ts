@@ -340,22 +340,23 @@ const make = Effect.gen(function* () {
         // the worktree must succeed before deleting its freshly created branch;
         // otherwise the branch may still be checked out there.
         const removeCreatedWorktree = Effect.suspend(() =>
-          worktree.taskFolder !== null
-            ? // A repository may have had the branch already, so branches stay.
-              taskFolders
-                .remove({ taskFolder: worktree.taskFolder, force: true })
-                .pipe(Effect.ignore)
-            : gitWorkflow.removeWorktree({ cwd: projectCwd, path: worktreePath, force: true }).pipe(
-                Effect.andThen(
-                  Effect.suspend(() =>
-                    gitWorkflow.deleteLocalBranch({
-                      cwd: projectCwd,
-                      refName: worktree.refName,
-                      force: true,
-                    }),
-                  ),
-                ),
-              ),
+          TaskFolders.removeUnsharedCheckout(taskFolders, gitWorkflow, {
+            cwd: projectCwd,
+            path: worktreePath,
+            force: true,
+            taskFolder: worktree.taskFolder,
+          }).pipe(
+            // A task folder's repositories may have had the branch before setup.
+            Effect.andThen(() =>
+              worktree.taskFolder !== null
+                ? Effect.void
+                : gitWorkflow.deleteLocalBranch({
+                    cwd: projectCwd,
+                    refName: worktree.refName,
+                    force: true,
+                  }),
+            ),
+          ),
         ).pipe(Effect.ignoreCause({ log: true }));
 
         const recheckAndBind = Effect.gen(function* () {

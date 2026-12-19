@@ -164,7 +164,9 @@ export const RunExecutionServiceLayerLive = runExecutionServiceLayer.pipe(
   ),
 );
 
-const taskFoldersProvided = TaskFolders.layer.pipe(Layer.provide(ProjectStore.layer));
+const taskFoldersProvided = TaskFolders.layer.pipe(
+  Layer.provide(Layer.merge(ProjectStore.layer, projectionStoreLayer)),
+);
 const providerTurnStartServiceProvided = providerTurnStartServiceLayer.pipe(
   Layer.provide(
     Layer.mergeAll(

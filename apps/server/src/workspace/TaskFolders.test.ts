@@ -3,7 +3,7 @@ import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { GitCommandError, ProjectId } from "@t3tools/contracts";
+import { GitCommandError, ProjectId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -12,6 +12,7 @@ import * as Option from "effect/Option";
 import { ServerConfig } from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as TaskFolders from "./TaskFolders.ts";
@@ -117,6 +118,7 @@ const setup = Effect.gen(function* () {
   yield* makeRepository(NodePath.join(shop, "packages", "web"));
   yield* makeRepository(NodePath.join(shop, "packages", "docs"));
   yield* fileSystem.writeFileString(NodePath.join(shop, "AGENTS.md"), "# Shop\n");
+  let owners: ReadonlyArray<ProjectionStore.WorktreeOwner> = [];
   const service = yield* TaskFolders.TaskFolders.pipe(
     Effect.provide(
       TaskFolders.layer.pipe(
@@ -125,7 +127,11 @@ const setup = Effect.gen(function* () {
             gitWorkflowLayer,
             ServerSettings.layerTest(),
             Layer.succeed(ServerConfig, { worktreesDir } as ServerConfig["Service"]),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              listWorktreeOwners: () => Effect.sync(() => owners),
+            }),
             Layer.mock(ProjectStore.ProjectStoreV2)({
+              listShells: () => Effect.succeed([]),
               get: () =>
                 Effect.succeed(
                   Option.some({
@@ -150,10 +156,92 @@ const setup = Effect.gen(function* () {
       ),
     ),
   );
-  return { fileSystem, shop, service };
+  return {
+    fileSystem,
+    shop,
+    service,
+    setOwners: (next: typeof owners) => {
+      owners = next;
+    },
+  };
 });
 
 it.layer(Layer.merge(NodeServices.layer, VcsProcessLayer))("TaskFolders", (it) => {
+  it.effect("rechecks the entire task folder after inspection before removing a repository", () =>
+    Effect.gen(function* () {
+      const { fileSystem, shop, service, setOwners } = yield* setup;
+      const taskFolder = yield* service.create({
+        projectId,
+        branch: "feature/shared",
+        baseRef: "main",
+        projectStartRef: "main",
+        repositories: undefined,
+      });
+      const alias = NodePath.join(shop, "linked-package");
+      yield* fileSystem.symlink(taskFolder.repositories[1]!.worktreePath, alias);
+      const owner = {
+        id: ThreadId.make("thread:archived-owner"),
+        projectId,
+        worktreePath: NodePath.join(alias, "temporarily-missing"),
+        active: false,
+      };
+      const error = yield* service
+        .remove({
+          taskFolder,
+          force: false,
+          keepRecord: true,
+          inspect: () =>
+            Effect.sync(() => {
+              setOwners([owner]);
+              return null;
+            }),
+        })
+        .pipe(Effect.flip);
+      assert.include(error.detail, "another thread or project");
+      const owners = yield* service.checkoutOwners(taskFolder.projectPath);
+      assert.deepEqual(owners.threads, [owner]);
+      assert.equal(owners.root, taskFolder.root);
+      assert.isTrue(
+        (yield* service.checkoutOwners(taskFolder.repositories[0]!.worktreePath)).projectUsesPath,
+      );
+      yield* service.remove({ taskFolder, force: true }).pipe(Effect.flip);
+      for (const part of taskFolder.repositories)
+        assert.isTrue(yield* fileSystem.exists(part.worktreePath));
+      setOwners([]);
+      yield* service.remove({ taskFolder, force: true });
+      assert.isFalse(yield* fileSystem.exists(taskFolder.root));
+    }),
+  );
+
+  it.effect("only discounts the setup thread during cancellation, preserving a new side chat", () =>
+    Effect.gen(function* () {
+      const { service, shop, setOwners } = yield* setup;
+      const threadId = ThreadId.make("thread:setup");
+      const path = NodePath.join(shop, "api");
+      const owner = { id: threadId, projectId, worktreePath: path, active: true };
+      setOwners([owner]);
+      const initial = yield* service.checkoutOwners(path);
+      assert.lengthOf(initial.threads, 1);
+      setOwners([owner, { ...owner, id: ThreadId.make("thread:side-chat") }]);
+      let attempts = 0;
+      const remove = TaskFolders.removeUnsharedCheckout(
+        service,
+        {
+          removeWorktree: () =>
+            Effect.sync(() => {
+              attempts++;
+            }),
+        },
+        { cwd: shop, path, force: true, allowedThreadId: threadId },
+      );
+      yield* remove.pipe(Effect.flip);
+      assert.equal(attempts, 0);
+      setOwners([owner]);
+      yield* remove;
+      assert.equal(attempts, 1);
+    }),
+  );
+
   it.effect("lays a plain project folder out with a worktree of each chosen repository", () =>
     Effect.gen(function* () {
       const { fileSystem, shop, service } = yield* setup;

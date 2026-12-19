@@ -43,6 +43,11 @@ import { ServerSettingsService } from "./serverSettings.ts";
 import { TerminalManager } from "./terminal/Manager.ts";
 import { GitVcsDriver } from "./vcs/GitVcsDriver.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
+import {
+  findCheckoutOwners,
+  pathsAtCheckout,
+  sharedCheckoutMessage,
+} from "./workspace/worktreeOwners.ts";
 import { withWorktreeLease } from "./workspace/worktreeLifecycle.ts";
 import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirectory.ts";
 
@@ -183,15 +188,27 @@ export const make = Effect.gen(function* () {
       !path.isAbsolute(relative)
     );
   };
-  const atCheckout = (cwd: string, checkout: string) =>
-    path.resolve(cwd) === checkout || inside(checkout, path.resolve(cwd));
+  const paths = { fs, path };
   const checkoutTerminals = (checkout: string) =>
-    [...liveTerminals.values()].filter(
-      (terminal) =>
-        (terminal.status === "running" || terminal.status === "starting") &&
-        (atCheckout(terminal.cwd, checkout) ||
-          (terminal.worktreePath != null && atCheckout(terminal.worktreePath, checkout))),
-    );
+    Effect.gen(function* () {
+      const terminals = [...liveTerminals.values()].filter(
+        (terminal) => terminal.status === "running" || terminal.status === "starting",
+      );
+      if (terminals.length === 0) return [];
+      const atCheckout = yield* pathsAtCheckout(
+        paths,
+        checkout,
+        terminals.flatMap((terminal) => [
+          terminal.cwd,
+          ...(terminal.worktreePath ? [terminal.worktreePath] : []),
+        ]),
+      );
+      return terminals.filter(
+        (terminal) =>
+          atCheckout.has(terminal.cwd) ||
+          (terminal.worktreePath != null && atCheckout.has(terminal.worktreePath)),
+      );
+    });
   const readSnapshot = Effect.gen(function* () {
     const shell = yield* engine.getShellSnapshot();
     return {
@@ -282,27 +299,6 @@ export const make = Effect.gen(function* () {
     reason: reason.startsWith("has ignored files")
       ? "Worktree kept because it has local files."
       : "Worktree kept because it has uncommitted changes.",
-  });
-
-  const cleanupGit = Effect.fn("StorageCleanup.cleanupGit")(function* (
-    cwd: string,
-    args: string[],
-    command: string,
-  ) {
-    const result = yield* git.execute({
-      operation: "StorageCleanup.cleanupGit",
-      cwd,
-      args,
-      allowNonZeroExit: true,
-      timeoutMs: 300_000,
-    });
-    if (result.exitCode !== 0)
-      return yield* new GitCommandError({
-        operation: "StorageCleanup.cleanupGit",
-        command,
-        cwd,
-        detail: result.stderr.trim().split(/\r?\n/)[0]?.slice(0, 1000) || "command failed",
-      });
   });
 
   interface SweepContext {
@@ -446,7 +442,10 @@ export const make = Effect.gen(function* () {
     const realCheckout = yield* fs.realPath(checkout);
     if (realCheckout !== checkout || !context.roots.some((root) => inside(root, checkout))) return;
     // A task folder holds a worktree of each of several repositories; each is checked on its own.
-    const taskFolder = Option.getOrUndefined(yield* taskFolders.find(checkout));
+    const taskFolder = Option.getOrUndefined(
+      yield* taskFolders.find(checkout, { includeNested: true }),
+    );
+    if (taskFolder !== undefined && taskFolder.projectPath !== checkout) return;
     if (taskFolder === undefined && (yield* fs.stat(path.join(checkout, ".git"))).type !== "File")
       return;
     // Terminals, sessions and project folders anywhere in a task folder protect all of it.
@@ -454,9 +453,6 @@ export const make = Effect.gen(function* () {
     const initialSnapshot = yield* readSnapshot;
     const project = initialSnapshot.projects.find((entry) => entry.id === initial[0]!.projectId);
     if (!project || initial.some((thread) => thread.projectId !== project.id)) return;
-    for (const entry of initialSnapshot.projects) {
-      if (atCheckout(path.resolve(entry.workspaceRoot), guarded)) return;
-    }
     const rules = resolveWorktreeCleanup(context.settings, project.id);
     if (!worktreeCleanupEnabled(rules)) return;
     const owner = initial.find((thread) => thread.lineage.sideChat !== true) ?? initial[0]!;
@@ -569,29 +565,30 @@ export const make = Effect.gen(function* () {
       removalReason = decision.reason;
     }
 
-    const currentGroup = Effect.gen(function* () {
+    const eligible = Effect.gen(function* () {
       const snapshot = yield* readSnapshot;
-      return {
-        threads: snapshot.threads,
-        group: snapshot.threads.filter(
-          (thread) => thread.worktreePath != null && path.resolve(thread.worktreePath) === checkout,
-        ),
-      };
-    });
-    const eligible = ({ threads, group }: { threads: Thread[]; group: Thread[] }) =>
-      group.length === initial.length &&
-      group.every(
+      const owners = yield* findCheckoutOwners(paths, guarded, snapshot.threads, snapshot.projects);
+      if (owners.projectUsesPath || owners.threads.length !== initial.length) return false;
+      const isSettled = settledIn(snapshot.threads);
+      return owners.threads.every(
         (thread) =>
-          initial.some((original) => original.id === thread.id) &&
-          (trigger !== "settled" || settledIn(threads)(thread)) &&
+          initial.some(
+            (original) =>
+              original.id === thread.id &&
+              original.projectId === thread.projectId &&
+              original.worktreePath === thread.worktreePath &&
+              storageCleanupActivityAt(original) === storageCleanupActivityAt(thread),
+          ) &&
+          (trigger !== "settled" || isSettled(thread)) &&
           !worktreeHasActiveThread(thread, now) &&
           thread.pinnedAt == null &&
           (thread.snoozedUntil == null || DateTime.toEpochMillis(thread.snoozedUntil) <= now) &&
           branchMatches(thread),
       );
-    if (!eligible(yield* currentGroup)) {
+    });
+    if (!(yield* eligible)) {
       waitingForWork();
-      return keep("thread is running, pinned, snoozed or has pending work");
+      return keep("a thread or project is using this checkout");
     }
     const changes =
       taskFolder === undefined ? yield* localChangesReason(checkout, rules.worktreeKeepWhen) : null;
@@ -603,7 +600,7 @@ export const make = Effect.gen(function* () {
       return keep(changes);
     }
     if (
-      checkoutTerminals(guarded).some(
+      (yield* checkoutTerminals(guarded)).some(
         (terminal) =>
           terminal.hasRunningSubprocess ||
           terminal.status === "starting" ||
@@ -621,12 +618,21 @@ export const make = Effect.gen(function* () {
       notice("pending", "Worktree cleanup is waiting for checkpoint work to finish.");
       return keep("checkpoint work is pending");
     }
-    const atResidency = (
-      session: (typeof providers.residencies extends Effect.Effect<infer A> ? A : never)[number],
-    ) =>
-      session.threadIds.some((id) => initial.some((thread) => thread.id === id)) ||
-      (session.cwd != null && atCheckout(session.cwd, guarded));
-    for (const session of (yield* providers.residencies).filter(atResidency)) {
+    const checkoutSessions = Effect.gen(function* () {
+      const sessions = yield* providers.residencies;
+      if (sessions.length === 0) return [];
+      const matched = yield* pathsAtCheckout(
+        paths,
+        guarded,
+        sessions.flatMap(({ cwd }) => (cwd ? [cwd] : [])),
+      );
+      return sessions.filter(
+        (session) =>
+          session.threadIds.some((id) => initial.some((thread) => thread.id === id)) ||
+          (session.cwd != null && matched.has(session.cwd)),
+      );
+    });
+    for (const session of yield* checkoutSessions) {
       if (
         session.closing ||
         session.busy ||
@@ -637,26 +643,32 @@ export const make = Effect.gen(function* () {
       }
       yield* providers.close(session.providerSessionId);
     }
-    for (const terminal of checkoutTerminals(guarded)) {
-      if (terminal.hasRunningSubprocess || settleActionStarting(terminal, now))
+    for (const terminal of yield* checkoutTerminals(guarded)) {
+      if (
+        terminal.status === "starting" ||
+        terminal.hasRunningSubprocess ||
+        settleActionStarting(terminal, now) ||
+        !initial.some((thread) => thread.id === terminal.threadId)
+      )
         return keep("open terminal");
-      yield* terminals.close({ threadId: terminal.threadId, terminalId: terminal.terminalId });
+      yield* terminals.closeIdle({ threadId: terminal.threadId, terminalId: terminal.terminalId });
     }
     // Settlement, preferences and files may change while provider shutdown is in progress.
     const latestRules = resolveWorktreeCleanup(yield* settingsService.getSettings, project.id);
     if (!sameWorktreeRules(latestRules, rules)) return keep("settings changed since check");
-    if (!eligible(yield* currentGroup))
-      return keep("thread activity or shared worktree changed since check");
     if (
       (yield* workspaceEffectsPending) ||
-      (yield* providers.residencies).some(atResidency) ||
-      checkoutTerminals(guarded).length > 0
+      (yield* checkoutSessions).length > 0 ||
+      (yield* checkoutTerminals(guarded)).length > 0
     )
       return keep("work started on this worktree since check");
     if (taskFolder !== undefined) {
       // Each checkout passes the checks a single worktree does, or it stays with its folders.
+      if (!(yield* eligible)) return keep(sharedCheckoutMessage);
       const result = yield* taskFolders.remove({
         taskFolder,
+        allowedThreadIds: initial.map((thread) => thread.id),
+        allowUntracked: rules.worktreeKeepWhen === "tracked-changes",
         force: false,
         // The thread keeps its folder's record, so a later turn lays the folder out again.
         keepRecord: true,
@@ -664,12 +676,7 @@ export const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const status = yield* git.statusDetailsLocal(part.worktreePath);
             if (!status.isRepo || status.branch !== branch) return "repository or branch changed";
-            const reason = yield* localChangesReason(part.worktreePath, rules.worktreeKeepWhen);
-            if (reason !== null) return reason;
-            // Clean only untracked files; Git's non-forced removal still refuses tracked edits.
-            if (rules.worktreeKeepWhen === "tracked-changes")
-              yield* cleanupGit(part.worktreePath, ["clean", "-ffdx"], "git clean");
-            return null;
+            return yield* localChangesReason(part.worktreePath, rules.worktreeKeepWhen);
           }).pipe(Effect.catch((error) => Effect.succeed(cleanupFailureReason(error)))),
       });
       for (const removedPath of result.removed)
@@ -704,10 +711,13 @@ export const make = Effect.gen(function* () {
       notice("retained", "Worktree kept because its local files changed during cleanup.");
       return keep(finalChanges);
     }
-    // Clean only untracked files; Git's non-forced removal still refuses tracked edits.
-    if (rules.worktreeKeepWhen === "tracked-changes")
-      yield* cleanupGit(checkout, ["clean", "-ffdx"], "git clean");
-    yield* git.removeWorktree({ cwd: project.workspaceRoot, path: checkout, force: false });
+    if (!(yield* eligible)) return keep(sharedCheckoutMessage);
+    yield* git.removeWorktree({
+      cwd: project.workspaceRoot,
+      path: checkout,
+      force: false,
+      allowUntracked: rules.worktreeKeepWhen === "tracked-changes",
+    });
     yield* manager.invalidateStatus(project.workspaceRoot);
     context.entries.push({ ...entry, outcome: "removed", reason: sentence(removalReason) });
     // The thread keeps its branch and path so a later turn can recreate the checkout.

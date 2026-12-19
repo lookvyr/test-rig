@@ -383,6 +383,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
       ? Layer.succeed(
           TaskFolders.TaskFolders,
           TaskFolders.TaskFolders.of({
+            checkoutOwners: (root) => Effect.succeed({ root, threads: [], projectUsesPath: false }),
             covers: () => Effect.succeed(true),
             find: () => Effect.succeed(Option.none()),
             create: createTaskFolder,

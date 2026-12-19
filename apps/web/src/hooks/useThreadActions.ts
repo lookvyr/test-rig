@@ -323,6 +323,7 @@ export function useThreadActions() {
         });
         if (
           occupants._tag !== "Success" ||
+          occupants.value.projectUsesPath === true ||
           occupants.value.threadIds.some(
             (id) =>
               id !== threadRef.threadId && !sideChatIds.has(id) && deletedIds?.has(id) !== true,
@@ -441,6 +442,29 @@ export function useThreadActions() {
         return deleteResult;
       }
 
+      // Another client may have attached a thread or project during the
+      // dialog. At this point only confirmed deletions may be discounted.
+      const occupants = await loadWorktreeThreadIds({
+        environmentId: threadRef.environmentId,
+        input: { worktreePath: orphanedWorktreePath },
+      });
+      if (
+        occupants._tag !== "Success" ||
+        occupants.value.projectUsesPath === true ||
+        occupants.value.threadIds.length > 0
+      ) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "info",
+            title: "Thread deleted, worktree kept",
+            description:
+              occupants._tag !== "Success"
+                ? "Test Rig could not verify that the worktree was unused."
+                : "Another thread or project uses this worktree or a folder inside it.",
+          }),
+        );
+        return deleteResult;
+      }
       const removeResult = await removeWorktree({
         environmentId: threadRef.environmentId,
         input: {

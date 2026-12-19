@@ -1052,6 +1052,40 @@ it.effect("memory shell snapshots scope to one project", () =>
   ),
 );
 
+it.effect("reads archived and settled worktree owners without decoding shell data", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = "2026-01-05T00:00:00.000Z";
+    for (const [id, archivedAt, settledOverride, deletedAt, worktreePath] of [
+      ["running", null, null, null, "/work/main"],
+      ["archived", now, null, null, "/work/main/packages/ui"],
+      ["settled", null, "settled", null, "/work/alias"],
+      ["deleted", null, null, now, "/work/main"],
+      ["unbound", null, null, null, null],
+    ] as const) {
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_threads (
+          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+          created_at, updated_at, archived_at, deleted_at, payload_json
+        ) VALUES (
+          ${id}, 'project:test', ${id}, 'codex', 'full-access', 'default',
+          ${now}, ${now}, ${archivedAt}, ${deletedAt},
+          ${encodeUnknownJsonString({ worktreePath, archivedAt, settledOverride })}
+        )
+      `;
+    }
+    assert.deepEqual(
+      (yield* store.listWorktreeOwners()).map(({ id, active }) => [id, active]).toSorted(),
+      [
+        ["archived", false],
+        ["running", true],
+        ["settled", false],
+      ],
+    );
+  }).pipe(Effect.provide(TestLayer)),
+);
+
 it.effect("lists only active subagent IDs without loading shell data", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;

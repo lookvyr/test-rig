@@ -288,6 +288,15 @@ Deleted files are not restored from the branch when the checkout is recreated; u
 
 Running agents, checkpoints, terminal jobs, pins, snoozes, and other threads sharing the checkout prevent removal. Idle sessions and terminals close during cleanup.
 
+When you choose to delete a thread's worktree, Test Rig checks again after
+confirmation. It keeps the checkout if another thread, including an archived
+thread, or a project uses it or a folder inside it. This also covers linked
+folders and other repositories in the same task folder. Cancelling setup
+keeps a checkout that another thread has started using.
+
+With **Edited tracked files**, untracked files stay in place if Git refuses
+removal, for example when the worktree is locked.
+
 When cleanup is waiting or keeps a checkout, a small worktree icon in the sidebar shows the reason on hover. The same explanation appears above that thread's composer. Cleanup retries automatically. Turn every rule off to keep worktrees until you remove them yourself.
 
 ## Storage cleanup
