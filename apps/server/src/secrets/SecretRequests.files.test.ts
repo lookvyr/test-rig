@@ -9,6 +9,8 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -19,6 +21,7 @@ import * as ServerConfig from "../config.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SecretRequests from "./SecretRequests.ts";
 
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const threadId = ThreadId.make("thread-files");
 const turnItemId = TurnItemId.make("turn-item:secret-request:file");
 const projectId = ProjectId.make("project-1");
@@ -195,8 +198,8 @@ it.live(
             delivery: "file",
             secretStatus: "saved",
           });
-          assert.notInclude(JSON.stringify(commands), submitted.account);
-          assert.notInclude(JSON.stringify(commands), submitted.passcode);
+          assert.notInclude(encodeJson(commands), submitted.account);
+          assert.notInclude(encodeJson(commands), submitted.passcode);
           assert.isTrue(Option.isNone(yield* service.savedRef({ threadId, turnItemId })));
           assert.equal(
             (yield* service.saveToFile({ threadId, turnItemId }).pipe(Effect.flip)).reason,
@@ -286,14 +289,14 @@ it.live("rolls back partially delivered files and retries from a single intact g
         });
         const failure = yield* service.saveToFiles({ threadId, turnItemId }).pipe(Effect.flip);
         assert.equal(failure.reason, "store_failed");
-        assert.notInclude(JSON.stringify(failure), submitted.passcode);
+        assert.notInclude(encodeJson(failure), submitted.passcode);
         assert.deepEqual(yield* fs.readDirectory(filesDir), []);
         assert.lengthOf(valuesOf(stored), 1);
         const retry = yield* service.saveToFiles({ threadId, turnItemId });
         assert.deepEqual(Object.keys(retry), ["account", "passcode"]);
         assert.deepEqual(valuesOf(stored), []);
         assert.equal((yield* fs.stat(filesDir)).mode & 0o777, 0o700);
-        const expired = new Date(Date.now() - 25 * 60 * 60 * 1000);
+        const expired = DateTime.toDateUtc(DateTime.subtract(yield* DateTime.now, { hours: 25 }));
         yield* fs.utimes(retry.account!, expired, expired);
         assert.equal(
           (yield* service.saveToFiles({ threadId, turnItemId }).pipe(Effect.flip)).reason,
@@ -324,8 +327,8 @@ it.live("keeps all submitted fields out of trace attributes and orchestration re
             answer: { type: "save", values: submitted },
           });
           yield* service.saveToFiles({ threadId, turnItemId });
-          assert.notInclude(JSON.stringify(commands), submitted.account);
-          assert.notInclude(JSON.stringify(commands), submitted.passcode);
+          assert.notInclude(encodeJson(commands), submitted.account);
+          assert.notInclude(encodeJson(commands), submitted.passcode);
         }),
       group,
     ).pipe(Effect.withTracer(tracer));

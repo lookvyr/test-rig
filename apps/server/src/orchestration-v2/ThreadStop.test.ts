@@ -40,6 +40,7 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { makeOrchestratorV2ReplayLayerWithRegistry } from "./testkit/ProviderReplayHarness.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
 const adapter = {
@@ -1304,8 +1305,8 @@ it.effect(
       assert.isNotEmpty(records.turns);
       assert.isNotEmpty(records.receipts);
       for (const submission of submissions) {
-        assert.notInclude(JSON.stringify(records), submission.account);
-        assert.notInclude(JSON.stringify(records), submission.token);
+        assert.notInclude(encodeJson(records), submission.account);
+        assert.notInclude(encodeJson(records), submission.token);
       }
       yield* orchestrator.dispatch({
         type: "thread.stop",
