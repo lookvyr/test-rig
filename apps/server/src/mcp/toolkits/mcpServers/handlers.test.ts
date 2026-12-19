@@ -167,7 +167,7 @@ it.effect(
         expect(result.consumed).toEqual([caller.projectId]);
         expect(result.approvals).toHaveLength(1);
         expect(result.approvals[0]).toContain("https://docs.example.org/mcp");
-        expect(Schema.encodeSync(Schema.UnknownFromJsonString)(result)).not.toMatch(
+        expect(yield* Schema.encodeEffect(Schema.UnknownFromJsonString)(result)).not.toMatch(
           /never-return-this|one-time-ref/u,
         );
       }
