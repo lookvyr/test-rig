@@ -6,6 +6,8 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import {
   CommandId,
+  type EventId,
+  type OrchestrationV2AppThread,
   type ThreadId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
@@ -570,23 +572,23 @@ export const make = Effect.gen(function* () {
   );
 
   const cleanUpSettledThread = Effect.fn("ThreadSettlementServiceV2.cleanUpSettledThread")(
-    function* (event: Extract<OrchestrationV2DomainEvent, { type: "thread.settled" }>) {
-      const threadId = event.threadId;
-      if (closedSettlements.get(threadId) === event.id) return;
+    function* (settled: OrchestrationV2AppThread, eventId: EventId) {
+      const threadId = settled.id;
+      if (closedSettlements.get(threadId) === eventId) return;
       const current = yield* projections.getThread(threadId);
       if (
         current.deletedAt !== null ||
         current.archivedAt !== null ||
         current.settledOverride !== "settled" ||
-        toMillis(current.settledAt) !== toMillis(event.payload.settledAt) ||
-        current.worktreePath !== event.payload.worktreePath
+        toMillis(current.settledAt) !== toMillis(settled.settledAt) ||
+        current.worktreePath !== settled.worktreePath
       )
         return;
       yield* terminals.closeOnSettle({ threadId });
-      closedSettlements.set(threadId, event.id);
+      closedSettlements.set(threadId, eventId);
       yield* settleScripts.wake;
     },
-    (effect, { threadId }) =>
+    (effect, { id: threadId }) =>
       effect.pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
@@ -602,7 +604,7 @@ export const make = Effect.gen(function* () {
   const processEvent = (event: OrchestrationV2DomainEvent) => {
     switch (event.type) {
       case "thread.settled":
-        return cleanUpSettledThread(event);
+        return cleanUpSettledThread(event.payload, event.id);
       case "thread.deleted":
       case "thread.archived":
       case "thread.unsettled":

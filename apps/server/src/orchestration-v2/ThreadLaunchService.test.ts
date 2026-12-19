@@ -2624,10 +2624,9 @@ it.effect("cancels tracked setup before provider work is released", () =>
       assert.equal((yield* tracker.get(launched.threadId))?.phase, "running");
       assert.isTrue(yield* tracker.cancel(launched.threadId));
       assert.equal((yield* tracker.get(launched.threadId))?.phase, "cancelled");
-      assert.equal(
-        harness.closeTerminal.mock.calls[0]?.[0].terminalId,
-        harness.runSetup.mock.calls[0]?.[0].preferredTerminalId,
-      );
+      const setupTerminal = harness.runSetup.mock.calls[0]?.[0]?.preferredTerminalId;
+      assert.isDefined(setupTerminal);
+      assert.equal(harness.closeTerminal.mock.calls[0]?.[0].terminalId, setupTerminal);
       const projection = yield* threads.getThreadProjection(launched.threadId);
       assert.equal(projection.runs[0]?.status, "failed");
       assert.isNull(projection.thread.worktreePath);
