@@ -13,6 +13,8 @@ import { isGitHubTarget, requireGitHubEnabled } from "../github/access.ts";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import { makeKeyedSerialExecutor } from "../../../orchestration-v2/KeyedSerialExecutor.ts";
+import { McpInvocationContext } from "../../McpInvocationContext.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
 import * as Project from "../../../project/ProjectService.ts";
@@ -82,7 +84,7 @@ const withResolvedScripts = <
       : { ...project, scripts: resolveProjectScripts(current, project) };
   });
 
-export const ProjectHandlersLive = ProjectToolkit.toLayer({
+const projectHandlers = ProjectToolkit.of({
   t3_thread_launch: (input) =>
     Effect.gen(function* () {
       const { caller, scope, threads } = yield* readMutationCaller();
@@ -419,3 +421,25 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
       );
     }),
 });
+
+export const ProjectHandlersLive = ProjectToolkit.toLayer(
+  Effect.gen(function* () {
+    const launches = yield* makeKeyedSerialExecutor<string>();
+    return ProjectToolkit.of({
+      ...projectHandlers,
+      t3_thread_launch: (input) =>
+        Effect.gen(function* () {
+          const key = input.clientRequestId;
+          if (key === undefined) return yield* projectHandlers.t3_thread_launch(input);
+          const scope = yield* McpInvocationContext;
+          // Keep preflight, upload claims and grouping inside the same lock. Two
+          // calls can otherwise both read a missing durable launch receipt before
+          // either has bound its checkout. Different callers and keys run freely.
+          return yield* launches.withLock(
+            `${scope.threadId.length}:${scope.threadId}${key}`,
+            projectHandlers.t3_thread_launch(input),
+          );
+        }),
+    });
+  }),
+);

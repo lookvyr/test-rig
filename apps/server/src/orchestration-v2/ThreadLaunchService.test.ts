@@ -3002,8 +3002,17 @@ const delegationProvider: ServerProvider = {
 it.effect(
   "replays a single MCP launch across a lost response without changing the user's group or title",
   () => {
+    const folderChecks: ThreadId[] = [];
     const harness = makeHarness({
       providers: [delegationProvider],
+      managedFolders: Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: "/projects",
+        folderForThread: ({ threadId }) =>
+          Effect.sync(() => {
+            folderChecks.push(threadId);
+            return Option.none<string>();
+          }),
+      }),
       serverSettings: { threadGroupsEnabled: true },
     });
     const scope = {
@@ -3080,6 +3089,7 @@ it.effect(
       assert.include(raced, { threadId: first.threadId, runId: first.runId });
       assert.include(first.link, first.threadId);
       const threadId = first.threadId;
+      assert.equal(folderChecks.filter((id) => id === threadId).length, 1);
       const original = yield* threads.getThreadProjection(threadId);
       assert.equal(original.thread.title, "Review code");
       const review = original.thread.pullRequests?.[0];
