@@ -1,3 +1,5 @@
+import * as ServerConfig from "../../../config.ts";
+import { localCapacity } from "../../../resourceTelemetry/localCapacity.ts";
 import { OrchestratorMcpFailure, type ServerSettings } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
@@ -64,6 +66,7 @@ export const EnvironmentHandlersLive = EnvironmentToolkit.toLayer({
         serverVersion: descriptor.serverVersion,
         platform: descriptor.platform,
         preferences: preferences(current),
+        machine: yield* localCapacity((yield* ServerConfig.ServerConfig).stateDir),
       };
     }),
   t3_environment_preferences_update: (patch) =>

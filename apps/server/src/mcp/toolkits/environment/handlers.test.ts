@@ -31,7 +31,7 @@ const settingsJson = Schema.fromJsonString(Schema.Unknown);
 const encodeSettingsJson = Schema.encodeSync(settingsJson);
 const decodeSettingsJson = Schema.decodeUnknownSync(settingsJson);
 
-it.effect("MCP preferences cannot enable disabled hosting or excluded ancillary routes", () =>
+it.live("MCP preferences cannot enable disabled hosting or excluded ancillary routes", () =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("preferences-caller");
     const environmentId = EnvironmentId.make("preferences-environment");
@@ -50,6 +50,7 @@ it.effect("MCP preferences cannot enable disabled hosting or excluded ancillary 
     const settings = yield* Settings.ServerSettingsService.pipe(Effect.provide(settingsLayer));
     const dependencies = Layer.mergeAll(
       ThreadCommandExecutor.layer,
+      Layer.mock(ServerConfig.ServerConfig)({ stateDir: process.cwd() }),
       Layer.succeed(McpInvocationContext.McpInvocationContext, {
         environmentId,
         threadId,
@@ -96,6 +97,16 @@ it.effect("MCP preferences cannot enable disabled hosting or excluded ancillary 
     yield* toolkit
       .handle("t3_environment_preferences_update", parameters)
       .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    const capacity = yield* toolkit
+      .handle("t3_environment_read", {})
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    expect(capacity.at(-1)?.result).toMatchObject({
+      machine: {
+        cpuCount: expect.any(Number),
+        memoryTotalGb: expect.any(Number),
+        pressure: { io: expect.any(String) },
+      },
+    });
     expect(patches).toEqual([{ newWorktreesStartFromOrigin: false }]);
     const updated = yield* settings.getSettings;
     expect(updated.newWorktreesStartFromOrigin).toBe(false);

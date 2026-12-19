@@ -1,3 +1,5 @@
+import * as ServerConfig from "../../../config.ts";
+import { Machine } from "../../../resourceTelemetry/localCapacity.ts";
 import {
   BackgroundActivityProfile,
   BackgroundActivityProfileSelection,
@@ -40,14 +42,16 @@ const shared = {
 };
 const EnvironmentReadTool = Tool.make("t3_environment_read", {
   ...shared,
+  dependencies: [...shared.dependencies, ServerConfig.ServerConfig],
   description:
-    "Read this server's identity and preferences. Providers and models: `orchestrator_capabilities`.",
+    "Read this server’s identity, preferences and current machine load before starting parallel work. Use `orchestrator_capabilities` for providers and models.",
   success: Schema.Struct({
     environmentId: ExecutionEnvironmentDescriptor.fields.environmentId,
     label: Schema.String,
     serverVersion: Schema.String,
     platform: ExecutionEnvironmentDescriptor.fields.platform,
     preferences: Schema.Struct(PreferenceFields),
+    machine: Schema.optionalKey(Machine),
   }),
 })
   .annotate(Tool.Readonly, true)
