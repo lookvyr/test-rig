@@ -1,12 +1,14 @@
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  ProjectId,
   ProviderInstanceId,
   ThreadId,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
@@ -21,6 +23,9 @@ it.effect(
     Effect.gen(function* () {
       const threadId = ThreadId.make("render-owner");
       const providerInstanceId = ProviderInstanceId.make("codex");
+      const projectId = ProjectId.make("render-project");
+      let worktreePath: string | null = "/project/worktree";
+      let projectAvailable = true;
       let active = true;
       let runtimeMode: OrchestrationV2ThreadShell["runtimeMode"] = "approval-required";
       const sources: HtmlRender.HtmlRenderSource[] = [];
@@ -28,7 +33,25 @@ it.effect(
       const published: ThreadId[] = [];
       const reference = { attachmentId: "page", title: "Chart", height: 300 };
       const dependencies = Layer.mergeAll(
-        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(ProjectService.ProjectService)({
+          getById: (id) => {
+            expect(id).toBe(projectId);
+            return Effect.succeed(
+              projectAvailable
+                ? Option.some({
+                    id,
+                    title: "Project",
+                    workspaceRoot: "/project/root",
+                    defaultModelSelection: null,
+                    scripts: [],
+                    createdAt: "2026-06-28T00:00:00Z",
+                    updatedAt: "2026-06-28T00:00:00Z",
+                    deletedAt: null,
+                  })
+                : Option.none(),
+            );
+          },
+        }),
         Layer.succeed(McpInvocationContext.McpInvocationContext, {
           environmentId: EnvironmentId.make("environment"),
           threadId,
@@ -44,7 +67,8 @@ it.effect(
               providerInstanceId,
               activeRunId: active ? "run" : null,
               runtimeMode,
-              worktreePath: "/project/worktree",
+              projectId,
+              worktreePath,
               archivedAt: null,
               deletedAt: null,
             } as OrchestrationV2ThreadShell),
@@ -100,6 +124,19 @@ it.effect(
           expect(yield* renderPage({ path })).toMatchObject({ htmlRender: reference });
           expect(sources.at(-1)).toMatchObject({ path, workspaceRoot: "/project/worktree" });
         }
+        worktreePath = null;
+        const projectDocument = "/project/root/report.html";
+        expect(yield* renderPage({ path: projectDocument })).toMatchObject({
+          htmlRender: reference,
+        });
+        expect(sources.at(-1)).toMatchObject({
+          path: projectDocument,
+          workspaceRoot: "/project/root",
+        });
+        projectAvailable = false;
+        expect(yield* renderPage({ path: projectDocument })).toMatchObject({
+          code: "invalid_request",
+        });
         active = false;
         expect(yield* renderPage({ path })).toMatchObject({ code: "parent_not_active" });
       }).pipe(Effect.provide(dependencies));

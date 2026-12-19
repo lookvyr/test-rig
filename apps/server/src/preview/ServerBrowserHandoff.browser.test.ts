@@ -90,15 +90,29 @@ it.live(
         const opened = yield* broker.invoke<PreviewAutomationStatus>({
           scope,
           operation: "open",
-          input: { reuseExistingTab: false, show: false },
+          input: { url, reuseExistingTab: false, show: false },
         });
         const tabId = PreviewTabId.make(opened.tabId!);
+        expect(opened.dialog?.type).toBe("auth");
+        yield* broker.invoke({
+          scope,
+          tabId,
+          operation: "dialog",
+          input: { accept: false, authChallengeId: opened.dialog?.authChallengeId },
+        });
+        yield* broker.invoke({
+          scope,
+          tabId,
+          operation: "waitFor",
+          input: { text: "Sign-in required", timeoutMs: 6000 },
+        });
         yield* broker.invoke({ scope, tabId, operation: "navigate", input: { url } });
         const status = () =>
           broker.invoke<PreviewAutomationStatus>({ scope, tabId, operation: "status", input: {} });
         const pending = yield* status();
         const authChallengeId = pending.dialog?.authChallengeId;
         expect(authChallengeId).toBeTypeOf("string");
+        expect(authChallengeId).not.toBe(opened.dialog?.authChallengeId);
         expect(pending.dialog?.type).toBe("auth");
         const forbidden = yield* broker
           .invoke({ scope, tabId, operation: "dialog", input: { accept: true, authChallengeId } })
