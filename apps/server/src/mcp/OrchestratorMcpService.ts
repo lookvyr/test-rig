@@ -1654,6 +1654,8 @@ const make = Effect.gen(function* () {
         workState,
         hasPendingChildRuns: hasPendingChildRuns(childProjection, childRun),
         providerInstanceId: modelSelection?.instanceId ?? task.providerInstanceId,
+        runtimeMode: childControls.thread.runtimeMode,
+        interactionMode: childControls.thread.interactionMode,
         model: modelSelection?.model ?? task.model,
         executedModel: runExecutedModel(childControls, executionRun),
         options: modelSelection?.options ?? [],
@@ -2744,6 +2746,8 @@ const make = Effect.gen(function* () {
                 creationSource: projection.thread.creationSource,
                 providerInstanceId: target.modelSelection.instanceId,
                 model: target.modelSelection.model,
+                runtimeMode: projection.thread.runtimeMode,
+                interactionMode: projection.thread.interactionMode,
               } satisfies OrchestratorMcpCreatedThread;
             }).pipe(withDispatchModeLimit(scope, parent.thread)),
           { concurrency: 1 },

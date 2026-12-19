@@ -7,6 +7,7 @@ import { CodexSettings } from "@t3tools/contracts";
 import {
   applyPreferredCodexDefaultModel,
   checkCodexProviderStatus,
+  codexSupportedRuntimeModes,
   isLegacyCodexModel,
   mapCodexModelCapabilities,
 } from "./CodexProvider.ts";
@@ -14,6 +15,40 @@ import {
 const settings = Schema.decodeSync(CodexSettings)({});
 
 it.layer(NodeServices.layer)("Codex CLI compatibility", (it) => {
+  it("does not invent restrictions for CLIs without native requirements", () => {
+    assert.isUndefined(codexSupportedRuntimeModes(undefined));
+    assert.isUndefined(codexSupportedRuntimeModes({ requirements: null }));
+    assert.isUndefined(codexSupportedRuntimeModes({ requirements: {} }));
+    assert.isUndefined(codexSupportedRuntimeModes({ requirements: { allowedSandboxModes: [] } }));
+  });
+
+  it.effect.each([
+    [["read-only"], ["approval-required"]],
+    [["workspace-write"], ["auto-accept-edits", "auto"]],
+    [["danger-full-access"], ["full-access"]],
+    [
+      ["read-only", "workspace-write"],
+      ["approval-required", "auto-accept-edits", "auto"],
+    ],
+  ] as const)(
+    "reports native sandbox requirements %j as supported runtime modes",
+    ([allowedSandboxModes, expected]) =>
+      Effect.gen(function* () {
+        const provider = yield* checkCodexProviderStatus(settings, () =>
+          Effect.succeed({
+            version: "0.156.1",
+            account: { account: null, requiresOpenaiAuth: false },
+            models: [],
+            skills: [],
+            supportedRuntimeModes: codexSupportedRuntimeModes({
+              requirements: { allowedSandboxModes },
+            }),
+          }),
+        );
+        assert.deepEqual(provider.supportedRuntimeModes, expected);
+      }),
+  );
+
   const checkVersion = (version: string | undefined, requiresLogin = false) =>
     checkCodexProviderStatus(settings, () =>
       Effect.succeed({

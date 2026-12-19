@@ -22,7 +22,11 @@ import type {
   ServerProviderModel,
   ServerProviderSkill,
 } from "@t3tools/contracts";
-import { PREFERRED_DEFAULT_CODEX_MODELS, ServerSettingsError } from "@t3tools/contracts";
+import {
+  PREFERRED_DEFAULT_CODEX_MODELS,
+  RuntimeMode,
+  ServerSettingsError,
+} from "@t3tools/contracts";
 
 import { createModelCapabilities } from "@t3tools/shared/model";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
@@ -50,6 +54,23 @@ export interface CodexAppServerProviderSnapshot {
   readonly version: string | undefined;
   readonly models: ReadonlyArray<ServerProviderModel>;
   readonly skills: ReadonlyArray<ServerProviderSkill>;
+  readonly supportedRuntimeModes?: ReadonlyArray<RuntimeMode> | undefined;
+}
+
+const CODEX_SANDBOXES = {
+  "approval-required": "read-only",
+  "auto-accept-edits": "workspace-write",
+  auto: "workspace-write",
+  "full-access": "danger-full-access",
+} as const satisfies Record<RuntimeMode, CodexSchema.V2ConfigRequirementsReadResponse__SandboxMode>;
+
+/** Match the native sandbox each mode requests when Codex starts a turn. */
+export function codexSupportedRuntimeModes(
+  response: CodexSchema.V2ConfigRequirementsReadResponse | undefined,
+): ReadonlyArray<RuntimeMode> | undefined {
+  const allowed = response?.requirements?.allowedSandboxModes;
+  if (allowed == null || allowed.length === 0) return undefined;
+  return RuntimeMode.literals.filter((mode) => allowed.includes(CODEX_SANDBOXES[mode]));
 }
 
 const REASONING_EFFORT_LABELS: Readonly<Record<string, string>> = {
@@ -394,12 +415,20 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
     } satisfies CodexAppServerProviderSnapshot;
   }
 
-  const [skillsResponse, models] = yield* Effect.all(
+  const [skillsResponse, models, requirements] = yield* Effect.all(
     [
       client.request("skills/list", {
         cwds: [input.cwd],
       }),
       requestAllCodexModels(client),
+      // Optional on older CLIs. An unavailable requirements probe must not
+      // prevent authentication, model or skill discovery.
+      client.request("configRequirements/read", undefined).pipe(
+        Effect.timeout("1 second"),
+        Effect.catch(() =>
+          Effect.logDebug("Codex config requirements read unavailable.").pipe(Effect.as(undefined)),
+        ),
+      ),
     ],
     { concurrency: "unbounded" },
   );
@@ -411,6 +440,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
       appendCustomCodexModels(models, input.customModels ?? []),
     ),
     skills: parseCodexSkillsListResponse(skillsResponse, input.cwd),
+    supportedRuntimeModes: codexSupportedRuntimeModes(requirements),
   } satisfies CodexAppServerProviderSnapshot;
 });
 
@@ -606,7 +636,10 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
   }
 
   return buildServerProvider({
-    presentation: CODEX_PRESENTATION,
+    presentation:
+      snapshot.supportedRuntimeModes === undefined
+        ? CODEX_PRESENTATION
+        : { ...CODEX_PRESENTATION, supportedRuntimeModes: snapshot.supportedRuntimeModes },
     enabled: codexSettings.enabled,
     checkedAt,
     models: snapshot.models,
