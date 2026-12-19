@@ -35,6 +35,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { ServerConfig } from "./config.ts";
 import { GitManager, type GitBranchPullRequest } from "./git/GitManager.ts";
 import { EffectOutboxV2 } from "./orchestration-v2/EffectOutbox.ts";
+import { PendingSettleScripts } from "./orchestration-v2/PendingSettleScripts.ts";
 import { ProjectStoreV2 } from "./orchestration-v2/ProjectStore.ts";
 import { ProviderSessionManagerV2 } from "./orchestration-v2/ProviderSessionManager.ts";
 import { ThreadManagementService } from "./orchestration-v2/ThreadManagementService.ts";
@@ -45,6 +46,7 @@ import { GitVcsDriver } from "./vcs/GitVcsDriver.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import {
   findCheckoutOwners,
+  worktreeHasActiveThread,
   pathsAtCheckout,
   sharedCheckoutMessage,
 } from "./workspace/worktreeOwners.ts";
@@ -90,26 +92,6 @@ function settleActionStarting(terminal: TerminalSummary, now: number): boolean {
   if (!terminal.terminalId.startsWith("settle-") || terminal.status === "exited") return false;
   const updatedAt = Date.parse(terminal.updatedAt);
   return Number.isNaN(updatedAt) || now - updatedAt < SETTLE_ACTION_GRACE_MS;
-}
-
-export function worktreeHasActiveThread(thread: Thread, now: number): boolean {
-  const messageAt =
-    thread.latestUserMessageAt == null
-      ? -Infinity
-      : DateTime.toEpochMillis(thread.latestUserMessageAt);
-  const turnAt = Math.max(
-    ...[thread.latestRunRequestedAt, thread.latestRunStartedAt, thread.latestRunCompletedAt].map(
-      (at) => (at == null ? -Infinity : DateTime.toEpochMillis(at)),
-    ),
-  );
-  return (
-    (thread.status !== "failed" && messageAt > turnAt && Math.abs(now - messageAt) <= 120_000) ||
-    thread.pendingRuntimeRequest != null ||
-    (thread.pendingBackgroundTasks?.length ?? 0) > 0 ||
-    thread.activityRunStatus != null ||
-    thread.activeRunId != null ||
-    thread.status === "queued"
-  );
 }
 
 /** PR metadata refreshes must not reset the inactivity clock. */
@@ -162,6 +144,7 @@ export class StorageCleanup extends Context.Service<
 
 export const make = Effect.gen(function* () {
   const outbox = yield* EffectOutboxV2;
+  const pendingScripts = yield* PendingSettleScripts;
   const config = yield* ServerConfig;
   const crypto = yield* Crypto.Crypto;
   const settingsService = yield* ServerSettingsService;
@@ -570,7 +553,7 @@ export const make = Effect.gen(function* () {
       const owners = yield* findCheckoutOwners(paths, guarded, snapshot.threads, snapshot.projects);
       if (owners.projectUsesPath || owners.threads.length !== initial.length) return false;
       const isSettled = settledIn(snapshot.threads);
-      return owners.threads.every(
+      const ready = owners.threads.every(
         (thread) =>
           initial.some(
             (original) =>
@@ -585,6 +568,7 @@ export const make = Effect.gen(function* () {
           (thread.snoozedUntil == null || DateTime.toEpochMillis(thread.snoozedUntil) <= now) &&
           branchMatches(thread),
       );
+      return ready && !(yield* pendingScripts.hasWork(initial.map((thread) => thread.id)));
     });
     if (!(yield* eligible)) {
       waitingForWork();

@@ -104,6 +104,7 @@ import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReact
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 import * as ThreadPullRequestService from "./orchestration-v2/ThreadPullRequestService.ts";
 import * as ThreadSettlementService from "./orchestration-v2/ThreadSettlementService.ts";
+import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
 import * as IdleCompactionService from "./orchestration-v2/IdleCompactionService.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
@@ -399,6 +400,7 @@ const RuntimeCoreDependenciesLive = Layer.mergeAll(
         Layer.provide(ProcessRunner.layer),
       ),
     ),
+    Layer.provideMerge(PendingSettleScripts.layer),
     Layer.provideMerge(PersistenceLayerLive),
     Layer.provideMerge(Keybindings.layer),
   )

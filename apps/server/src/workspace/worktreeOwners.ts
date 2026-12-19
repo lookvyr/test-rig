@@ -1,4 +1,10 @@
-import type { OrchestrationProjectShell, TaskFolder, ThreadId } from "@t3tools/contracts";
+import type {
+  OrchestrationProjectShell,
+  OrchestrationV2ThreadShell,
+  TaskFolder,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
@@ -95,3 +101,24 @@ export function hasOtherOwner(
 
 export const sharedCheckoutMessage =
   "Kept the checkout because another thread or project uses it or a folder inside it.";
+
+/** A settlement never overrides active work, including provider background tasks. */
+export function worktreeHasActiveThread(thread: OrchestrationV2ThreadShell, now: number): boolean {
+  const messageAt =
+    thread.latestUserMessageAt == null
+      ? -Infinity
+      : DateTime.toEpochMillis(thread.latestUserMessageAt);
+  const turnAt = Math.max(
+    ...[thread.latestRunRequestedAt, thread.latestRunStartedAt, thread.latestRunCompletedAt].map(
+      (at) => (at == null ? -Infinity : DateTime.toEpochMillis(at)),
+    ),
+  );
+  return (
+    (thread.status !== "failed" && messageAt > turnAt && Math.abs(now - messageAt) <= 120_000) ||
+    thread.pendingRuntimeRequest != null ||
+    (thread.pendingBackgroundTasks?.length ?? 0) > 0 ||
+    thread.activityRunStatus != null ||
+    thread.activeRunId != null ||
+    thread.status === "queued"
+  );
+}

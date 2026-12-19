@@ -22,6 +22,8 @@ import * as ProjectService from "./ProjectService.ts";
 
 export interface ProjectSetupScriptRunnerResultNoScript {
   readonly status: "no-script";
+  /** The settle guard changed while opening the terminal. Retry when safe. */
+  readonly deferred?: true;
 }
 
 export interface ProjectSetupScriptRunnerResultStarted {
@@ -63,6 +65,8 @@ export interface ProjectSetupScriptRunnerInput {
   readonly preferredTerminalId?: string;
   /** `settle` runs the project's on-settle action instead of its setup action. */
   readonly trigger?: "setup" | "settle";
+  /** Revalidate the originating settlement immediately before sending shell input. */
+  readonly beforeSettleWrite?: Effect.Effect<boolean>;
   readonly project?: {
     readonly id: ProjectId;
     readonly workspaceRoot: string;
@@ -436,6 +440,11 @@ export const make = Effect.gen(function* () {
             )
           : undefined;
 
+      if (trigger === "settle" && input.beforeSettleWrite && !(yield* input.beforeSettleWrite)) {
+        unsubscribe?.();
+        yield* terminalManager.closeIdle({ threadId: input.threadId, terminalId });
+        return { status: "no-script", deferred: true } as const;
+      }
       yield* terminalManager
         .write({
           threadId: input.threadId,

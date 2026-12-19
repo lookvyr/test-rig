@@ -225,6 +225,7 @@ it.effect("runs the on-settle action in a fresh terminal that stops on settle", 
     (_input: Parameters<TerminalManager.TerminalManager["Service"]["write"]>[0]) => Effect.void,
   );
   const projectId = ProjectId.make("project:settle-runner");
+  const closeIdle = vi.fn(() => Effect.void);
   const scripts = [
     {
       id: "setup",
@@ -252,6 +253,7 @@ it.effect("runs the on-settle action in a fresh terminal that stops on settle", 
         Layer.mock(TerminalManager.TerminalManager)({
           open,
           write,
+          closeIdle,
           subscribe: () => Effect.succeed(() => undefined),
         }),
         ServerSettings.layerTest({
@@ -290,5 +292,19 @@ it.effect("runs the on-settle action in a fresh terminal that stops on settle", 
     });
     assert.equal(setup.status === "started" && setup.scriptId, "setup");
     assert.equal(open.mock.calls[2]?.[0].stopOnSettle, false);
+    const deferred = yield* runner.runForThread({
+      threadId: "thread-settle",
+      project,
+      worktreePath: "/repo-worktree",
+      trigger: "settle",
+      observeCompletion: {},
+      beforeSettleWrite: Effect.sync(() => {
+        assert.equal(open.mock.calls.length, 4);
+        return false;
+      }),
+    });
+    assert.deepEqual(deferred, { status: "no-script", deferred: true });
+    assert.equal(write.mock.calls.length, 3);
+    assert.equal(closeIdle.mock.calls.length, 1);
   }).pipe(Effect.provide(layer));
 });

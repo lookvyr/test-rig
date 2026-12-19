@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import { EffectOutboxV2 } from "./orchestration-v2/EffectOutbox.ts";
+import { PendingSettleScripts } from "./orchestration-v2/PendingSettleScripts.ts";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -111,6 +112,7 @@ const fixtureWith = (taskFoldersLayer: Layer.Layer<TaskFolders.TaskFolders>) =>
     let afterStop = () => {};
     let sessions: Effect.Success<ProviderSessionManagerV2["Service"]["residencies"]> = [];
     let pendingWorkspaceEffects = false;
+    let pendingScript = false;
     const project = {
       id: ProjectId.make("project-1"),
       title: "Fixture",
@@ -123,6 +125,11 @@ const fixtureWith = (taskFoldersLayer: Layer.Layer<TaskFolders.TaskFolders>) =>
     let projects = [project];
     const layer = Cleanup.layer.pipe(
       Layer.provide(taskFoldersLayer),
+      Layer.provide(
+        Layer.mock(PendingSettleScripts, {
+          hasWork: (ids) => Effect.sync(() => pendingScript && ids.includes(thread.id)),
+        }),
+      ),
       Layer.provide(
         Layer.mock(EffectOutboxV2, {
           hasPendingWorkspaceEffects: () => Effect.sync(() => pendingWorkspaceEffects),
@@ -274,6 +281,9 @@ const fixtureWith = (taskFoldersLayer: Layer.Layer<TaskFolders.TaskFolders>) =>
       start: () => service.start().pipe(Effect.provide(context)),
       pendingEffects: (value: boolean) => {
         pendingWorkspaceEffects = value;
+      },
+      setPendingScript: (value: boolean) => {
+        pendingScript = value;
       },
       residencies: (value: typeof sessions) => {
         sessions = value;
@@ -541,6 +551,21 @@ describe("settled worktree cleanup", () => {
         yield* f.sweep();
         expect(NodeFS.existsSync(f.checkout)).toBe(true);
       }),
+  );
+  it.effect("waits for durable and running settle work before removing the checkout", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      f.setPendingScript(true);
+      yield* f.sweep();
+      expect(NodeFS.existsSync(f.checkout)).toBe(true);
+      f.setPendingScript(false);
+      f.onStop(() => f.setPendingScript(true));
+      yield* f.sweep();
+      expect(NodeFS.existsSync(f.checkout)).toBe(true);
+      f.setPendingScript(false);
+      yield* f.sweep();
+      expect(NodeFS.existsSync(f.checkout)).toBe(false);
+    }),
   );
   it.effect("waits for a running terminal job", () =>
     Effect.gen(function* () {
