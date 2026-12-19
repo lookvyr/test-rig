@@ -3206,7 +3206,7 @@ it.effect(
       assert.equal(replayed.runs.length, 1);
       assert.equal(replayed.messages.length, 1);
       const query = { clientRequestId: input.clientRequestId };
-      const found = yield* service.listThreads(scope, query);
+      const found = yield* service.listThreads(scope, { ...query, statuses: [] });
       assert.deepEqual(
         found.threads.map((thread) => thread.threadId),
         [threadId],
@@ -3216,6 +3216,23 @@ it.effect(
         0,
       );
       assert.equal((yield* service.listThreads({ ...scope, threadId }, query)).total, 0);
+      const otherKey = "launch-in-other-project";
+      const other = yield* launch({
+        title: "Other project",
+        clientRequestId: otherKey,
+        projectId: otherProjectId,
+      });
+      if (!("threadId" in other)) throw new Error("Cross-project launch failed");
+      assert.equal((yield* service.listThreads(scope, { clientRequestId: otherKey })).total, 0);
+      const across = yield* service.listThreads(scope, {
+        clientRequestId: otherKey,
+        allProjects: true,
+        statuses: [],
+      });
+      assert.deepEqual(
+        across.threads.map((thread) => thread.threadId),
+        [other.threadId],
+      );
       assert.include(yield* launch({ ...input, projectId: otherProjectId }), {
         code: "invalid_request",
       });

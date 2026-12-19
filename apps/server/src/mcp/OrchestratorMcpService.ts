@@ -3113,7 +3113,8 @@ const make = Effect.gen(function* () {
               ),
             );
         const nowMs = yield* Clock.currentTimeMillis;
-        const statuses = input.statuses === undefined ? null : new Set(input.statuses);
+        // Clients that populate optional fields often send [] for no filter.
+        const statuses = !input.statuses?.length ? null : new Set(input.statuses);
         const titleContains = input.titleContains?.normalize("NFC").toLocaleLowerCase();
         const filtered = projectThreads
           .filter((thread) => statuses === null || statuses.has(listedThreadStatus(thread)))

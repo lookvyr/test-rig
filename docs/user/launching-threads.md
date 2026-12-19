@@ -2,12 +2,12 @@
 
 ## Choose where work happens
 
-| What you want | What happens |
-| --- | --- |
-| Start another conversation on the branch you are using | **New on branch** opens a fresh draft in the same checkout. Both conversations see the same files, including uncommitted changes. Test Rig checks the live branch first. |
-| Start an independent review | Ask your agent to open a thread for the review and tell you when it finishes. The original conversation stays open. |
-| Keep edits separate | Ask for a fresh worktree. It starts from a commit. Uncommitted changes stay in the original checkout. |
-| Move the current conversation | Ask the agent to hand off this thread to a new worktree. The thread keeps its history and resumes in the new folder. Ask it to pause if you want to inspect the checkout first. |
+| What you want                                          | What happens                                                                                                                                                                    |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Start another conversation on the branch you are using | **New on branch** opens a fresh draft in the same checkout. Both conversations see the same files, including uncommitted changes. Test Rig checks the live branch first.        |
+| Start an independent review                            | Ask your agent to open a thread for the review and tell you when it finishes. The original conversation stays open.                                                             |
+| Keep edits separate                                    | Ask for a fresh worktree. It starts from a commit. Uncommitted changes stay in the original checkout.                                                                           |
+| Move the current conversation                          | Ask the agent to hand off this thread to a new worktree. The thread keeps its history and resumes in the new folder. Ask it to pause if you want to inspect the checkout first. |
 
 Agents can launch independent threads from Auto or Full access outside Plan mode.
 A launch normally inherits the caller's model and permissions. Fast mode requires
@@ -38,8 +38,10 @@ a committed feature branch.
 ```
 
 - Keep the same `clientRequestId` when retrying a lost response from the same
-  caller. `t3_thread_list` accepts that key too. A missing result can mean the
-  request is still in progress. Use a fresh key for different work.
+  caller. `t3_thread_list` accepts that key too. For a launch in Scratch or
+  another project, include `allProjects: true` or the destination `projectId`
+  in the lookup. A missing result can mean the request is still in progress.
+  Use a fresh key for different work.
 - `notifyOnCompletion` queues a status message after the first run and its
   delegated work finish. This is best effort for 24 hours. A restart may drop
   the notice, and stopping or archiving the caller can suppress it. The
