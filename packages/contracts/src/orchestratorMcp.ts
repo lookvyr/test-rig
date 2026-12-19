@@ -36,7 +36,7 @@ import {
   ThreadPullRequestKey,
   ThreadPullRequestLinkSource,
 } from "./threadPullRequest.ts";
-import { secretRequestPageUrl } from "./secretRequest.ts";
+import { SecretRequestFields, secretRequestPageUrl } from "./secretRequest.ts";
 import { ThreadTitleRegeneration } from "./threadTitle.ts";
 import {
   OrchestrationV2Actor,
@@ -902,6 +902,10 @@ export const OrchestratorMcpRequestSecretInput = Schema.Struct({
   delivery: Schema.optional(Schema.Literals(["secretRef", "file"])).annotate({
     description: "secretRef (default) for a Test Rig tool; file for a command.",
   }),
+  fields: Schema.optional(SecretRequestFields).annotate({
+    description:
+      "Collect up to eight related values together. Each supplied field is delivered as a private file in files, indexed by name.",
+  }),
   value: Schema.optional(PastedSecretValue).annotate({
     description: "Pasted in this thread; no card.",
   }),
@@ -927,6 +931,12 @@ export const OrchestratorMcpRequestSecretResult = Schema.Union([
     file: Schema.String.annotate({
       description:
         "Owner-only file with the value. Read it inside commands and never print it. Deleted after 24 hours.",
+    }),
+  }),
+  Schema.Struct({
+    status: Schema.Literal("saved"),
+    files: Schema.Record(Schema.String, Schema.String).annotate({
+      description: "One owner-only file per supplied field. Never print its contents.",
     }),
   }),
   Schema.Struct({

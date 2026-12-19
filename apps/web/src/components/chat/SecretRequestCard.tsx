@@ -13,6 +13,7 @@ import {
 import {
   secretRequestPageUrl,
   type EnvironmentId,
+  type SecretRequestAnswerInput,
   type OrchestrationV2ProjectedTurnItem,
 } from "@t3tools/contracts";
 import { CheckIcon, ExternalLinkIcon, LockIcon, MinusIcon, ShieldCheckIcon } from "lucide-react";
@@ -55,7 +56,13 @@ export function SecretRequestCard(props: {
       />
     );
   }
-  return <PendingSecretRequestForm environmentId={props.environmentId} item={item} />;
+  return (
+    <PendingSecretRequestForm
+      key={JSON.stringify([props.environmentId, item.threadId, item.id])}
+      environmentId={props.environmentId}
+      item={item}
+    />
+  );
 }
 
 function PendingSecretRequestForm(props: {
@@ -73,6 +80,7 @@ function PendingSecretRequestForm(props: {
     reportDefect: false,
   });
   const [secret, setSecret] = useState("");
+  const [values, setValues] = useState<Readonly<Record<string, string>>>({});
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Enter then a click can both run before a re-render; this guard is synchronous.
@@ -80,9 +88,7 @@ function PendingSecretRequestForm(props: {
   // Only http(s) pages with a host: the agent chose this link.
   const page = item.url === undefined ? null : secretRequestPageUrl(item.url);
 
-  const send = async (
-    reply: { readonly type: "save"; readonly secret: string } | { readonly type: "decline" },
-  ) => {
+  const send = async (reply: SecretRequestAnswerInput["answer"]) => {
     const input = secretRequestAnswerInput(item, reply);
     if (input === null || inFlight.current) return;
     inFlight.current = true;
@@ -95,6 +101,7 @@ function PendingSecretRequestForm(props: {
     if (result._tag === "Success") {
       // The card switches to its answered row once the item updates.
       setSecret("");
+      setValues({});
       return;
     }
     if (!isAtomCommandInterrupted(result)) {
@@ -102,16 +109,35 @@ function PendingSecretRequestForm(props: {
     }
   };
 
+  const reply: SecretRequestAnswerInput["answer"] =
+    item.fields === undefined ? { type: "save", secret } : { type: "save", values };
+  const canSave = secretRequestAnswerInput(item, reply) !== null;
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    void send({ type: "save", secret });
+    void send(reply);
   };
 
-  // Same hierarchy as a chat card: what is asked, why, the field, then the
-  // promise about where the value goes.
+  const inputProps = {
+    autoComplete: "off",
+    autoCorrect: "off",
+    autoCapitalize: "off",
+    spellCheck: false,
+    "data-1p-ignore": true,
+    "data-lpignore": "true",
+    "data-bwignore": true,
+    disabled: submitting,
+    "aria-invalid": error !== null || undefined,
+    "aria-describedby": error !== null ? `${privacyId} ${errorId}` : privacyId,
+  } as const;
+  const save = (
+    <Button type="submit" disabled={submitting || !canSave}>
+      Save privately
+    </Button>
+  );
   return (
     <form
       data-v2-item-type={item.type}
+      aria-label={item.label}
       className="flex min-w-0 flex-col gap-3 rounded-xl border border-border/60 bg-card p-4"
       onSubmit={onSubmit}
       autoComplete="off"
@@ -119,14 +145,18 @@ function PendingSecretRequestForm(props: {
       // follows lands here rather than with the composer.
       onPointerDown={(event) => {
         if (!(event.target instanceof HTMLElement)) return;
-        if (event.target.closest("input, button, a")) return;
+        if (event.target.closest("input, button, a, label")) return;
         document.getElementById(inputId)?.focus();
       }}
     >
       <div className="flex min-w-0 flex-col gap-1">
-        <label htmlFor={inputId} className="text-sm font-medium text-foreground">
-          {item.label}
-        </label>
+        {item.fields === undefined ? (
+          <label htmlFor={inputId} className="text-sm font-medium text-foreground">
+            {item.label}
+          </label>
+        ) : (
+          <p className="text-sm font-medium text-foreground">{item.label}</p>
+        )}
         {item.reason.trim() ? <p className="text-sm text-muted-foreground">{item.reason}</p> : null}
       </div>
       {page !== null ? (
@@ -142,31 +172,52 @@ function PendingSecretRequestForm(props: {
           <p className="font-mono text-xs wrap-anywhere text-muted-foreground">{page.href}</p>
         </div>
       ) : null}
-      <div className="flex min-w-0 items-center gap-2">
-        <div className="min-w-0 flex-1">
-          <Input
-            id={inputId}
-            type="password"
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            // Password managers otherwise offer to save or fill this field.
-            data-1p-ignore
-            data-lpignore="true"
-            data-bwignore
-            placeholder={item.placeholder ?? SECRET_REQUEST_DEFAULT_PLACEHOLDER}
-            value={secret}
-            disabled={submitting}
-            aria-invalid={error !== null || undefined}
-            aria-describedby={error !== null ? `${privacyId} ${errorId}` : privacyId}
-            onChange={(event) => setSecret(event.currentTarget.value)}
-          />
+      {item.fields === undefined ? (
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <Input
+              {...inputProps}
+              id={inputId}
+              type="password"
+              placeholder={item.placeholder ?? SECRET_REQUEST_DEFAULT_PLACEHOLDER}
+              value={secret}
+              onChange={(event) => setSecret(event.currentTarget.value)}
+            />
+          </div>
+          {save}
         </div>
-        <Button type="submit" disabled={submitting || secret.length === 0}>
-          Save privately
-        </Button>
-      </div>
+      ) : (
+        <>
+          {item.fields.map((field, index) => {
+            const id = index === 0 ? inputId : `${inputId}-${index}`;
+            return (
+              <div key={field.name} className="flex min-w-0 flex-col gap-1.5">
+                <label className="text-sm font-medium text-foreground" htmlFor={id}>
+                  {field.label}
+                  {field.optional ? (
+                    <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                      Optional
+                    </span>
+                  ) : null}
+                </label>
+                <Input
+                  {...inputProps}
+                  id={id}
+                  type={field.secret === false ? "text" : "password"}
+                  placeholder={field.placeholder}
+                  required={!field.optional}
+                  value={Object.hasOwn(values, field.name) ? (values[field.name] ?? "") : ""}
+                  onChange={(event) => {
+                    const value = event.currentTarget.value;
+                    setValues((previous) => ({ ...previous, [field.name]: value }));
+                  }}
+                />
+              </div>
+            );
+          })}
+          <div className="flex justify-end">{save}</div>
+        </>
+      )}
       {error !== null ? (
         <p id={errorId} role="alert" className="text-xs text-destructive">
           {error}

@@ -1193,3 +1193,57 @@ it.effect.each(["orphan", "held", "native"] as const)(
       assert.isTrue(parent.runs[0]?.delegatedCompletion?.delivery == null);
     }).pipe(Effect.provide(testLayer)),
 );
+
+it.effect(
+  "Stop closes pending private fields and refuses a late answer in the superseded run",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("thread:grouped-private-card");
+      yield* createWatchingThread(threadId, 4);
+      yield* send(threadId, "Prepare the command", "start_immediately");
+      const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const card = {
+        type: "secret_request.record" as const,
+        threadId,
+        runId: run.id,
+        nodeId: run.rootNodeId!,
+        turnItemId: TurnItemId.make("item:private-card"),
+        label: "Command inputs",
+        reason: "Sign in",
+        delivery: "file" as const,
+        fields: [
+          { name: "account", label: "Account", secret: false },
+          { name: "token", label: "Token" },
+        ],
+      };
+      yield* orchestrator.dispatch({
+        ...card,
+        commandId: CommandId.make("card:pending"),
+        secretStatus: "pending",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        threadId,
+        commandId: CommandId.make("card:stop"),
+      });
+      const stopped = yield* orchestrator.getThreadProjection(threadId);
+      const item = stopped.turnItems.find((row) => row.id === card.turnItemId);
+      assert.deepInclude(item, {
+        fields: card.fields,
+        secretStatus: "cancelled",
+        status: "cancelled",
+      });
+      assert.isTrue(
+        Exit.isFailure(
+          yield* Effect.exit(
+            orchestrator.dispatch({
+              ...card,
+              commandId: CommandId.make("card:late-answer"),
+              secretStatus: "saved",
+            }),
+          ),
+        ),
+      );
+    }).pipe(Effect.provide(testLayer)),
+);

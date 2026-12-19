@@ -73,3 +73,27 @@ describe("secretRequestFailureMessage", () => {
     expect(secretRequestFailureMessage(undefined)).toBe("Could not answer the request. Try again.");
   });
 });
+
+it("builds a private request with only answered fields and preserves whitespace", () => {
+  const grouped = {
+    ...item,
+    delivery: "file" as const,
+    fields: [
+      { name: "login", label: "Login", secret: false },
+      { name: "key", label: "Key" },
+      { name: "otp", label: "OTP", optional: true },
+    ],
+  };
+  const save = (values: Record<string, string>) =>
+    secretRequestAnswerInput(grouped, { type: "save", values });
+  expect(save({ login: "me" })).toBeNull();
+  expect(save({ login: "me", key: "k", unexpected: "x" })).toBeNull();
+  expect(save({ login: "me", key: " k ", otp: "" })?.answer).toEqual({
+    type: "save",
+    values: { login: "me", key: " k " },
+  });
+  expect(secretRequestAnswerInput(grouped, { type: "save", secret: "one" })).toBeNull();
+  expect(secretRequestAnswerInput(grouped, { type: "decline" })?.answer).toEqual({
+    type: "decline",
+  });
+});

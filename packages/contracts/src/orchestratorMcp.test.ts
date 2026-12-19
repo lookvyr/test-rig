@@ -333,3 +333,23 @@ describe("spawned thread runtime modes", () => {
     ).toBe(runtimeMode);
   });
 });
+
+it("accepts at most eight unique identifier names for grouped secret fields", () => {
+  const input = { label: "Sign in", reason: "Authenticate the command." };
+  const fields = Array.from({ length: 8 }, (_, index) => ({
+    name: `field_${index}`,
+    label: `Field ${index}`,
+    secret: index > 0,
+    optional: index === 7,
+  }));
+  expect(decodeRequestSecretInput({ ...input, fields }).fields).toEqual(fields);
+  for (const bad of [
+    [],
+    [fields[0], fields[0]],
+    [...fields, { name: "extra", label: "More" }],
+    [{ name: "../bad", label: "Path" }],
+    [{ name: "a".repeat(33), label: "Long" }],
+  ]) {
+    expect(() => decodeRequestSecretInput({ ...input, fields: bad })).toThrow();
+  }
+});

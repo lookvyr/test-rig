@@ -121,7 +121,9 @@ const withService = <A, E>(
         getThreadRecords: () =>
           Effect.succeed({
             thread: { projectId },
-            runs: [{ id: "run-1", status: options.runStatus ?? "running" }],
+            runs: [
+              { id: "run-1", rootNodeId: "node-root", status: options.runStatus ?? "running" },
+            ],
             turnItems: [
               {
                 id: turnItemId,

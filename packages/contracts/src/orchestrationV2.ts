@@ -1,4 +1,5 @@
 import { ProjectIconOverride } from "./project.ts";
+import { SecretRequestFields } from "./secretRequest.ts";
 import { OrchestrationThreadShell, ThreadPullRequestAssociation } from "./orchestration.ts";
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { WorktreeMcpHandoffResult } from "./worktreeMcp.ts";
@@ -1774,6 +1775,7 @@ const OrchestrationV2SecretRequestFields = {
   url: Schema.optional(Schema.String),
   placeholder: Schema.optional(Schema.String),
   delivery: Schema.optional(OrchestrationV2SecretRequestDelivery),
+  fields: Schema.optional(SecretRequestFields),
   secretStatus: OrchestrationV2SecretRequestStatus,
 } as const;
 
@@ -3740,6 +3742,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     url: Schema.optional(Schema.String),
     placeholder: Schema.optional(Schema.String),
     delivery: Schema.optional(OrchestrationV2SecretRequestDelivery),
+    fields: Schema.optional(SecretRequestFields),
     secretStatus: OrchestrationV2SecretRequestStatus,
   }),
   /**

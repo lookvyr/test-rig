@@ -2310,6 +2310,16 @@ const make = Effect.gen(function* () {
             "Asking for a secret requires an active run owned by this MCP provider session.",
           );
         }
+        if (
+          input.fields !== undefined &&
+          (input.value !== undefined || input.delivery === "secretRef")
+        ) {
+          return yield* failure(
+            "invalid_request",
+            "Grouped inputs require file delivery. Omit value and secretRef.",
+          );
+        }
+        const delivery = input.fields === undefined ? input.delivery : "file";
         // A secret the user already pasted needs no card: it goes straight to a file.
         if (input.value !== undefined) {
           if (input.delivery === "secretRef") {
@@ -2331,9 +2341,8 @@ const make = Effect.gen(function* () {
         }
         const runId = run.id;
         const nodeId = run.rootNodeId;
-        const key = yield* requestKey(input.clientRequestId);
-        // Turn item ids are global; scope the key to this thread. A retry with
-        // the same clientRequestId finds this card, answered or not.
+        const key = `${runId}:${nodeId}:${yield* requestKey(input.clientRequestId)}`;
+        // A retry may find its card only in this thread and this run attempt.
         const turnItemId = TurnItemId.make(
           `turn-item:secret-request:${stablePart(threadId)}:${stablePart(key)}`,
         );
@@ -2354,7 +2363,8 @@ const make = Effect.gen(function* () {
               reason: input.reason,
               ...(input.url === undefined ? {} : { url: input.url }),
               ...(input.placeholder === undefined ? {} : { placeholder: input.placeholder }),
-              ...(input.delivery === "file" ? { delivery: "file" as const } : {}),
+              ...(delivery === "file" ? { delivery: "file" as const } : {}),
+              ...(input.fields === undefined ? {} : { fields: input.fields }),
               secretStatus,
             })
             .pipe(
@@ -2365,24 +2375,21 @@ const make = Effect.gen(function* () {
                 ),
               ),
             );
-        yield* record("pending");
         // Only this call can hand the agent its ref, so the card must not
         // outlive it: a timeout, a failed wait or an aborted call closes it as
         // cancelled. If even that fails, the server still refuses an answer
         // once the run ends, and an unused value expires.
         const closeCard = record("cancelled").pipe(
-          Effect.catch((error) =>
-            Effect.logWarning("Could not close a secret request card", { error: error.message }),
-          ),
+          Effect.catch(() => Effect.logWarning("Could not close a secret request card")),
         );
 
         // The user answers the card (secrets.answerRequest), or it ends with
         // the run; poll it like a delegated task.
-        const answered = yield* Effect.gen(function* () {
+        const poll = Effect.gen(function* () {
           while (true) {
             const projection = yield* threadManagement
               .getThreadRecords(threadId, ["runs", "turnItems"], {
-                turnItemTypes: ["secret_request"],
+                turnItemTypes: ["secret_request", "run_interrupt_request"],
                 messageRoles: [],
               })
               .pipe(
@@ -2394,16 +2401,23 @@ const make = Effect.gen(function* () {
                 ),
               );
             const item = projection.turnItems.find((candidate) => candidate.id === turnItemId);
-            if (item?.type === "secret_request" && item.secretStatus !== "pending") {
-              return item.secretStatus;
-            }
             const current = projection.runs.find((candidate) => candidate.id === runId);
             if (
               current === undefined ||
-              ThreadManagementService.isTerminalRunStatus(current.status)
+              current.rootNodeId !== nodeId ||
+              current.providerInstanceId !== scope.providerInstanceId ||
+              ThreadManagementService.isTerminalRunStatus(current.status) ||
+              projection.thread.archivedAt != null ||
+              projection.thread.deletedAt != null ||
+              projection.turnItems.some(
+                (row) => row.type === "run_interrupt_request" && row.runId === runId,
+              )
             ) {
               yield* record("cancelled");
               return "cancelled" as const;
+            }
+            if (item?.type === "secret_request" && item.secretStatus !== "pending") {
+              return item.secretStatus;
             }
             yield* Effect.sleep(Duration.millis(500));
           }
@@ -2416,9 +2430,14 @@ const make = Effect.gen(function* () {
               ),
             ),
           ),
-          Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : closeCard)),
         );
-        if (Option.isNone(answered)) yield* closeCard;
+        // Register cleanup before the pending card becomes visible.
+        const answered = yield* Effect.acquireUseRelease(
+          record("pending"),
+          () => poll,
+          (_receipt, exit) =>
+            Exit.isSuccess(exit) && Option.isSome(exit.value) ? Effect.void : closeCard,
+        );
         // An answer that raced the timeout still wins: the card is answered once.
         const status = Option.isSome(answered)
           ? answered.value
@@ -2439,7 +2458,13 @@ const make = Effect.gen(function* () {
               );
         yield* Effect.annotateCurrentSpan({ "secret_request.status": status });
         if (status !== "saved") return { status, note: SECRET_REQUEST_UNSAVED_NOTE[status] };
-        if (input.delivery === "file") {
+        if (input.fields !== undefined) {
+          const files = yield* secretRequests
+            .saveToFiles({ threadId, turnItemId })
+            .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
+          return { status, files };
+        }
+        if (delivery === "file") {
           const file = yield* secretRequests
             .saveToFile({ threadId, turnItemId })
             .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));

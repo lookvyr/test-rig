@@ -15,6 +15,32 @@ consumption returns a value. Answers, consumption, and expiry cleanup share a
 lock; saves use the store's atomic replacement. Files inherit the existing
 permission-protected plaintext storage (0700 directory, 0600 files), not encryption.
 
+## Grouped command inputs
+
+Use `fields` on `request_secret` to collect up to eight related command inputs
+in one card. Each field has a unique `name` and a label. Inputs are masked by
+default. Set `secret` to `false` to make an entry such as a username visible
+while typing. Every entry still uses the private RPC. A blank optional input
+is omitted, and at least one value must be supplied. Whitespace is preserved.
+
+Grouped requests imply file delivery. They cannot include a pasted `value`
+or request a `secretRef`. The result's `files` map contains one owner-only path
+per submitted field name. Read each file inside the command and keep its
+contents out of command output and logs.
+
+The server stores an answer together in one atomic write and checks the
+owning run and root node before accepting or delivering it. It removes the
+stored copy after writing the group's files. If delivery fails partway,
+the server removes the newly written files so a retry uses the intact
+submission. A retry in the same attempt recovers the same paths while the
+files remain available. The file sweep runs at startup and hourly, so
+deletion can follow the 24-hour expiry by up to one hour of server uptime.
+
+Declining, stopping, or replacing the requesting attempt closes the card.
+A manual steer also closes the active request. Automatic notifications
+leave it open. A cancelled call or a timeout ends the wait and closes an
+unanswered card.
+
 ## File delivery and pasted values
 
 Ported from upstream T3. A card with `delivery: "file"` tells the user that the

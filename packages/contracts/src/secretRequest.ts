@@ -1,7 +1,7 @@
 import { privatePayload } from "./privatePayload.ts";
 import * as Schema from "effect/Schema";
 
-import { ThreadId, TurnItemId } from "./baseSchemas.ts";
+import { ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
 
 /** The page a secret request links to, when it is an http(s) URL with a host. */
 export function secretRequestPageUrl(value: string): URL | null {
@@ -11,6 +11,46 @@ export function secretRequestPageUrl(value: string): URL | null {
   } catch {
     return null;
   }
+}
+
+/** Metadata only. Field names identify the separate owner-only files. */
+export const SecretRequestFields = Schema.Array(
+  Schema.Struct({
+    name: TrimmedNonEmptyString.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9_]{0,31}$/)),
+    label: TrimmedNonEmptyString,
+    placeholder: Schema.optional(TrimmedNonEmptyString),
+    secret: Schema.optional(Schema.Boolean).annotate({
+      description: "Set false for visible text such as an email address.",
+    }),
+    optional: Schema.optional(Schema.Boolean).annotate({
+      description: "An optional value left blank has no entry in files.",
+    }),
+  }),
+)
+  .check(Schema.isMinLength(1), Schema.isMaxLength(8))
+  .check(
+    Schema.makeFilter((fields) =>
+      new Set(fields.map((field) => field.name)).size === fields.length
+        ? true
+        : "Field names must be unique.",
+    ),
+  );
+export type SecretRequestFields = typeof SecretRequestFields.Type;
+
+/** Preserve passwords verbatim. Only optional blanks may be omitted. */
+export function secretRequestValues(
+  fields: SecretRequestFields,
+  values: Readonly<Record<string, string>>,
+) {
+  if (Object.keys(values).some((name) => !fields.some((field) => field.name === name)))
+    return undefined;
+  const entries: Array<readonly [string, string]> = [];
+  for (const field of fields) {
+    const value = Object.hasOwn(values, field.name) ? values[field.name] : undefined;
+    if (value !== undefined && value.length > 0) entries.push([field.name, value]);
+    else if (field.optional !== true) return undefined;
+  }
+  return entries.length === 0 ? undefined : Object.fromEntries(entries);
 }
 
 /**
@@ -26,6 +66,10 @@ export const SecretRequestAnswerInput = privatePayload(
         type: Schema.Literal("save"),
         secret: Schema.String.check(Schema.isNonEmpty()),
       }),
+      Schema.Struct({
+        type: Schema.Literal("save"),
+        values: Schema.Record(Schema.String, Schema.String),
+      }),
       Schema.Struct({ type: Schema.Literal("decline") }),
     ]),
   }),
@@ -35,6 +79,7 @@ export type SecretRequestAnswerInput = typeof SecretRequestAnswerInput.Type;
 const SECRET_REQUEST_FAILURE_MESSAGES = {
   entry_failed:
     "Could not enter the private value. Check the tab and field, then request the value again.",
+  invalid_fields: "Check the requested fields and complete each required value.",
   load_failed: "Could not load the secret request.",
   not_found: "This secret request no longer exists.",
   already_answered: "This secret request was already answered.",

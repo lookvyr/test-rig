@@ -4472,6 +4472,51 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
+  const dismissPendingSecretRequests = Effect.fn("Orchestrator.dismissPendingSecretRequests")(
+    function* (input: {
+      readonly command: Extract<
+        OrchestrationV2ServerCommand,
+        {
+          readonly type:
+            | "message.dispatch"
+            | "queued-message.promote-to-steer"
+            | "run.interrupt"
+            | "thread.stop";
+        }
+      >;
+      readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
+      readonly run: OrchestrationV2Run;
+      readonly now: DateTime.Utc;
+    }) {
+      const pending = yield* projectionStore
+        .getThreadRecords(input.command.threadId, ["turnItems"], {
+          turnItemTypes: ["secret_request"],
+          turnItemRunId: input.run.id,
+          turnItemStatuses: ["waiting"],
+        })
+        .pipe(mapDispatchError(input.command));
+      const emitEvent = emit(input.events, input.command);
+      for (const item of pending.turnItems) {
+        if (item.type !== "secret_request" || item.secretStatus !== "pending") continue;
+        yield* emitEvent({
+          type: "turn-item.updated",
+          threadId: input.command.threadId,
+          runId: input.run.id,
+          ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+          providerInstanceId: input.run.providerInstanceId,
+          occurredAt: input.now,
+          payload: {
+            ...item,
+            status: "cancelled",
+            secretStatus: "cancelled",
+            completedAt: input.now,
+            updatedAt: input.now,
+          },
+        });
+      }
+    },
+  );
+
   const dispatchSteerIntoRun = (input: {
     readonly command: Extract<
       OrchestrationV2Command,
@@ -4794,6 +4839,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             },
           });
         }
+        // A user's steer supersedes a waiting prompt. Provider and scheduled
+        // notifications must leave the private form available.
+        if (
+          input.createdBy === "user" &&
+          input.scheduledTaskId === undefined &&
+          input.delegatedCompletion === undefined &&
+          input.notification === undefined
+        )
+          yield* dismissPendingSecretRequests({
+            command: input.command,
+            events: input.events,
+            run: targetRun,
+            now,
+          });
         yield* appendSteeringMessage({
           runId: targetRun.id,
           nodeId: rootNodeId,
@@ -5206,6 +5265,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: input.modelSelection.instanceId,
         occurredAt: now,
         payload: ensuredCheckpointScope,
+      });
+      yield* dismissPendingSecretRequests({
+        command: input.command,
+        events: input.events,
+        run: targetRun,
+        now,
       });
       yield* appendSteeringMessage({
         runId: targetRun.id,
@@ -8280,7 +8345,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .getThreadRecords(
           command.threadId,
           ["runs", "nodes", "turnItems", "attempts", "providerTurns"],
-          { turnItemTypes: ["secret_request"], messageRoles: [] },
+          { turnItemTypes: ["secret_request", "run_interrupt_request"], messageRoles: [] },
         )
         .pipe(
           Effect.mapError(
@@ -8288,14 +8353,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         );
       const run = projection.runs.find((candidate) => candidate.id === command.runId);
-      if (run === undefined || run.rootNodeId !== command.nodeId) {
+      const existing = projection.turnItems.find((item) => item.id === command.turnItemId);
+      const closing = command.secretStatus === "cancelled" && existing?.nodeId === command.nodeId;
+      if (
+        run === undefined ||
+        (!closing &&
+          (run.rootNodeId !== command.nodeId ||
+            !isBlockingRun(run) ||
+            projection.thread.archivedAt !== null ||
+            projection.thread.deletedAt !== null ||
+            projection.turnItems.some(
+              (item) => item.type === "run_interrupt_request" && item.runId === run.id,
+            )))
+      ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
           cause: `Node ${command.nodeId} is not the root of run ${command.runId}.`,
         });
       }
-      const existing = projection.turnItems.find((item) => item.id === command.turnItemId);
       if (existing !== undefined && existing.type !== "secret_request") {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -8303,11 +8379,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Turn item ${command.turnItemId} is not a secret request.`,
         });
       }
-      if (existing !== undefined && existing.runId !== command.runId) {
+      if (
+        (existing !== undefined &&
+          (existing.runId !== command.runId || existing.nodeId !== command.nodeId)) ||
+        (existing === undefined && command.secretStatus !== "pending") ||
+        (command.fields !== undefined && command.delivery !== "file")
+      ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: `Secret request ${command.turnItemId} belongs to another run.`,
+          cause: "Secret request ownership or delivery changed.",
         });
       }
       const now = yield* DateTime.now;
@@ -8319,33 +8400,42 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const pending = command.secretStatus === "pending";
       const turnItem: OrchestrationV2TurnItem = unchanged
         ? existing
-        : {
-            id: command.turnItemId,
-            threadId: command.threadId,
-            runId: command.runId,
-            nodeId: command.nodeId,
-            providerThreadId: run.providerThreadId,
-            providerTurnId: providerTurnForRun(projection, run)?.id ?? null,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: existing?.ordinal ?? (yield* nextTurnItemOrdinal(projection)),
-            status: pending
-              ? "waiting"
-              : command.secretStatus === "saved"
-                ? "completed"
-                : "cancelled",
-            title: command.label,
-            startedAt: existing?.startedAt ?? now,
-            completedAt: pending ? null : now,
-            updatedAt: now,
-            type: "secret_request",
-            label: command.label,
-            reason: command.reason,
-            ...(command.url === undefined ? {} : { url: command.url }),
-            ...(command.placeholder === undefined ? {} : { placeholder: command.placeholder }),
-            ...(command.delivery === undefined ? {} : { delivery: command.delivery }),
-            secretStatus: command.secretStatus,
-          };
+        : existing !== undefined
+          ? {
+              ...existing,
+              status: command.secretStatus === "saved" ? "completed" : "cancelled",
+              secretStatus: command.secretStatus,
+              completedAt: now,
+              updatedAt: now,
+            }
+          : {
+              id: command.turnItemId,
+              threadId: command.threadId,
+              runId: command.runId,
+              nodeId: command.nodeId,
+              providerThreadId: run.providerThreadId,
+              providerTurnId: providerTurnForRun(projection, run)?.id ?? null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: yield* nextTurnItemOrdinal(projection),
+              status: pending
+                ? "waiting"
+                : command.secretStatus === "saved"
+                  ? "completed"
+                  : "cancelled",
+              title: command.label,
+              startedAt: now,
+              completedAt: pending ? null : now,
+              updatedAt: now,
+              type: "secret_request",
+              label: command.label,
+              reason: command.reason,
+              ...(command.url === undefined ? {} : { url: command.url }),
+              ...(command.placeholder === undefined ? {} : { placeholder: command.placeholder }),
+              ...(command.delivery === undefined ? {} : { delivery: command.delivery }),
+              ...(command.fields === undefined ? {} : { fields: command.fields }),
+              secretStatus: command.secretStatus,
+            };
       yield* emit(
         events,
         command,
@@ -10353,6 +10443,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               });
             });
 
+      yield* dismissPendingSecretRequests({ command, events, run, now });
       const emitEvent = emit(events, command);
       const interruptRequestItem: OrchestrationV2TurnItem = {
         id: idAllocator.derive.runSignalTurnItem({
@@ -10783,6 +10874,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (executed !== null && !hasLiveRun({ runs: [executed] }))
         reached.set(executed.id, executed);
       for (const run of reached.values()) {
+        yield* dismissPendingSecretRequests({ command, events, run, now });
         yield* markStoppedRun({ command, events, thread: projection.thread, run, now });
       }
       yield* holdStoppedThread({ command, events, projection, cohortRunIds: [], now });

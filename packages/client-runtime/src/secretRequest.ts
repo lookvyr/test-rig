@@ -1,4 +1,8 @@
-import type { OrchestrationV2TurnItem, SecretRequestAnswerInput } from "@t3tools/contracts";
+import {
+  secretRequestValues,
+  type OrchestrationV2TurnItem,
+  type SecretRequestAnswerInput,
+} from "@t3tools/contracts";
 
 export type SecretRequestItem = Extract<
   OrchestrationV2TurnItem,
@@ -10,8 +14,12 @@ export const SECRET_REQUEST_PRIVACY_NOTE = "Kept out of chat; shared with the pa
 /** A `file` request lets the agent's commands read the value, so its card must not promise more. */
 export const SECRET_REQUEST_FILE_PRIVACY_NOTE =
   "Kept out of chat, in a private file this agent's commands can read for 24 hours";
-export const secretRequestPrivacyNote = (item: { readonly delivery?: "file" | undefined }) =>
-  item.delivery === "file" ? SECRET_REQUEST_FILE_PRIVACY_NOTE : SECRET_REQUEST_PRIVACY_NOTE;
+export const secretRequestPrivacyNote = (item: Pick<SecretRequestItem, "delivery" | "fields">) =>
+  item.fields !== undefined
+    ? "Kept out of chat. Each value goes in a private file this agent's commands can read for 24 hours."
+    : item.delivery === "file"
+      ? SECRET_REQUEST_FILE_PRIVACY_NOTE
+      : SECRET_REQUEST_PRIVACY_NOTE;
 export const SECRET_REQUEST_DEFAULT_PLACEHOLDER = "Paste the secret";
 
 /** What a secret request card shows: the form while pending, otherwise a one-line outcome. */
@@ -50,14 +58,19 @@ const PENDING_ELSEWHERE_DISPLAY: SecretRequestDisplay = {
  * thread (a fork) can only be answered where it was asked.
  */
 export function secretRequestDisplay(
-  item: Pick<SecretRequestItem, "secretStatus">,
+  item: Pick<SecretRequestItem, "secretStatus" | "delivery" | "fields">,
   visibility: "local" | "inherited" | "synthetic",
 ): SecretRequestDisplay {
   switch (item.secretStatus) {
     case "pending":
       return visibility === "local" ? PENDING_DISPLAY : PENDING_ELSEWHERE_DISPLAY;
     case "saved":
-      return SAVED_DISPLAY;
+      return item.delivery === "file"
+        ? {
+            ...SAVED_DISPLAY,
+            label: item.fields === undefined ? "Saved privately" : "Saved in private files",
+          }
+        : SAVED_DISPLAY;
     case "declined":
       return DECLINED_DISPLAY;
     case "cancelled":
@@ -70,12 +83,20 @@ export function secretRequestDisplay(
  * since the server rejects it; callers keep Save disabled instead.
  */
 export function secretRequestAnswerInput(
-  item: Pick<SecretRequestItem, "id" | "threadId">,
-  answer: { readonly type: "save"; readonly secret: string } | { readonly type: "decline" },
+  item: Pick<SecretRequestItem, "id" | "threadId" | "fields" | "delivery">,
+  answer: SecretRequestAnswerInput["answer"],
 ): SecretRequestAnswerInput | null {
   if (answer.type === "decline") {
     return { threadId: item.threadId, turnItemId: item.id, answer: { type: "decline" } };
   }
+  if ("values" in answer) {
+    if (item.fields === undefined || item.delivery !== "file") return null;
+    const values = secretRequestValues(item.fields, answer.values);
+    return values === undefined
+      ? null
+      : { threadId: item.threadId, turnItemId: item.id, answer: { type: "save", values } };
+  }
+  if (item.fields !== undefined) return null;
   const secret = answer.secret;
   if (secret.length === 0) return null;
   return { threadId: item.threadId, turnItemId: item.id, answer: { type: "save", secret } };

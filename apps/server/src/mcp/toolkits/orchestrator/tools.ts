@@ -171,7 +171,7 @@ const DeleteScheduledTaskTool = Tool.make("delete_scheduled_task", {
 
 const RequestSecretTool = Tool.make("request_secret", {
   description:
-    'Ask for one secret per single-line card; never combine values. Open it, don\'t offer it. Returns one-use `secretRef` for `preview_type_secret`, or with `delivery: "file"` a file read only in its command, e.g. `adb pair <ip:port> "$(cat <file>)"`. Asked how: call now. Sign-in link: `url`. Pasted secret for a child or script: `value`. Never from an old thread.',
+    'Open a private card for a secret. Use its one-use `secretRef` with `preview_type_secret`. For a command, use `delivery: "file"` or supply `fields` for up to eight related values and read `files` by name. Never print values. Use `url` for sign-in. Use `value` only for a secret already pasted in this conversation.',
   parameters: OrchestratorMcpRequestSecretInput,
   success: OrchestratorMcpRequestSecretResult,
   failure: OrchestratorMcpFailure,

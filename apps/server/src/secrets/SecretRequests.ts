@@ -15,6 +15,8 @@ import {
   CommandId,
   SecretRef,
   SecretRequestError,
+  secretRequestValues,
+  type OrchestrationV2TurnItem,
   type ProjectId,
   type SecretRequestAnswerInput,
   type ThreadId,
@@ -61,8 +63,30 @@ const refFor = (salt: string, threadId: ThreadId, turnItemId: string) =>
 
 /** A ref's value, the project it was entered for, and when it was saved. */
 const StoredSecret = Schema.fromJsonString(
-  Schema.Struct({ projectId: Schema.String, value: Schema.String, savedAt: Schema.Number }),
+  Schema.Union([
+    Schema.Struct({ projectId: Schema.String, value: Schema.String, savedAt: Schema.Number }),
+    // Store the whole group in one atomic operation. A concurrent answer or
+    // interrupted save must never combine fields from two submissions.
+    Schema.Struct({
+      projectId: Schema.String,
+      values: Schema.Record(Schema.String, Schema.String),
+      savedAt: Schema.Number,
+    }),
+  ]),
 );
+
+type SecretCard = Extract<OrchestrationV2TurnItem, { readonly type: "secret_request" }>;
+
+function answerPayload(
+  item: SecretCard,
+  answer: Extract<SecretRequestAnswerInput["answer"], { readonly type: "save" }>,
+) {
+  if (item.fields === undefined)
+    return "secret" in answer && answer.secret.length > 0 ? { value: answer.secret } : undefined;
+  if (item.delivery !== "file" || !("values" in answer)) return undefined;
+  const values = secretRequestValues(item.fields, answer.values);
+  return values === undefined ? undefined : { values };
+}
 const encodeStored = Schema.encodeEffect(StoredSecret);
 const decodeStored = Schema.decodeUnknownOption(StoredSecret);
 
@@ -92,6 +116,11 @@ export class SecretRequests extends Context.Service<
       readonly threadId: ThreadId;
       readonly turnItemId: string;
     }) => Effect.Effect<string, SecretRequestError>;
+    /** Returns only per-field file paths, never a ref to the submitted group. */
+    readonly saveToFiles: (input: {
+      readonly threadId: ThreadId;
+      readonly turnItemId: string;
+    }) => Effect.Effect<Readonly<Record<string, string>>, SecretRequestError>;
     /** Writes a secret the user pasted in chat to an owner-only file and returns its path. */
     readonly savePasted: (input: {
       readonly threadId: ThreadId;
@@ -117,38 +146,58 @@ const make = Effect.gen(function* () {
     yield* store.getOrCreateRandom("secret-request-salt", 32).pipe(Effect.orDie),
   ).toString("hex");
 
+  const liveCard = Effect.fn("SecretRequests.liveCard")(function* (
+    threadId: ThreadId,
+    turnItemId: string,
+  ) {
+    const records = yield* threadManagement
+      .getThreadRecords(threadId, ["runs", "turnItems"], {
+        turnItemTypes: ["secret_request", "run_interrupt_request"],
+        messageRoles: [],
+      })
+      .pipe(Effect.mapError(() => new SecretRequestError({ reason: "load_failed" })));
+    const item = records.turnItems.find((candidate) => candidate.id === turnItemId);
+    if (
+      item?.type !== "secret_request" ||
+      item.threadId !== threadId ||
+      item.runId === null ||
+      item.nodeId === null
+    )
+      return yield* new SecretRequestError({ reason: "not_found" });
+    const run = records.runs.find((candidate) => candidate.id === item.runId);
+    if (
+      run === undefined ||
+      !ThreadManagementService.isActiveRun(run) ||
+      run.rootNodeId !== item.nodeId ||
+      records.thread.archivedAt != null ||
+      records.thread.deletedAt != null ||
+      records.turnItems.some(
+        (row) => row.type === "run_interrupt_request" && row.runId === item.runId,
+      )
+    )
+      return yield* new SecretRequestError({ reason: "agent_stopped" });
+    return { item, projectId: records.thread.projectId, runId: run.id, nodeId: item.nodeId };
+  });
+
   const answer: SecretRequests["Service"]["answer"] = (input) =>
     Effect.gen(function* () {
       yield* Effect.annotateCurrentSpan({
         "orchestration_v2.thread_id": input.threadId,
         "secret_request.answer": input.answer.type,
       });
-      const records = yield* threadManagement
-        .getThreadRecords(input.threadId, ["runs", "turnItems"], {
-          turnItemTypes: ["secret_request"],
-          messageRoles: [],
-        })
-        .pipe(Effect.mapError(() => new SecretRequestError({ reason: "load_failed" })));
-      const item = records.turnItems.find((candidate) => candidate.id === input.turnItemId);
-      if (item?.type !== "secret_request" || item.runId === null || item.nodeId === null) {
-        return yield* new SecretRequestError({ reason: "not_found" });
-      }
-      if (item.secretStatus !== "pending") {
+      const { item, projectId, runId, nodeId } = yield* liveCard(input.threadId, input.turnItemId);
+      if (item.secretStatus !== "pending")
         return yield* new SecretRequestError({ reason: "already_answered" });
-      }
-      // The agent is waiting inside the run that asked; once it has ended,
-      // nobody will ever receive the ref, so a value saved now would be lost.
-      const run = records.runs.find((candidate) => candidate.id === item.runId);
-      if (run === undefined || ThreadManagementService.isTerminalRunStatus(run.status)) {
-        return yield* new SecretRequestError({ reason: "agent_stopped" });
-      }
       // Serialize answers and use the store's atomic replacement, so failed saves can retry.
       if (input.answer.type === "save") {
+        const payload = answerPayload(item, input.answer);
+        if (payload === undefined)
+          return yield* new SecretRequestError({ reason: "invalid_fields" });
         const encoded = yield* encodeStored({
-          projectId: records.thread.projectId,
-          value: input.answer.secret,
+          projectId,
+          ...payload,
           savedAt: yield* Clock.currentTimeMillis,
-        }).pipe(Effect.orDie);
+        }).pipe(Effect.mapError(() => new SecretRequestError({ reason: "store_failed" })));
         yield* store
           .set(storeName(refFor(salt, input.threadId, item.id)), new TextEncoder().encode(encoded))
           .pipe(Effect.mapError(() => new SecretRequestError({ reason: "store_failed" })));
@@ -159,14 +208,15 @@ const make = Effect.gen(function* () {
           type: "secret_request.record",
           commandId: CommandId.make(`secret-request:${item.id}:${secretStatus}`),
           threadId: input.threadId,
-          runId: item.runId,
-          nodeId: item.nodeId,
+          runId,
+          nodeId,
           turnItemId: item.id,
           label: item.label,
           reason: item.reason,
           ...(item.url === undefined ? {} : { url: item.url }),
           ...(item.placeholder === undefined ? {} : { placeholder: item.placeholder }),
           ...(item.delivery === undefined ? {} : { delivery: item.delivery }),
+          ...(item.fields === undefined ? {} : { fields: item.fields }),
           secretStatus,
         })
         .pipe(
@@ -182,24 +232,27 @@ const make = Effect.gen(function* () {
       // A request is answered once: if the agent's wait closed the card between
       // the checks above and this record, the record changed nothing. Nobody
       // will receive the ref, so the value is deleted rather than left to expire.
-      const recorded = yield* threadManagement
-        .getThreadRecords(input.threadId, ["turnItems"], {
-          turnItemTypes: ["secret_request"],
-          messageRoles: [],
-        })
-        .pipe(Effect.mapError(() => new SecretRequestError({ reason: "record_failed" })));
-      const card = recorded.turnItems.find((candidate) => candidate.id === item.id);
+      const { item: card } = yield* liveCard(input.threadId, input.turnItemId).pipe(
+        Effect.tapError(() => removeLogged(storeName(refFor(salt, input.threadId, item.id)))),
+      );
       if (card?.type !== "secret_request" || card.secretStatus !== "saved") {
         yield* removeLogged(storeName(refFor(salt, input.threadId, item.id)));
         return yield* new SecretRequestError({ reason: "agent_stopped" });
       }
-    }).pipe(storageLock.withPermits(1), Effect.withSpan("SecretRequests.answer"));
+    }).pipe(
+      Effect.uninterruptible,
+      storageLock.withPermits(1),
+      Effect.withSpan("SecretRequests.answer"),
+    );
 
   const savedRef: SecretRequests["Service"]["savedRef"] = (input) =>
     Effect.gen(function* () {
       const ref = refFor(salt, input.threadId, input.turnItemId);
       const stored = yield* store.get(storeName(ref)).pipe(Effect.orElseSucceed(Option.none));
-      return Option.map(stored, () => ref);
+      const decoded = Option.flatMap(stored, (bytes) =>
+        decodeStored(new TextDecoder().decode(bytes)),
+      );
+      return Option.isSome(decoded) && "value" in decoded.value ? Option.some(ref) : Option.none();
     });
 
   /** Removes a stored value; a failure is logged, since the value is still on disk. */
@@ -228,7 +281,11 @@ const make = Effect.gen(function* () {
       const decoded = Option.flatMap(stored, (bytes) =>
         decodeStored(new TextDecoder().decode(bytes)),
       );
-      if (Option.isNone(decoded) || decoded.value.projectId !== input.projectId) {
+      if (
+        Option.isNone(decoded) ||
+        !("value" in decoded.value) ||
+        decoded.value.projectId !== input.projectId
+      ) {
         return yield* new SecretRequestError({ reason: "ref_unavailable" });
       }
       if ((yield* Clock.currentTimeMillis) - decoded.value.savedAt > SECRET_REF_TTL_MS) {
@@ -253,7 +310,11 @@ const make = Effect.gen(function* () {
       const decoded = Option.flatMap(stored, (bytes) =>
         decodeStored(new TextDecoder().decode(bytes)),
       );
-      if (Option.isNone(decoded) || decoded.value.projectId !== input.projectId) {
+      if (
+        Option.isNone(decoded) ||
+        !("value" in decoded.value) ||
+        decoded.value.projectId !== input.projectId
+      ) {
         return yield* new SecretRequestError({ reason: "ref_unavailable" });
       }
       if ((yield* Clock.currentTimeMillis) - decoded.value.savedAt > SECRET_REF_TTL_MS) {
@@ -273,6 +334,7 @@ const make = Effect.gen(function* () {
         fileSystem.writeFile(partial, new TextEncoder().encode(value), { flag: "wx", mode: 0o600 }),
       ),
       Effect.andThen(fileSystem.rename(partial, file)),
+      Effect.onError(() => fileSystem.remove(partial, { force: true }).pipe(Effect.ignore)),
       Effect.mapError(() => new SecretRequestError({ reason: "store_failed" })),
     );
   };
@@ -293,6 +355,7 @@ const make = Effect.gen(function* () {
       if (
         item?.type !== "secret_request" ||
         item.secretStatus !== "saved" ||
+        item.fields !== undefined ||
         item.delivery !== "file"
       ) {
         return yield* new SecretRequestError({ reason: "not_a_file_request" });
@@ -312,6 +375,104 @@ const make = Effect.gen(function* () {
       yield* writeSecretFile(file, value);
       return yield* removeStored;
     }).pipe(storageLock.withPermits(1), Effect.withSpan("SecretRequests.saveToFile"));
+
+  const saveToFiles: SecretRequests["Service"]["saveToFiles"] = Effect.fn(
+    "SecretRequests.saveToFiles",
+  )(
+    function* (input) {
+      const { threadId, turnItemId } = input;
+      const ref = refFor(salt, threadId, turnItemId);
+      const name = storeName(ref);
+      const { item, projectId } = yield* liveCard(threadId, turnItemId).pipe(
+        Effect.tapError((error) =>
+          error.reason === "agent_stopped" ? removeLogged(name) : Effect.void,
+        ),
+      );
+      if (item.secretStatus !== "saved" || item.delivery !== "file" || item.fields === undefined)
+        return yield* new SecretRequestError({ reason: "not_a_file_request" });
+      const stored = yield* store
+        .get(name)
+        .pipe(Effect.mapError(() => new SecretRequestError({ reason: "read_failed" })));
+      const decoded = Option.flatMap(stored, (bytes) =>
+        decodeStored(new TextDecoder().decode(bytes)),
+      );
+      const now = yield* Clock.currentTimeMillis;
+      let values: Readonly<Record<string, string>> | undefined;
+      if (Option.isSome(stored)) {
+        if (
+          Option.isNone(decoded) ||
+          !("values" in decoded.value) ||
+          decoded.value.projectId !== projectId
+        )
+          return yield* new SecretRequestError({ reason: "ref_unavailable" });
+        if (now - decoded.value.savedAt > SECRET_REF_TTL_MS) {
+          yield* removeLogged(name);
+          return yield* new SecretRequestError({ reason: "ref_expired" });
+        }
+        values = secretRequestValues(item.fields, decoded.value.values);
+        if (values === undefined)
+          return yield* new SecretRequestError({ reason: "invalid_fields" });
+      }
+      const files: Array<readonly [string, string]> = [];
+      const created: string[] = [];
+      const fields = item.fields;
+      return yield* Effect.gen(function* () {
+        for (const field of fields) {
+          if (values !== undefined && !Object.hasOwn(values, field.name)) continue;
+          // HMAC names ensure a model-provided label is never used as a path.
+          const fileRef = refFor(salt, threadId, `field\u0000${turnItemId}\u0000${field.name}`);
+          const file = path.join(filesDir, fileRef.slice(SECRET_REF_PREFIX.length));
+          if (values !== undefined) {
+            const value = values[field.name];
+            if (value === undefined)
+              return yield* new SecretRequestError({ reason: "invalid_fields" });
+            yield* writeSecretFile(file, value);
+            created.push(file);
+          } else {
+            // A retry can only recover the original files while they are live.
+            if (!(yield* fileExists(file))) {
+              if (field.optional === true) continue;
+              return yield* new SecretRequestError({ reason: "ref_unavailable" });
+            }
+            const stat = yield* fileSystem
+              .stat(file)
+              .pipe(Effect.mapError(() => new SecretRequestError({ reason: "read_failed" })));
+            if (
+              stat.type !== "File" ||
+              !Option.exists(stat.mtime, (time) => now - time.getTime() <= SECRET_REF_TTL_MS)
+            )
+              return yield* new SecretRequestError({ reason: "ref_expired" });
+          }
+          files.push([field.name, file]);
+        }
+        if (files.length === 0) return yield* new SecretRequestError({ reason: "ref_unavailable" });
+        yield* liveCard(threadId, turnItemId).pipe(
+          Effect.tapError((error) =>
+            error.reason === "agent_stopped" ? removeLogged(name) : Effect.void,
+          ),
+        );
+        if (values !== undefined && !(yield* removeLogged(name)))
+          return yield* new SecretRequestError({ reason: "consume_failed" });
+        return Object.fromEntries(files);
+      }).pipe(
+        Effect.onError(() =>
+          Effect.forEach(
+            created,
+            (file) =>
+              fileSystem
+                .remove(file, { force: true })
+                .pipe(
+                  Effect.catch(() =>
+                    Effect.logWarning("Could not remove an undelivered secret file"),
+                  ),
+                ),
+            { discard: true },
+          ),
+        ),
+      );
+    },
+    (effect) => effect.pipe(Effect.uninterruptible, storageLock.withPermits(1)),
+  );
 
   const savePasted: SecretRequests["Service"]["savePasted"] = (input) =>
     Effect.gen(function* () {
@@ -381,7 +542,7 @@ const make = Effect.gen(function* () {
   yield* sweep;
   yield* sweep.pipe(Effect.delay("1 hour"), Effect.repeat(Schedule.forever), Effect.forkScoped);
 
-  return SecretRequests.of({ answer, savedRef, consume, saveToFile, savePasted });
+  return SecretRequests.of({ answer, savedRef, consume, saveToFile, saveToFiles, savePasted });
 });
 
 export const layer = Layer.effect(SecretRequests, make);
