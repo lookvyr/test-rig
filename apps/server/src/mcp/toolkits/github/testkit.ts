@@ -206,7 +206,7 @@ export function dependencies(options: Options = {}) {
         : new Set(["pull-requests", "orchestration"] as const),
     }),
     Layer.mock(ThreadManagementService)({
-      getThreadShell: () => Effect.succeed(current),
+      getThreadShell: (id) => Effect.succeed({ ...current, id }),
       getProjectThreadRecords: ({ threadId }) =>
         Effect.succeed({ thread: { ...current, id: threadId, issues: options.issues } } as never),
     }),
