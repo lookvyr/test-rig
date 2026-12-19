@@ -627,6 +627,7 @@ const makeWsRpcLayer = (
           shellThreadFamilies: true,
           shellOlderSettled: true,
           threadResumeCompletionMarker: true,
+          threadTextDeltasV1: true,
           threadSnapshotPagination: true,
         };
       });

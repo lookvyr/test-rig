@@ -3731,6 +3731,8 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   requestCompletionMarker: Schema.optionalKey(Schema.Boolean),
   /** Allows snapshot fallbacks to contain a bounded, pageable history window. */
   acceptBoundedSnapshot: Schema.optionalKey(Schema.Boolean),
+  /** Allows append-only text frames relative to a prior event on this subscription. */
+  acceptTextDeltasV1: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2SubscribeThreadInput = typeof OrchestrationV2SubscribeThreadInput.Type;
 
@@ -3848,6 +3850,21 @@ export const OrchestrationV2ThreadStreamItem = Schema.Union([
   OrchestrationV2UnknownThreadStreamEvent,
 ]);
 export type OrchestrationV2ThreadStreamItem = typeof OrchestrationV2ThreadStreamItem.Type;
+
+// Transport only. In a delta the text/markdown field carries the suffix, while
+// the complete current event metadata travels unchanged. Never persist a delta.
+export const OrchestrationV2ThreadWireItem = Schema.Union([
+  ...OrchestrationV2ThreadStreamItem.members,
+  Schema.Struct({
+    kind: Schema.Literal("text-delta"),
+    sequence: NonNegativeInt,
+    baseSequence: NonNegativeInt,
+    /** Length of the previous text in UTF-16 code units. */
+    baseLength: NonNegativeInt,
+    event: OrchestrationV2DomainEvent,
+  }),
+]);
+export type OrchestrationV2ThreadWireItem = typeof OrchestrationV2ThreadWireItem.Type;
 
 export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<OrchestrationV2DispatchCommandError>()(
   "OrchestrationV2DispatchCommandError",
@@ -4083,7 +4100,7 @@ export const OrchestrationV2RpcSchemas = {
   },
   subscribeThread: {
     input: OrchestrationV2SubscribeThreadInput,
-    output: OrchestrationV2ThreadStreamItem,
+    output: OrchestrationV2ThreadWireItem,
   },
   subscribeCommandOutput: {
     input: OrchestrationV2SubscribeCommandOutputInput,

@@ -8,6 +8,7 @@ import {
   type OrchestrationV2ThreadDetailSnapshot,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadStreamItem,
+  type OrchestrationV2ThreadWireItem,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -60,19 +61,18 @@ export const BASE_PROJECTION: OrchestrationV2ThreadProjection = {
   thread: { ...v2Projection.thread, title: "Cached thread" },
 };
 
-export type TestThreadInput = OrchestrationV2ThreadStreamItem | Error;
+export type TestThreadInput = OrchestrationV2ThreadWireItem | Error;
 
 export function testSession(
   client: WsRpcProtocolClient,
-  config?: { readonly completionMarker?: boolean },
+  config?: { readonly completionMarker?: boolean; readonly textDeltas?: boolean },
 ): RpcSession.RpcSession {
   return {
     client,
-    initialConfig: Effect.succeed(
-      config?.completionMarker === true
-        ? ({ threadResumeCompletionMarker: true } as never)
-        : ({} as never),
-    ),
+    initialConfig: Effect.succeed({
+      ...(config?.completionMarker ? { threadResumeCompletionMarker: true } : {}),
+      ...(config?.textDeltas ? { threadTextDeltasV1: true } : {}),
+    } as never),
     ready: Effect.void,
     probe: Effect.void,
     closed: Effect.never,
@@ -99,6 +99,7 @@ export const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(funct
   };
   readonly httpSnapshot?: ThreadSnapshotLoadResult;
   readonly completionMarker?: boolean;
+  readonly textDeltas?: boolean;
   readonly resumeCache?: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]>;
   readonly loadCached?: Effect.Effect<Option.Option<OrchestrationV2ThreadDetailSnapshot>>;
   readonly saveThread?: Persistence.EnvironmentCacheStore["Service"]["saveThread"];
@@ -117,6 +118,7 @@ export const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(funct
   const lastSubscribeAfterSequence = yield* Ref.make<number | undefined>(undefined);
   const lastRequestCompletionMarker = yield* Ref.make(false);
   const lastAcceptBoundedSnapshot = yield* Ref.make<true | undefined>(undefined);
+  const lastAcceptTextDeltas = yield* Ref.make<true | undefined>(undefined);
   const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
   const savedThreads = yield* Ref.make<ReadonlyArray<OrchestrationV2ThreadDetailSnapshot>>([]);
   const removedThreads = yield* Ref.make<ReadonlyArray<ThreadId>>([]);
@@ -134,6 +136,7 @@ export const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(funct
       readonly afterSequence?: number;
       readonly requestCompletionMarker?: true;
       readonly acceptBoundedSnapshot?: true;
+      readonly acceptTextDeltasV1?: true;
     }) =>
       Stream.unwrap(
         Ref.updateAndGet(subscriptionCount, (count) => count + 1).pipe(
@@ -142,6 +145,7 @@ export const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(funct
             Ref.set(lastRequestCompletionMarker, input.requestCompletionMarker === true),
           ),
           Effect.andThen(Ref.set(lastAcceptBoundedSnapshot, input.acceptBoundedSnapshot)),
+          Effect.andThen(Ref.set(lastAcceptTextDeltas, input.acceptTextDeltasV1)),
           Effect.as(streamFrom(inputs)),
         ),
       ),
@@ -259,6 +263,7 @@ export const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(funct
     lastSubscribeAfterSequence,
     lastRequestCompletionMarker,
     lastAcceptBoundedSnapshot,
+    lastAcceptTextDeltas,
     supervisorState,
     supervisorSession,
     savedThreads,

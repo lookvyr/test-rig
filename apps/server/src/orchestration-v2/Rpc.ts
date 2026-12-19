@@ -18,7 +18,8 @@ import {
   ProjectMutationError,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import type * as Stream from "effect/Stream";
+import * as Stream from "effect/Stream";
+import { makeThreadWireEncoder } from "@t3tools/shared/orchestrationV2ThreadWire";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
@@ -301,7 +302,14 @@ export const makeHandlers = Effect.fn("orchestrationV2.makeRpcHandlers")(functio
     [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input) =>
       observe.streamEffect(
         ORCHESTRATION_V2_WS_METHODS.subscribeThread,
-        subscribeOrchestrationV2Thread(input).pipe(Effect.provide(context)),
+        subscribeOrchestrationV2Thread(input).pipe(
+          Effect.provide(context),
+          Effect.map((stream) =>
+            input.acceptTextDeltasV1 === true
+              ? stream.pipe(Stream.map(makeThreadWireEncoder()))
+              : stream,
+          ),
+        ),
       ),
     "projects.mutate": (input) =>
       observe.effect(
