@@ -841,6 +841,9 @@ it.effect("a hidden delegate inherits neither the group nor its parent's pin and
     yield* send(threadId, "Check release", "start_immediately");
     const childId = yield* delegate(threadId, "Check release notes");
     const child = yield* projections.getThread(childId);
+    const ownerTask = (yield* orchestrator.getThreadProjection(threadId)).subagents[0]!;
+    assert.equal(yield* orchestrator.findAppOwnedTaskThreadId(ownerTask.id), threadId);
+    assert.isNull(yield* orchestrator.findAppOwnedTaskThreadId(NodeId.make("unknown")));
     assert.isNotOk(child.group);
     assert.isNull(child.pinnedAt);
     assert.deepEqual(child.pullRequests, []);

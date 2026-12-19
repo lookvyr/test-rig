@@ -272,6 +272,7 @@ export type OrchestratorMcpTaskCancelResult = typeof OrchestratorMcpTaskCancelRe
 export const OrchestratorMcpBackgroundWaitInput = Schema.Struct({
   taskIds: Schema.Array(TrimmedNonEmptyString).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
   waiting: Schema.optional(Schema.Boolean),
+  needsUserAction: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpBackgroundWaitInput = typeof OrchestratorMcpBackgroundWaitInput.Type;
 
@@ -381,6 +382,8 @@ export type OrchestratorMcpThreadPullRequest = typeof OrchestratorMcpThreadPullR
 /** Background work still open on the thread, as its provider reported it. */
 export const OrchestratorMcpThreadBackgroundTask = Schema.Struct({
   taskId: TrimmedNonEmptyString,
+  runId: Schema.optional(RunId),
+  needsUserAction: Schema.optional(Schema.Literal(true)),
   kind: Schema.Literals(["subagent", "command", "monitor", "background_task"]),
   description: Schema.optional(TrimmedNonEmptyString),
   /** The agent waits on this command or monitor. Other kinds always hold the thread. */

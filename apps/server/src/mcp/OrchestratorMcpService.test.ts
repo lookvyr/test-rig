@@ -131,6 +131,8 @@ describe("OrchestratorMcpService", () => {
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getThreadRecords: (threadId) =>
             Effect.succeed(threadId === parentThreadId ? parentProjection : childProjection),
+          findAppOwnedTaskThreadId: (id) =>
+            Effect.succeed(id === NodeId.make("node:other") ? ThreadId.make("thread:other") : null),
           delegatedTaskResultPending: () =>
             readFails
               ? Effect.fail(new OrchestratorProjectionError({ threadId: childThreadId }))
@@ -154,6 +156,15 @@ describe("OrchestratorMcpService", () => {
 
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const foreign = yield* service
+          .taskStatus(scope, NodeId.make("node:other"))
+          .pipe(Effect.flip);
+        assert.equal(foreign.code, "task_not_found");
+        assert.include(foreign.message, "belongs to thread thread:other");
+        const missing = yield* service
+          .taskStatus(scope, NodeId.make("node:missing"))
+          .pipe(Effect.flip);
+        assert.include(missing.message, taskId);
         const failed = yield* service.taskStatus(scope, taskId).pipe(Effect.flip);
         assert.equal(failed.code, "orchestration_error");
         assert.equal(yield* Ref.get(dispatched), 0);

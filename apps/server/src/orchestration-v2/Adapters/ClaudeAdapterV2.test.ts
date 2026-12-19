@@ -5603,15 +5603,17 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           providerThread: harness.providerThread,
           taskIds: [WAKE_TASK_ID, "already-finished"],
           awaited: true,
+          needsUserAction: true,
         });
         assert.deepStrictEqual(marked.matched, [WAKE_TASK_ID]);
-        assert.deepStrictEqual(
-          marks(yield* nextRoster((tasks) => tasks.some((task) => task.awaited === true))),
-          [
-            [WAKE_TASK_ID, true],
-            ["dev-server", false],
-          ],
-        );
+        const loginWait = yield* nextRoster((tasks) => tasks.some((task) => task.awaited === true));
+        assert.isTrue(loginWait[0]?.needsUserAction);
+        assert.isString(loginWait[0]?.needsUserActionAt);
+        assert.isUndefined(loginWait[1]?.needsUserAction);
+        assert.deepStrictEqual(marks(loginWait), [
+          [WAKE_TASK_ID, true],
+          ["dev-server", false],
+        ]);
         yield* Queue.offer(harness.sdkMessages, turnOneResult);
         yield* Queue.take(harness.terminalReceipts);
 
@@ -5620,13 +5622,13 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           harness.sdkMessages,
           roster(["dev-server", WAKE_TASK_ID], "00000000-0000-4000-8000-000000000302"),
         );
-        assert.deepStrictEqual(
-          marks(yield* nextRoster((tasks) => tasks[0]?.taskId === "dev-server")),
-          [
-            ["dev-server", false],
-            [WAKE_TASK_ID, true],
-          ],
-        );
+        const replaced = yield* nextRoster((tasks) => tasks[0]?.taskId === "dev-server");
+        assert.isTrue(replaced[1]?.needsUserAction);
+        assert.equal(replaced[1]?.needsUserActionAt, loginWait[0]?.needsUserActionAt);
+        assert.deepStrictEqual(marks(replaced), [
+          ["dev-server", false],
+          [WAKE_TASK_ID, true],
+        ]);
 
         // Once the task leaves the roster, a reused id starts unmarked.
         yield* Queue.offer(
@@ -5638,7 +5640,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           harness.sdkMessages,
           roster(["dev-server", WAKE_TASK_ID], "00000000-0000-4000-8000-000000000304"),
         );
-        assert.deepStrictEqual(marks(yield* nextRoster((tasks) => tasks.length === 2)), [
+        const reused = yield* nextRoster((tasks) => tasks.length === 2);
+        assert.isUndefined(reused[1]?.needsUserAction);
+        assert.deepStrictEqual(marks(reused), [
           ["dev-server", false],
           [WAKE_TASK_ID, false],
         ]);

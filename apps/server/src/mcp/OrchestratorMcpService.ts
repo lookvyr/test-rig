@@ -15,6 +15,7 @@ import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
   CommandId,
   isOfferedRuntimeMode,
+  isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   ProviderRequestKind,
@@ -906,6 +907,8 @@ function threadBackgroundWork(
     blockedOnThreadWait: thread.blockedOnThreadWait === true,
     pendingBackgroundTasks: (thread.pendingBackgroundTasks ?? []).map((task) => ({
       taskId: task.taskId,
+      ...(task.runId === undefined ? {} : { runId: task.runId }),
+      ...(task.needsUserAction === undefined ? {} : { needsUserAction: task.needsUserAction }),
       kind: task.kind,
       ...(task.description === undefined ? {} : { description: task.description }),
       ...(task.awaited === undefined ? {} : { awaited: task.awaited }),
@@ -1514,6 +1517,41 @@ const make = Effect.gen(function* () {
       ? crypto.randomUUIDv4.pipe(Effect.orDie)
       : Effect.succeed(clientRequestId);
 
+  const taskNotFound = Effect.fn("OrchestratorMcpService.taskNotFound")(function* (
+    scope: McpInvocationScope,
+    taskId: NodeId,
+  ): Effect.fn.Return<never, OrchestratorMcpFailure> {
+    const owner = yield* threadManagement
+      .findAppOwnedTaskThreadId(taskId)
+      .pipe(Effect.mapError(threadManagementFailure));
+    if (owner !== null && owner !== scope.threadId) {
+      return yield* failure(
+        "task_not_found",
+        `Delegated task ${taskId} belongs to thread ${owner}. Only the thread that delegated it can check or cancel it.`,
+      );
+    }
+    const { subagents } = yield* threadManagement
+      .getThreadRecords(scope.threadId, ["subagents"])
+      .pipe(Effect.mapError(threadManagementFailure));
+    const open = subagents.filter(
+      (task) =>
+        task.origin === "app_owned" &&
+        task.childThreadId !== null &&
+        isOrchestrationV2WorkActive(task.status),
+    );
+    const listed = open
+      .slice(0, 10)
+      .map((task) => (task.title ? `${task.id} (${task.title})` : task.id));
+    const hint =
+      listed.length === 0
+        ? "This thread has no open delegated tasks."
+        : `Open tasks include ${listed.join(", ")}.`;
+    return yield* failure(
+      "task_not_found",
+      `No delegated task with id ${taskId} exists on thread ${scope.threadId}. ${hint}`,
+    );
+  });
+
   const readTask = (
     scope: McpInvocationScope,
     taskId: NodeId,
@@ -1523,7 +1561,13 @@ const make = Effect.gen(function* () {
   ): Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> =>
     Effect.gen(function* () {
       yield* requireCapability(scope);
-      const parentProjection = yield* loadProjection(scope.threadId);
+      const parentProjection = yield* threadManagement
+        .getThreadRecords(scope.threadId, ["subagents", "contextTransfers"], {
+          subagentIds: [taskId],
+        })
+        .pipe(Effect.mapError(threadManagementFailure));
+      if (parentProjection.thread.deletedAt != null)
+        return yield* failure("thread_not_found", "The conversation was deleted.");
       const task = parentProjection.subagents.find(
         (candidate) =>
           candidate.id === taskId &&
@@ -1531,10 +1575,7 @@ const make = Effect.gen(function* () {
           candidate.threadId === scope.threadId,
       );
       if (task === undefined || task.childThreadId === null) {
-        return yield* failure(
-          "task_not_found",
-          `Delegated task ${taskId} does not belong to thread ${scope.threadId}.`,
-        );
+        return yield* taskNotFound(scope, taskId);
       }
       const childControls = yield* threadManagement
         .getThreadRecords(
@@ -3184,11 +3225,14 @@ const make = Effect.gen(function* () {
           threadId: scope.threadId,
           taskIds: input.taskIds,
           awaited: input.waiting ?? true,
+          needsUserAction: input.needsUserAction === true,
         })
         .pipe(
           Effect.mapError((cause) =>
             failure(
-              cause.reason === "unsupported" ? "invalid_request" : "orchestration_error",
+              cause.reason === "unsupported" || cause.reason === "unmatched"
+                ? "invalid_request"
+                : "orchestration_error",
               cause.message,
             ),
           ),

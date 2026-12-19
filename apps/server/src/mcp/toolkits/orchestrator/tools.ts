@@ -118,7 +118,7 @@ export const WorkflowStopTool = Tool.make("t3_workflow_stop", {
 
 export const BackgroundWaitTool = Tool.make("t3_background_wait", {
   description:
-    "Keep this thread in Working while background work runs. Pass its task ID once started. Not for work left running (dev server, watcher). `waiting=false` clears. Doesn't stop tasks. Claude only.",
+    "Claude only. Mark running task IDs this thread awaits. Set needsUserAction=true for a human step such as sign-in. Leave ongoing servers and watchers unmarked. waiting=false clears the mark without stopping work.",
   parameters: OrchestratorMcpBackgroundWaitInput,
   success: OrchestratorMcpBackgroundWaitResult,
   failure: OrchestratorMcpFailure,

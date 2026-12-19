@@ -745,6 +745,15 @@ it.effect.each(["live", "no-session", "unsupported-runtime"] as const)(
       );
       const result = yield* Effect.gen(function* () {
         const service = yield* ThreadManagementService.ThreadManagementService;
+        if (state === "live") {
+          const unmatched = yield* service
+            .awaitBackgroundTasks({ threadId, taskIds: ["gone"], awaited: true })
+            .pipe(Effect.flip);
+          expect(unmatched.reason).toBe("unmatched");
+          expect(
+            yield* service.awaitBackgroundTasks({ threadId, taskIds: ["gone"], awaited: false }),
+          ).toEqual({ matched: [], unmatched: ["gone"] });
+        }
         return yield* service
           .awaitBackgroundTasks({ threadId, taskIds: ["tests", "finished"], awaited: true })
           .pipe(Effect.result);
@@ -754,7 +763,11 @@ it.effect.each(["live", "no-session", "unsupported-runtime"] as const)(
         expect(result).toMatchObject({
           success: { matched: ["tests"], unmatched: ["finished"] },
         });
-        expect(calls).toEqual([{ providerThreadId, awaited: true }]);
+        expect(calls).toEqual([
+          { providerThreadId, awaited: true },
+          { providerThreadId, awaited: false },
+          { providerThreadId, awaited: true },
+        ]);
       } else {
         expect(result).toMatchObject({
           failure: {

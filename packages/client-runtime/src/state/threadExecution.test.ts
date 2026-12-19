@@ -783,3 +783,19 @@ describe("presentProviderGoal", () => {
     ).toBe("Goal set");
   });
 });
+
+it("distinguishes a sign-in from other unattended work", () => {
+  const login = {
+    taskId: "login",
+    kind: "command" as const,
+    description: "Sign in",
+    awaited: true as const,
+  };
+  expect(
+    presentPendingBackgroundWork([
+      { ...login, needsUserAction: true },
+      { taskId: "build", kind: "command", awaited: true },
+    ])?.title,
+  ).toBe("Waiting for you · Sign in");
+  expect(presentPendingBackgroundWork([login])?.title).toBe("Waiting · Sign in");
+});

@@ -1009,7 +1009,7 @@ const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
 
 ### Background work you wait on
 
-To wait for a background command or Monitor you started (tests, a build), call \`t3_background_wait\` with its task ID before you end your turn. Do not mark work you leave running, or PRs. T3 MCP tools are deferred: load one with ToolSearch before you call it.
+To wait for a background command or Monitor you started (tests, a build), call \`t3_background_wait\` with its task ID before you end your turn. If the task needs a person to continue, such as a sign-in, include \`needsUserAction: true\`. Do not mark work you leave running, or PRs. T3 MCP tools are deferred: load one with ToolSearch before you call it.
 `;
 
 export function makeClaudeQueryOptions(input: {
@@ -2083,11 +2083,17 @@ function isClaudeTurnStartMessage(message: SDKMessage): boolean {
 
 function claudePendingBackgroundTasksFromRoster(
   roster: ReadonlyMap<string, OrchestrationV2PendingBackgroundTask>,
-  awaitedTaskIds: ReadonlySet<string>,
+  waits: ReadonlyMap<string, string | null> | undefined,
 ): ReadonlyArray<OrchestrationV2PendingBackgroundTask> {
-  return Array.from(roster.values(), (task) =>
-    awaitedTaskIds.has(task.taskId) ? { ...task, awaited: true as const } : task,
-  );
+  return Array.from(roster.values(), (task) => {
+    const markedAt = waits?.get(task.taskId);
+    if (markedAt === undefined) return task;
+    return {
+      ...task,
+      awaited: true as const,
+      ...(markedAt === null ? {} : { needsUserAction: true as const, needsUserActionAt: markedAt }),
+    };
+  });
 }
 
 function parseClaudeBackgroundTaskEntry(
@@ -3803,9 +3809,26 @@ export function makeClaudeAdapterV2(
           new Map<string, Map<string, OrchestrationV2PendingBackgroundTask>>(),
         );
         // Survives roster REPLACE levels, which rebuild every entry without the agent's mark.
+        // null is an ordinary wait. A user action remembers when the agent asked for help.
         const awaitedBackgroundTasksByNativeThread = yield* Ref.make(
-          new Map<string, Set<string>>(),
+          new Map<string, Map<string, string | null>>(),
         );
+        const markWaits = (
+          nativeThreadId: string,
+          taskIds: ReadonlyArray<string>,
+          mark: string | null | undefined,
+        ) =>
+          Ref.update(awaitedBackgroundTasksByNativeThread, (current) => {
+            const waits = new Map(current.get(nativeThreadId));
+            for (const id of taskIds) {
+              if (mark === undefined) waits.delete(id);
+              else waits.set(id, mark);
+            }
+            const updated = new Map(current);
+            if (waits.size === 0) updated.delete(nativeThreadId);
+            else updated.set(nativeThreadId, waits);
+            return updated;
+          });
         // Wake eligibility is separate from the Waiting roster. It survives
         // empty background_tasks_changed levels (SDK: empty level can precede
         // task_notification) and is consumed when the first idle notification
@@ -4246,8 +4269,7 @@ export function makeClaudeAdapterV2(
             yield* Ref.get(pendingBackgroundTasksByNativeThread),
             input.nativeThreadId,
           );
-          const awaitedTaskIds = taskIdSetForNativeThread(
-            yield* Ref.get(awaitedBackgroundTasksByNativeThread),
+          const waits = (yield* Ref.get(awaitedBackgroundTasksByNativeThread)).get(
             input.nativeThreadId,
           );
           const now = yield* DateTime.now;
@@ -4255,7 +4277,7 @@ export function makeClaudeAdapterV2(
             ...input.providerThread,
             providerSessionId: session.id,
             ...(input.status === undefined ? {} : { status: input.status }),
-            pendingBackgroundTasks: claudePendingBackgroundTasksFromRoster(roster, awaitedTaskIds),
+            pendingBackgroundTasks: claudePendingBackgroundTasksFromRoster(roster, waits),
             ...(goalsByNativeThread.has(input.nativeThreadId)
               ? { goal: goalsByNativeThread.get(input.nativeThreadId) ?? null }
               : {}),
@@ -4351,7 +4373,7 @@ export function makeClaudeAdapterV2(
             yield* Ref.update(awaitedBackgroundTasksByNativeThread, (current) => {
               const awaited = current.get(nativeThreadId);
               if (awaited === undefined) return current;
-              const kept = new Set([...awaited].filter((taskId) => listed.has(taskId)));
+              const kept = new Map([...awaited].filter(([taskId]) => listed.has(taskId)));
               if (kept.size === awaited.size) return current;
               const updated = new Map(current);
               if (kept.size === 0) updated.delete(nativeThreadId);
@@ -4389,15 +4411,7 @@ export function makeClaudeAdapterV2(
               updated.set(nativeThreadId, nextRoster);
             }
             return [true, updated] as const;
-          }).pipe(
-            Effect.tap(() =>
-              clearTaskIdFromNativeThreadSet(
-                awaitedBackgroundTasksByNativeThread,
-                nativeThreadId,
-                taskId,
-              ),
-            ),
-          );
+          }).pipe(Effect.tap(() => markWaits(nativeThreadId, [taskId], undefined)));
 
         const clearPendingBackgroundTasksForNativeThread = (nativeThreadId: string) =>
           Effect.gen(function* () {
@@ -4409,7 +4423,11 @@ export function makeClaudeAdapterV2(
               updated.delete(nativeThreadId);
               return updated;
             });
-            yield* clearNativeThreadTaskIdSet(awaitedBackgroundTasksByNativeThread, nativeThreadId);
+            yield* Ref.update(awaitedBackgroundTasksByNativeThread, (current) => {
+              const updated = new Map(current);
+              updated.delete(nativeThreadId);
+              return updated;
+            });
             // The thread's process died or its turn failed; those monitors never notify.
             yield* endClaudeMonitorTasks((_taskId, task) => task.nativeThreadId === nativeThreadId);
           });
@@ -6513,13 +6531,10 @@ export function makeClaudeAdapterV2(
                         yield* Ref.get(pendingBackgroundTasksByNativeThread),
                         nativeThreadId,
                       );
-                const awaitedTaskIds =
+                const waits =
                   nativeThreadId === null
-                    ? new Set<string>()
-                    : taskIdSetForNativeThread(
-                        yield* Ref.get(awaitedBackgroundTasksByNativeThread),
-                        nativeThreadId,
-                      );
+                    ? undefined
+                    : (yield* Ref.get(awaitedBackgroundTasksByNativeThread)).get(nativeThreadId);
                 const clearConversationHead =
                   input.status === "completed" &&
                   input.context.input.providerThread.nativeConversationHeadRef !== null;
@@ -6564,10 +6579,7 @@ export function makeClaudeAdapterV2(
                     input.context.input.providerThread.firstRunOrdinal ??
                     input.context.input.runOrdinal,
                   lastRunOrdinal: input.context.input.runOrdinal,
-                  pendingBackgroundTasks: claudePendingBackgroundTasksFromRoster(
-                    roster,
-                    awaitedTaskIds,
-                  ),
+                  pendingBackgroundTasks: claudePendingBackgroundTasksFromRoster(roster, waits),
                   status: input.status === "completed" ? "active" : "idle",
                   updatedAt: input.completedAt,
                 };
@@ -6966,6 +6978,7 @@ export function makeClaudeAdapterV2(
                 ? firstStringInputField(launch.input, ["command"])
                 : undefined;
             yield* upsertPendingBackgroundTask(input.nativeThreadId, {
+              ...(input.activeContext === null ? {} : { runId: input.activeContext.input.runId }),
               ...(launch === undefined || command === undefined
                 ? {}
                 : {
@@ -9795,6 +9808,7 @@ export function makeClaudeAdapterV2(
             providerThread,
             taskIds,
             awaited,
+            needsUserAction,
           }) {
             const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
             if (nativeThreadId == null) return { matched: [] };
@@ -9804,21 +9818,15 @@ export function makeClaudeAdapterV2(
             );
             const matched = [...new Set(taskIds)].filter((taskId) => roster.has(taskId));
             if (matched.length === 0) return { matched };
-            if (awaited) {
-              yield* addTaskIdsToNativeThreadSet(
-                awaitedBackgroundTasksByNativeThread,
-                nativeThreadId,
-                matched,
-              );
-            } else {
-              for (const taskId of matched) {
-                yield* clearTaskIdFromNativeThreadSet(
-                  awaitedBackgroundTasksByNativeThread,
-                  nativeThreadId,
-                  taskId,
-                );
-              }
-            }
+            yield* markWaits(
+              nativeThreadId,
+              matched,
+              !awaited
+                ? undefined
+                : needsUserAction === true
+                  ? DateTime.formatIso(yield* DateTime.now)
+                  : null,
+            );
             // No SDK message lock here: a roster change that races this emit is
             // corrected by the next roster or turn-settle emit, which reads the same marks.
             const active = yield* Ref.get(activeTurn);

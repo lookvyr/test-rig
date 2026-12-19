@@ -20,6 +20,7 @@ import {
 } from "@t3tools/contracts";
 import {
   backgroundWorkHoldsCompletion,
+  backgroundWorkNeedsUserAction,
   derivePendingBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {
@@ -405,6 +406,13 @@ export function presentPendingBackgroundWork(
       (left, right) =>
         BACKGROUND_WORK_KINDS[left.kind].order - BACKGROUND_WORK_KINDS[right.kind].order,
     );
+  if (backgroundWorkNeedsUserAction(tasks)) {
+    const attention = new Set(
+      tasks.filter((task) => task.needsUserAction).map((task) => task.taskId),
+    );
+    const labels = items.filter((task) => attention.has(task.taskId)).map((task) => task.label);
+    return { title: `Waiting for you · ${joinWithAnd(labels)}`, items, waiting };
+  }
   const [only] = items;
   if (items.length === 1 && only !== undefined) {
     const noun = BACKGROUND_WORK_KINDS[only.kind].singular;

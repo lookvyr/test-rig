@@ -1,4 +1,7 @@
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  backgroundWorkHoldsCompletion,
+  backgroundWorkNeedsUserAction,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { threadPullRequestsOf } from "@t3tools/shared/threadPullRequests";
 import { sideChatParentThreadId } from "@t3tools/contracts";
 import type {
@@ -224,6 +227,15 @@ export function presentThreadShell(
   thread: OrchestrationV2ThreadShell,
 ): EnvironmentThreadShell {
   const updatedAt = iso(thread.updatedAt);
+  const userActionAt = (thread.pendingBackgroundTasks ?? []).reduce<string | null>(
+    (latest, task) =>
+      task.needsUserAction &&
+      task.needsUserActionAt !== undefined &&
+      (latest === null || task.needsUserActionAt > latest)
+        ? task.needsUserActionAt
+        : latest,
+    null,
+  );
   const latestRun =
     thread.latestRunId === null
       ? null
@@ -257,7 +269,8 @@ export function presentThreadShell(
     sideOfThreadId: sideChatParentThreadId(thread.lineage),
     pullRequestAutoLink: thread.pullRequestAutoLink,
     pullRequestAssociation: thread.pullRequestAssociation,
-    pendingRuntimeRequestAt: nullableIso(thread.pendingRuntimeRequest?.createdAt ?? null),
+    pendingRuntimeRequestAt:
+      nullableIso(thread.pendingRuntimeRequest?.createdAt ?? null) ?? userActionAt,
     branch: thread.branch,
     worktreePath: thread.worktreePath,
     pullRequests: threadPullRequestsOf(thread),
@@ -274,7 +287,9 @@ export function presentThreadShell(
       thread.pendingRuntimeRequest !== null &&
       thread.pendingRuntimeRequest.kind !== "user_input" &&
       thread.pendingRuntimeRequest.kind !== "auth_refresh",
-    hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input",
+    hasPendingUserInput:
+      thread.pendingRuntimeRequest?.kind === "user_input" ||
+      backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? []),
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
     pendingBackgroundTasks: thread.pendingBackgroundTasks ?? [],
     providerInstanceHistory: thread.providerInstanceHistory ?? [],

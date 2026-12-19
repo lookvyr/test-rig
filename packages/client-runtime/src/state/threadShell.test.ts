@@ -12,6 +12,7 @@ import * as Option from "effect/Option";
 import { Atom, AtomRegistry } from "effect/unstable/reactivity";
 import { PrimaryConnectionTarget } from "../connection/model.ts";
 import { createEnvironmentThreadShellAtoms } from "./threadShell.ts";
+import { presentThreadShell } from "./models.ts";
 import { v2Now, v2ThreadShell, v2ShellSnapshot } from "./orchestrationV2TestFixtures.ts";
 
 describe("quiet thread shell subscriptions", () => {
@@ -223,4 +224,22 @@ it("finds pending approvals in nested owned children, excluding independent fork
   registry.set(snapshot, { ...v2ShellSnapshot, threads: [parent] });
   expect(registry.get(badge)).toBeNull();
   registry.dispose();
+});
+
+it("surfaces a background sign-in as pending input until the agent clears the mark", () => {
+  const task = { taskId: "sign-in", kind: "command" as const, awaited: true as const };
+  const requested = DateTime.formatIso(v2Now);
+  const environment = EnvironmentId.make("local");
+  const waiting = presentThreadShell(environment, {
+    ...v2ThreadShell,
+    pendingBackgroundTasks: [{ ...task, needsUserAction: true, needsUserActionAt: requested }],
+  });
+  expect(waiting.hasPendingUserInput).toBe(true);
+  expect(waiting.pendingRuntimeRequestAt).toBe(requested);
+  const running = presentThreadShell(environment, {
+    ...v2ThreadShell,
+    pendingBackgroundTasks: [task],
+  });
+  expect(running.hasPendingUserInput).toBe(false);
+  expect(running.pendingRuntimeRequestAt).toBeNull();
 });

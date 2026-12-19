@@ -284,7 +284,11 @@ export function createEnvironmentThreadShellAtoms(input: {
     Atom.make((get) => {
       const statuses = new Map<ThreadId, SideChatInput>();
       for (const child of get(environmentThreadsAtom(environmentId))) {
-        if (child.pendingRuntimeRequest === null) continue;
+        if (
+          child.pendingRuntimeRequest === null &&
+          !child.pendingBackgroundTasks?.some((task) => task.needsUserAction)
+        )
+          continue;
         const parent = sideChatParentThreadId(child.lineage);
         if (parent === null || parent === child.id) continue;
         const shell = scopedThread(environmentId, child);

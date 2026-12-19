@@ -1,5 +1,7 @@
 import {
   ProviderInstanceId,
+  RunId,
+  ThreadId,
   ProviderThreadId,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
@@ -188,4 +190,28 @@ it("takes a roster subagent's instance from its owning provider thread", () => {
     turnItems: [],
   });
   expect(tasks).toEqual([{ taskId: "roster-item", kind: "subagent", providerInstanceId: owner }]);
+});
+
+it("lists each child once with an actionable task ID, source run and activity key", () => {
+  const runId = RunId.make("run:parent");
+  const childThreadId = ThreadId.make("thread:child");
+  const turnItem = {
+    id: "activity:1",
+    runId,
+    childThreadId,
+    type: "subagent",
+    status: "running",
+    title: null,
+    origin: "app_owned",
+    subagentId: "task:1",
+  } as const;
+  expect(
+    derivePendingBackgroundWork({
+      latestRun: { id: runId, ordinal: 1, status: "completed" },
+      providerThreads: [],
+      turnItems: [turnItem, { ...turnItem, id: "activity:2", subagentId: "task:2" }],
+    }),
+  ).toEqual([
+    { kind: "subagent", taskId: "task:1", runId, childThreadId, nativeItemId: "activity:1" },
+  ]);
 });

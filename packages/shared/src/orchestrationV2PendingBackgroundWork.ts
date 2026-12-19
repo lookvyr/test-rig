@@ -6,7 +6,7 @@ import type {
   ThreadId,
   ThreadPullRequestLink,
 } from "@t3tools/contracts";
-import { isOrchestrationV2WorkActive } from "@t3tools/contracts";
+import { isOrchestrationV2WorkActive, RunId } from "@t3tools/contracts";
 import * as Predicate from "effect/Predicate";
 
 import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
@@ -127,6 +127,13 @@ export function backgroundWorkHoldsCompletion(
   );
 }
 
+/** A sign-in or another human step is pending, distinct from an unattended command. */
+export function backgroundWorkNeedsUserAction(
+  tasks: ReadonlyArray<Pick<PendingBackgroundWorkTask, "needsUserAction">>,
+): boolean {
+  return tasks.some((task) => task.needsUserAction === true);
+}
+
 // Commands and monitors are as often a dev server or its watchdog as a wait, so they hold
 // only when the agent marks them awaited.
 function backgroundWorkKindHoldsCompletion(kind: PendingBackgroundWorkTask["kind"]): boolean {
@@ -166,6 +173,8 @@ type PendingBackgroundWorkTurnItem = {
   readonly input?: unknown;
   readonly prompt?: string | undefined;
   readonly childThreadId?: ThreadId | null;
+  readonly origin?: string;
+  readonly subagentId?: string;
 };
 
 function isLatestRunSettledForBackgroundWait(
@@ -210,7 +219,14 @@ function pendingTaskFromTurnItem(
   item: PendingBackgroundWorkTurnItem,
 ): PendingBackgroundWorkTask {
   const description = descriptionFromTurnItem(item);
-  const named = { taskId, ...(description === undefined ? {} : { description }) };
+  const named = {
+    taskId,
+    ...(item.runId == null ? {} : { runId: RunId.make(item.runId) }),
+    ...(description === undefined ? {} : { description }),
+    ...(taskId === (item.nativeItemRef?.nativeId || String(item.id))
+      ? {}
+      : { nativeItemId: String(item.id) }),
+  };
   switch (item.type) {
     case "subagent":
       return {
@@ -229,6 +245,10 @@ function pendingTaskFromTurnItem(
 }
 
 function nativeTaskIdFromTurnItem(item: PendingBackgroundWorkTurnItem): string {
+  // task_status and task_cancel address the task, never its activity row.
+  if (item.type === "subagent" && item.origin === "app_owned" && item.subagentId) {
+    return item.subagentId;
+  }
   const nativeId = item.nativeItemRef?.nativeId;
   if (typeof nativeId === "string" && nativeId.length > 0) {
     return nativeId;
@@ -343,7 +363,13 @@ export function derivePendingBackgroundWork(input: {
 
   for (const task of pullRequestWatchTasks(input.pullRequests)) byTaskId.set(task.taskId, task);
 
-  return Array.from(byTaskId.values());
+  const children = new Set<ThreadId>();
+  return Array.from(byTaskId.values()).filter((task) => {
+    if (task.kind !== "subagent" || task.childThreadId === undefined) return true;
+    if (children.has(task.childThreadId)) return false;
+    children.add(task.childThreadId);
+    return true;
+  });
 }
 
 function pullRequestWatchTasks(

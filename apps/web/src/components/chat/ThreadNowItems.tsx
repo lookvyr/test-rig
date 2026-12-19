@@ -34,8 +34,10 @@ import type { ThreadNowItem } from "./ThreadNow";
  */
 function findTaskItem(
   turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
-  task: Pick<OrchestrationV2PendingBackgroundTask, "taskId" | "itemId">,
+  task: Pick<OrchestrationV2PendingBackgroundTask, "taskId" | "itemId" | "nativeItemId">,
 ): OrchestrationV2TurnItem | undefined {
+  if (task.nativeItemId !== undefined)
+    return turnItems.findLast((item) => item.id === task.nativeItemId);
   return task.itemId === undefined
     ? turnItems.findLast(
         (candidate) => (candidate.nativeItemRef?.nativeId || candidate.id) === task.taskId,
@@ -96,7 +98,12 @@ export function backgroundWorkNowItem(input: {
     title:
       only && typeof only.label !== "string" ? (
         <>
-          {presentation.waiting ? "Waiting" : "Running"} · {only.label}
+          {input.tasks[0]?.needsUserAction
+            ? "Waiting for you"
+            : presentation.waiting
+              ? "Waiting"
+              : "Running"}{" "}
+          · {only.label}
         </>
       ) : (
         presentation.title
@@ -220,7 +227,11 @@ function BackgroundWorkDetails(props: {
                   <div className="flex items-baseline justify-between gap-3">
                     <h3 className="font-medium first-letter:uppercase">{title}</h3>
                     <span className="shrink-0 text-xs text-muted-foreground">
-                      {backgroundWorkHoldsCompletion([task]) ? "Waiting" : "Running"}
+                      {task.needsUserAction
+                        ? "Waiting for you"
+                        : backgroundWorkHoldsCompletion([task])
+                          ? "Waiting"
+                          : "Running"}
                     </span>
                   </div>
                   {command ? (

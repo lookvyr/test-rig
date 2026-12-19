@@ -530,6 +530,9 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadShell: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadShell | null, ProjectionStoreV2Error>;
+  readonly findAppOwnedTaskThreadId: (
+    taskId: NodeId,
+  ) => Effect.Effect<ThreadId | null, ProjectionStoreV2Error>;
   readonly getThreadGroupMembers: (
     groupId: string,
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2AppThread>, ProjectionStoreV2Error>;
@@ -6556,6 +6559,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       listOlderSettledThreads,
       readShellSnapshot,
       getThreadShell,
+      findAppOwnedTaskThreadId: (taskId) =>
+        sql<{ readonly thread_id: string }>`SELECT thread_id
+          FROM orchestration_v2_projection_subagents
+          WHERE subagent_id = ${taskId} AND origin = 'app_owned'`.pipe(
+          Effect.map((rows) => (rows[0] === undefined ? null : ThreadId.make(rows[0].thread_id))),
+          Effect.mapError(shellSnapshotReadError),
+        ),
       getThreadGroupMembers,
       getThread,
       listWorktreeOwners,
@@ -6759,6 +6769,20 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
             .pipe(Effect.map(threadShellFromProjection));
           return shell.deletedAt === null ? shell : null;
         }),
+      findAppOwnedTaskThreadId: (taskId) =>
+        Ref.get(replayState).pipe(
+          Effect.map(({ projections }) => {
+            for (const projection of projections.values()) {
+              if (
+                projection.subagents.some(
+                  (task) => task.id === taskId && task.origin === "app_owned",
+                )
+              )
+                return projection.thread.id;
+            }
+            return null;
+          }),
+        ),
       getThreadGroupMembers: (groupId) =>
         Ref.get(replayState).pipe(
           Effect.map(({ projections }) =>

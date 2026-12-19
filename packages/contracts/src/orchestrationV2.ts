@@ -1065,6 +1065,11 @@ function kindUnionWithFallback<
 const PendingBackgroundTaskFields = {
   runId: Schema.optional(RunId),
   taskId: TrimmedNonEmptyString,
+  /** Originating run, when known, and activity key when it differs from the task ID. */
+  runId: Schema.optional(RunId),
+  nativeItemId: Schema.optional(TrimmedNonEmptyString),
+  needsUserAction: Schema.optional(Schema.Literal(true)),
+  needsUserActionAt: Schema.optional(IsoDateTime),
   /** The command line that started this work, when the provider reported one. */
   command: Schema.optional(Schema.String),
   /** The turn item of the tool call that started this work. */
