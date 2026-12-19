@@ -410,6 +410,7 @@ export function makeOrchestratorV2ReplayLayerWithRegistry<Error>(
   const orchestratorProvided = Orchestrator.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        serverSettingsLayer,
         checkpointServiceProvided,
         CommandPolicy.layer,
         contextHandoffServiceProvided,

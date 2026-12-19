@@ -7,7 +7,7 @@ import {
   RunId,
   ThreadId,
   type OrchestrationV2ThreadShell,
-  type OrchestrationV2Command,
+  type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Effect from "effect/Effect";
@@ -34,7 +34,7 @@ function organizeFixture(target: "omitted" | "self" | "other") {
       runtimeMode: "full-access",
       interactionMode: "default",
     } as OrchestrationV2ThreadShell;
-    const commands: OrchestrationV2Command[] = [];
+    const commands: OrchestrationV2ServerCommand[] = [];
     const settled: { threadId: ThreadId; byOwnAgent: boolean }[] = [];
     const dependencies = Layer.mergeAll(
       NodeCrypto.layer,

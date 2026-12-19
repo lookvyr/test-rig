@@ -215,6 +215,7 @@ it.effect(
         ProjectionStore.ProjectionStoreV2,
         ProjectionStore.ProjectionStoreV2.of({
           apply: () => Effect.void,
+          getThreadGroupMembers: () => Effect.die("unused getThreadGroupMembers"),
           getLimitRecoveryCandidates: () => Effect.die("unused getLimitRecoveryCandidates"),
           getShellSnapshot: () => Effect.die("unused getShellSnapshot"),
           listOlderSettledThreads: () => Effect.die("unused listOlderSettledThreads"),
