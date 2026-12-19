@@ -21,7 +21,7 @@ import * as Crypto from "effect/Crypto";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/unstable/ai";
+import { McpSchema, Tool, Toolkit } from "effect/unstable/ai";
 
 import { EventSinkV2 } from "../../../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../../../orchestration-v2/Orchestrator.ts";
@@ -36,7 +36,7 @@ import { ProviderInstanceRegistry } from "../../../provider/Services/ProviderIns
 import { ReviewGuide, ReviewGuideRun } from "../../../textGeneration/ReviewGuide.ts";
 import { ReviewGuideStore } from "./guideStore.ts";
 import { GitVcsDriver } from "../../../vcs/GitVcsDriver.ts";
-import { McpInvocationContext } from "../../McpInvocationContext.ts";
+import { githubEnabled, McpInvocationContext } from "../../McpInvocationContext.ts";
 
 export const gitHubDependencies = [
   McpInvocationContext,
@@ -495,15 +495,15 @@ const readGuide = Tool.make("read_pull_request_guide", {
   .annotate(Tool.OpenWorld, true);
 
 export const GitHubToolkit = Toolkit.make(
-  writeGuides,
-  readGuide,
-  list,
-  read,
-  logs,
-  retry,
-  create,
-  update,
-  respond,
-  review,
-  merge,
+  writeGuides.annotate(McpSchema.EnabledWhen, githubEnabled),
+  readGuide.annotate(McpSchema.EnabledWhen, githubEnabled),
+  list.annotate(McpSchema.EnabledWhen, githubEnabled),
+  read.annotate(McpSchema.EnabledWhen, githubEnabled),
+  logs.annotate(McpSchema.EnabledWhen, githubEnabled),
+  retry.annotate(McpSchema.EnabledWhen, githubEnabled),
+  create.annotate(McpSchema.EnabledWhen, githubEnabled),
+  update.annotate(McpSchema.EnabledWhen, githubEnabled),
+  respond.annotate(McpSchema.EnabledWhen, githubEnabled),
+  review.annotate(McpSchema.EnabledWhen, githubEnabled),
+  merge.annotate(McpSchema.EnabledWhen, githubEnabled),
 );

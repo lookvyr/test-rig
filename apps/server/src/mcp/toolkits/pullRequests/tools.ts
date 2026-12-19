@@ -8,6 +8,7 @@ import {
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
+import * as McpSchema from "effect/unstable/ai/McpSchema";
 import * as Tool from "effect/unstable/ai/Tool";
 import * as Toolkit from "effect/unstable/ai/Toolkit";
 
@@ -361,11 +362,11 @@ const UnwatchPullRequestTool = Tool.make("unwatch_pull_request", {
   .annotate(Tool.OpenWorld, false);
 
 export const PullRequestsToolkit = Toolkit.make(
-  LinkPullRequestTool,
-  LinkPullRequestsTool,
+  LinkPullRequestTool.annotate(McpSchema.EnabledWhen, McpInvocationContext.githubEnabled),
+  LinkPullRequestsTool.annotate(McpSchema.EnabledWhen, McpInvocationContext.githubEnabled),
   UnlinkPullRequestTool,
   UnlinkPullRequestsTool,
   ListThreadPullRequestsTool,
-  WatchPullRequestTool,
+  WatchPullRequestTool.annotate(McpSchema.EnabledWhen, McpInvocationContext.githubEnabled),
   UnwatchPullRequestTool,
 );

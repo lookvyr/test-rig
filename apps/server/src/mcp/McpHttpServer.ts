@@ -134,14 +134,17 @@ const makeMcpAuthMiddleware = Effect.all({
         });
         return unauthorized;
       }
-      const threadGroups = yield* settings.getSettings.pipe(
-        Effect.map((value) => value.threadGroupsEnabled),
-        Effect.orElseSucceed(() => false),
+      const discovery = yield* settings.getSettings.pipe(
+        Effect.map((value) => ({
+          threadGroups: value.threadGroupsEnabled,
+          githubEnabled: value.sourceControlProviders.github,
+        })),
+        Effect.orElseSucceed(() => ({ threadGroups: false, githubEnabled: false })),
       );
       return yield* httpEffect.pipe(
         Effect.provideService(McpInvocationContext.McpInvocationContext, {
           ...invocation,
-          threadGroups,
+          ...discovery,
         }),
         Effect.map(normalizeMcpHttpResponse),
       );

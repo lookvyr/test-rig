@@ -171,6 +171,12 @@ Unlinking keeps repeated updates from that command from restoring the link.
 
 ## Asking an agent to work with GitHub
 
+Turning off GitHub removes hosting actions from the next tool list, including
+in a running conversation. A provider may cache its list, so Test Rig also
+checks the setting before making requests. You can still ask the agent to list
+or remove saved links and stop an existing watch. Local Git and worktrees stay
+available.
+
 With GitHub enabled, an agent can list PRs for the thread's project and read
 changes, reviews, checks and GitHub PR reports. Ask for a report by name or
 number to read its text. Try asking “What caused

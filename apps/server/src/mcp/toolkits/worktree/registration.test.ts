@@ -93,148 +93,192 @@ const ToolsListPayload = Schema.fromJsonString(
 );
 const decodeToolsListPayload = Schema.decodeUnknownEffect(ToolsListPayload);
 
-it.effect("production mcp layer lists worktree tools over http", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const settings = yield* ServerSettings.ServerSettingsService;
-      const routes = McpHttpServer.layer.pipe(Layer.provide(McpSessionRegistry.layer));
-      yield* HttpRouter.serve(routes, {
-        disableListenLog: true,
-        disableLogger: true,
-      }).pipe(
-        Layer.provide(
-          Layer.mock(ServerEnvironment.ServerEnvironment)({
-            getEnvironmentId: Effect.succeed("environment-scratch" as never),
-          }),
-        ),
-        Layer.provide(PreviewAutomationBroker.layer),
-        Layer.provide(StubServicesLive),
-        Layer.provide(Layer.succeed(ServerSettings.ServerSettingsService, settings)),
-        Layer.build,
-      );
+it.effect(
+  "production MCP discovery follows live GitHub and Labs settings on the same credential",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const routes = McpHttpServer.layer.pipe(Layer.provide(McpSessionRegistry.layer));
+        yield* HttpRouter.serve(routes, {
+          disableListenLog: true,
+          disableLogger: true,
+        }).pipe(
+          Layer.provide(
+            Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed("environment-scratch" as never),
+            }),
+          ),
+          Layer.provide(PreviewAutomationBroker.layer),
+          Layer.provide(StubServicesLive),
+          Layer.provide(Layer.succeed(ServerSettings.ServerSettingsService, settings)),
+          Layer.build,
+        );
 
-      const registry = McpSessionRegistry.issueActiveMcpCredential({
-        threadId: ThreadId.make("thread-scratch"),
-        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-      });
-      const credential = yield* registry;
-      expect(credential).toBeDefined();
+        const registry = McpSessionRegistry.issueActiveMcpCredential({
+          threadId: ThreadId.make("thread-scratch"),
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+        });
+        const credential = yield* registry;
+        expect(credential).toBeDefined();
 
-      const httpClient = yield* HttpClient.HttpClient;
-      const auth = credential!.config.authorizationHeader;
-      const initResponse = yield* httpClient.post("/mcp", {
-        headers: {
-          accept: "application/json, text/event-stream",
-          authorization: auth,
-        },
-        body: HttpBody.text(
-          `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"scratch","version":"1.0.0"}}}`,
-          "application/json",
-        ),
-      });
-      expect(initResponse.status).toBe(200);
-      const sessionId = initResponse.headers["mcp-session-id"];
-
-      const list = Effect.gen(function* () {
-        const listResponse = yield* httpClient.post("/mcp", {
+        const httpClient = yield* HttpClient.HttpClient;
+        const auth = credential!.config.authorizationHeader;
+        const initResponse = yield* httpClient.post("/mcp", {
           headers: {
             accept: "application/json, text/event-stream",
             authorization: auth,
-            "mcp-protocol-version": "2025-06-18",
-            ...(sessionId ? { "mcp-session-id": sessionId } : {}),
           },
           body: HttpBody.text(
-            `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
+            `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"scratch","version":"1.0.0"}}}`,
             "application/json",
           ),
         });
-        const bodyText = yield* listResponse.text;
-        const payload = yield* decodeToolsListPayload(bodyText.match(/\{.*\}/s)![0]);
-        return payload.result.tools;
-      });
-      const tools = yield* list;
-      expect(tools.some((tool) => tool.name === "t3_thread_group")).toBe(false);
-      yield* settings.updateSettings({ threadGroupsEnabled: true });
-      expect((yield* list).some((tool) => tool.name === "t3_thread_group")).toBe(true);
-      yield* settings.updateSettings({ threadGroupsEnabled: false });
-      expect((yield* list).some((tool) => tool.name === "t3_thread_group")).toBe(false);
-      const toolNames = tools.map((tool) => tool.name);
-      expect(toolNames).toContain("t3_worktree_handoff");
-      expect(toolNames).toContain("t3_worktree_status");
-      // The worktree registration merges alongside the other toolkits rather
-      // than replacing them.
-      expect(toolNames).toContain("preview_status");
-      expect(toolNames).toContain("delegate_task");
-      for (const name of [
-        "read_pull_request_guide",
-        "pull_request_list",
-        "pull_request_read",
-        "ci_logs",
-        "list_issues",
-        "read_issue",
-      ]) {
-        expect(tools.find((tool) => tool.name === name)?.annotations).toMatchObject({
-          readOnlyHint: true,
-          openWorldHint: true,
+        expect(initResponse.status).toBe(200);
+        const sessionId = initResponse.headers["mcp-session-id"];
+
+        const list = Effect.gen(function* () {
+          const listResponse = yield* httpClient.post("/mcp", {
+            headers: {
+              accept: "application/json, text/event-stream",
+              authorization: auth,
+              "mcp-protocol-version": "2025-06-18",
+              ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+            },
+            body: HttpBody.text(
+              `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
+              "application/json",
+            ),
+          });
+          const bodyText = yield* listResponse.text;
+          const payload = yield* decodeToolsListPayload(bodyText.match(/\{.*\}/s)![0]);
+          return payload.result.tools;
         });
-      }
-      for (const name of [
-        "write_pull_request_guides",
-        "pull_request_create",
-        "pull_request_update",
-        "pull_request_respond",
-        "pull_request_review",
-        "pull_request_merge",
-        "create_issue",
-        "comment_on_issue",
-        "set_issue_state",
-        "link_issue",
-      ]) {
-        expect(tools.find((tool) => tool.name === name)?.annotations).toMatchObject({
+        const tools = yield* list;
+        expect(tools.some((tool) => tool.name === "t3_thread_group")).toBe(false);
+        yield* settings.updateSettings({ threadGroupsEnabled: true });
+        expect((yield* list).some((tool) => tool.name === "t3_thread_group")).toBe(true);
+        yield* settings.updateSettings({ threadGroupsEnabled: false });
+        expect((yield* list).some((tool) => tool.name === "t3_thread_group")).toBe(false);
+        const toolNames = tools.map((tool) => tool.name);
+        // A tool list may be refreshed without reissuing the provider credential.
+        const hostingTools = [
+          "pull_request_list",
+          "pull_request_read",
+          "ci_logs",
+          "ci_rerun",
+          "pull_request_create",
+          "pull_request_update",
+          "pull_request_respond",
+          "pull_request_review",
+          "pull_request_merge",
+          "read_pull_request_guide",
+          "write_pull_request_guides",
+          "list_issues",
+          "read_issue",
+          "create_issue",
+          "comment_on_issue",
+          "set_issue_state",
+          "link_issue",
+          "link_pull_request",
+          "link_pull_requests",
+          "watch_pull_request",
+        ];
+        for (const name of hostingTools) expect(toolNames).toContain(name);
+        yield* settings.updateSettings({ sourceControlProviders: { github: false } });
+        const localOnly = (yield* list).map((tool) => tool.name);
+        for (const name of hostingTools) expect(localOnly).not.toContain(name);
+        for (const name of [
+          "t3_worktree_status",
+          "t3_thread_list",
+          "list_thread_issues",
+          "unlink_issue",
+          "list_thread_pull_requests",
+          "unwatch_pull_request",
+          "unlink_pull_request",
+          "unlink_pull_requests",
+        ]) {
+          expect(localOnly).toContain(name);
+        }
+        yield* settings.updateSettings({ sourceControlProviders: { github: true } });
+        const restored = (yield* list).map((tool) => tool.name);
+        for (const name of hostingTools) expect(restored).toContain(name);
+        expect(toolNames).toContain("t3_worktree_handoff");
+        expect(toolNames).toContain("t3_worktree_status");
+        // The worktree registration merges alongside the other toolkits rather
+        // than replacing them.
+        expect(toolNames).toContain("preview_status");
+        expect(toolNames).toContain("delegate_task");
+        for (const name of [
+          "read_pull_request_guide",
+          "pull_request_list",
+          "pull_request_read",
+          "ci_logs",
+          "list_issues",
+          "read_issue",
+        ]) {
+          expect(tools.find((tool) => tool.name === name)?.annotations).toMatchObject({
+            readOnlyHint: true,
+            openWorldHint: true,
+          });
+        }
+        for (const name of [
+          "write_pull_request_guides",
+          "pull_request_create",
+          "pull_request_update",
+          "pull_request_respond",
+          "pull_request_review",
+          "pull_request_merge",
+          "create_issue",
+          "comment_on_issue",
+          "set_issue_state",
+          "link_issue",
+        ]) {
+          expect(tools.find((tool) => tool.name === name)?.annotations).toMatchObject({
+            readOnlyHint: false,
+            openWorldHint: true,
+          });
+        }
+        for (const name of ["list_thread_issues", "unlink_issue"]) {
+          expect(tools.find((tool) => tool.name === name)?.annotations).toMatchObject({
+            readOnlyHint: name === "list_thread_issues",
+            openWorldHint: false,
+          });
+        }
+        expect(tools.find((tool) => tool.name === "ci_rerun")?.annotations).toMatchObject({
           readOnlyHint: false,
+          destructiveHint: true,
           openWorldHint: true,
         });
-      }
-      for (const name of ["list_thread_issues", "unlink_issue"]) {
-        expect(tools.find((tool) => tool.name === name)?.annotations).toMatchObject({
-          readOnlyHint: name === "list_thread_issues",
-          openWorldHint: false,
-        });
-      }
-      expect(tools.find((tool) => tool.name === "ci_rerun")?.annotations).toMatchObject({
-        readOnlyHint: false,
-        destructiveHint: true,
-        openWorldHint: true,
-      });
 
-      // The handoff tool mutates thread state, reaches the network (origin
-      // fetch), and runs project setup scripts, so its MCP hints must not
-      // promise a read-only, closed-world, non-destructive tool.
-      const handoff = tools.find((tool) => tool.name === "t3_worktree_handoff");
-      expect(handoff?.annotations?.readOnlyHint).toBe(false);
-      expect(handoff?.annotations?.destructiveHint).toBe(true);
-      expect(handoff?.annotations?.openWorldHint).toBe(true);
-      const status = tools.find((tool) => tool.name === "t3_worktree_status");
-      expect(status?.annotations?.readOnlyHint).toBe(true);
-      expect(status?.annotations?.destructiveHint).toBe(false);
+        // The handoff tool mutates thread state, reaches the network (origin
+        // fetch), and runs project setup scripts, so its MCP hints must not
+        // promise a read-only, closed-world, non-destructive tool.
+        const handoff = tools.find((tool) => tool.name === "t3_worktree_handoff");
+        expect(handoff?.annotations?.readOnlyHint).toBe(false);
+        expect(handoff?.annotations?.destructiveHint).toBe(true);
+        expect(handoff?.annotations?.openWorldHint).toBe(true);
+        const status = tools.find((tool) => tool.name === "t3_worktree_status");
+        expect(status?.annotations?.readOnlyHint).toBe(true);
+        expect(status?.annotations?.destructiveHint).toBe(false);
 
-      // MCP requires every tool input schema to be a top-level object schema.
-      // A non-object schema (e.g. the anyOf produced by an empty
-      // Schema.Struct({})) makes clients reject the entire server.
-      for (const tool of tools) {
-        expect(tool.inputSchema.type, `inputSchema.type of ${tool.name}`).toBe("object");
-      }
-    }),
-  ).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        ServerSettings.layerTest({}),
-        NodeHttpServer.layerTest,
-        ServerConfig.layerTest(process.cwd(), { prefix: "t3-worktree-mcp-" }).pipe(
-          Layer.provide(NodeServices.layer),
+        // MCP requires every tool input schema to be a top-level object schema.
+        // A non-object schema (e.g. the anyOf produced by an empty
+        // Schema.Struct({})) makes clients reject the entire server.
+        for (const tool of tools) {
+          expect(tool.inputSchema.type, `inputSchema.type of ${tool.name}`).toBe("object");
+        }
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ServerSettings.layerTest({}),
+          NodeHttpServer.layerTest,
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-worktree-mcp-" }).pipe(
+            Layer.provide(NodeServices.layer),
+          ),
+          NodeServices.layer,
         ),
-        NodeServices.layer,
       ),
     ),
-  ),
 );

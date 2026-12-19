@@ -6,7 +6,8 @@ import {
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/unstable/ai";
+import { McpSchema, Tool, Toolkit } from "effect/unstable/ai";
+import { githubEnabled } from "../../McpInvocationContext.ts";
 import { approvalDependencies, gitHubDependencies, gitHubError } from "../github/tools.ts";
 
 const changes = [...gitHubDependencies, ...approvalDependencies];
@@ -237,12 +238,12 @@ const linked = Tool.make("list_thread_issues", {
   .annotate(Tool.OpenWorld, false);
 
 export const IssuesToolkit = Toolkit.make(
-  list,
-  read,
-  create,
-  comment,
-  changeState,
-  link,
+  list.annotate(McpSchema.EnabledWhen, githubEnabled),
+  read.annotate(McpSchema.EnabledWhen, githubEnabled),
+  create.annotate(McpSchema.EnabledWhen, githubEnabled),
+  comment.annotate(McpSchema.EnabledWhen, githubEnabled),
+  changeState.annotate(McpSchema.EnabledWhen, githubEnabled),
+  link.annotate(McpSchema.EnabledWhen, githubEnabled),
   unlink,
   linked,
 );

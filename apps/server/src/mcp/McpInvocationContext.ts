@@ -27,12 +27,22 @@ export interface McpInvocationScope {
   readonly issuedAt: number;
   /** Sampled for each request, including discovery, so a live credential follows Labs. */
   readonly threadGroups?: boolean;
+  readonly githubEnabled?: boolean;
 }
 
 export class McpInvocationContext extends Context.Service<
   McpInvocationContext,
   McpInvocationScope
 >()("t3/mcp/McpInvocationContext") {}
+
+/** Only advertise operations that need GitHub when the hosting integration is enabled.
+ * Handlers still check the current setting before making a request. */
+export const githubEnabled = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  return (
+    !!fiber && Context.getOrUndefined(fiber.context, McpInvocationContext)?.githubEnabled === true
+  );
+};
 
 /** Discovery only. The write handler and the orchestrator check the setting as well. */
 export const hiddenWhileThreadGroupsOff = (): boolean => {
