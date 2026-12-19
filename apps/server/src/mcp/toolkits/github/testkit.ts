@@ -16,6 +16,10 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts";
+import { createModelSelection } from "@t3tools/shared/model";
+import { ProviderInstanceRegistry } from "../../../provider/Services/ProviderInstanceRegistry.ts";
+import type { WriteReviewGuide } from "../../../textGeneration/ReviewGuide.ts";
+import { ReviewGuideStore } from "./guideStore.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { GitVcsDriver } from "../../../vcs/GitVcsDriver.ts";
 import * as Effect from "effect/Effect";
@@ -70,6 +74,7 @@ const project: OrchestrationProjectShell = {
 };
 export const caller = {
   id: ThreadId.make("github-caller"),
+  modelSelection: createModelSelection(ProviderInstanceId.make("codex"), "gpt-5.4-mini"),
   projectId,
   providerInstanceId: ProviderInstanceId.make("codex"),
   activeRunId: RunId.make("github-run"),
@@ -152,6 +157,9 @@ export const detail: PullRequestDetail = {
 };
 
 export interface Options {
+  readonly store?: ReviewGuideStore["Service"];
+  readonly generate?: WriteReviewGuide;
+  readonly stopGuide?: boolean;
   readonly issues?: ReadonlyArray<ThreadIssueLink>;
   readonly git?: (args: ReadonlyArray<string>) => string;
   readonly disabled?: boolean;
@@ -181,6 +189,18 @@ export function dependencies(options: Options = {}) {
   const providerThreadId = ProviderThreadId.make("github-provider");
   const layer = Layer.mergeAll(
     NodeServices.layer,
+    options.store
+      ? Layer.succeed(ReviewGuideStore, options.store)
+      : Layer.mock(ReviewGuideStore)({}),
+    Layer.mock(ProviderInstanceRegistry)({
+      getInstance: (instanceId) =>
+        Effect.succeed({
+          instanceId,
+          enabled: true,
+          driverKind: "codex",
+          textGeneration: { generateReviewGuide: options.generate },
+        } as never),
+    }),
     Layer.mock(GitVcsDriver)({
       execute: (input) =>
         Effect.sync(
@@ -219,6 +239,12 @@ export function dependencies(options: Options = {}) {
         }),
     }),
     Layer.mock(ProjectionStoreV2)({
+      getThreadRecords: () =>
+        Effect.succeed({
+          turnItems: options.stopGuide
+            ? [{ type: "run_interrupt_request", runId: current.activeRunId }]
+            : [],
+        } as never),
       getRunningTurnContext: () =>
         Effect.succeed({
           run: {
@@ -238,6 +264,7 @@ export function dependencies(options: Options = {}) {
       getNextTurnItemOrdinal: () => Effect.succeed(4),
     }),
     Layer.mock(EventSinkV2)({
+      latestSequence: () => Effect.succeed(333),
       writeIfRunCurrent: (input) =>
         Effect.sync(() => {
           events = input.events;
@@ -255,6 +282,7 @@ export function dependencies(options: Options = {}) {
           };
         }),
       stream: (input) => {
+        if (input?.afterSequence === 333) return Stream.never;
         sequence.push(input?.afterSequence ?? -1);
         const pending = events.find((event) => event.type === "runtime-request.updated");
         if (!pending || pending.type !== "runtime-request.updated")

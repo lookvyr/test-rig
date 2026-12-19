@@ -190,6 +190,28 @@ function withFakeClaudeEnv<A, E, R>(
 }
 
 it.layer(ClaudeTextGenerationTestLayer)("ClaudeTextGeneration", (it) => {
+  it.effect("runs guides without allowed tools, session persistence or skipped permissions", () =>
+    withFakeClaudeEnv(
+      {
+        output: '{"structured_output":{"stops":[]}}',
+        argsMustContain: "--strict-mcp-config",
+        argsMustNotContain: "--dangerously-skip-permissions",
+        stdinMustContain: "Review only this patch",
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const generated = yield* textGeneration.generateReviewGuide!({
+            cwd: process.cwd(),
+            prompt: "Review only this patch",
+            modelSelection: createModelSelection(
+              ProviderInstanceId.make("claudeAgent"),
+              "claude-opus-4-6",
+            ),
+          });
+          expect(generated.stops).toEqual([]);
+        }),
+    ),
+  );
   it.effect("forwards Claude thinking settings for Haiku without passing effort", () =>
     withFakeClaudeEnv(
       {

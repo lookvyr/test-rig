@@ -150,6 +150,7 @@ it.effect("production mcp layer lists worktree tools over http", () =>
       expect(toolNames).toContain("preview_status");
       expect(toolNames).toContain("delegate_task");
       for (const name of [
+        "read_pull_request_guide",
         "pull_request_list",
         "pull_request_read",
         "ci_logs",
@@ -162,6 +163,7 @@ it.effect("production mcp layer lists worktree tools over http", () =>
         });
       }
       for (const name of [
+        "write_pull_request_guides",
         "pull_request_create",
         "pull_request_update",
         "pull_request_respond",

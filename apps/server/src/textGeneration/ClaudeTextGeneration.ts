@@ -18,6 +18,7 @@ import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/s
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 
 import { TextGenerationError } from "@t3tools/contracts";
+import { ReviewGuideOutput, type WriteReviewGuide } from "./ReviewGuide.ts";
 import * as TextGeneration from "./TextGeneration.ts";
 import {
   buildBranchNamePrompt,
@@ -82,6 +83,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
   const encodeJsonForOperation = (
     operation:
       | "generateCommitMessage"
+      | "generateReviewGuide"
       | "generatePrContent"
       | "generateBranchName"
       | "generateThreadTitle",
@@ -112,6 +114,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
   }: {
     operation:
       | "generateCommitMessage"
+      | "generateReviewGuide"
       | "generatePrContent"
       | "generateBranchName"
       | "generateThreadTitle";
@@ -168,7 +171,19 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
           resolveClaudeApiModelId(modelSelection),
           ...(cliEffort ? ["--effort", cliEffort] : []),
           ...(settingsJson ? ["--settings", settingsJson] : []),
-          "--dangerously-skip-permissions",
+          ...(operation === "generateReviewGuide"
+            ? [
+                "--tools",
+                "",
+                "--disable-slash-commands",
+                "--strict-mcp-config",
+                "--setting-sources",
+                "",
+                "--permission-mode",
+                "dontAsk",
+                "--no-session-persistence",
+              ]
+            : ["--dangerously-skip-permissions"]),
         ],
         { env: claudeEnvironment },
       );
@@ -360,7 +375,15 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       };
     });
 
+  const generateReviewGuide: WriteReviewGuide = (input) =>
+    runClaudeJson({
+      ...input,
+      operation: "generateReviewGuide",
+      outputSchemaJson: ReviewGuideOutput,
+    });
+
   return {
+    generateReviewGuide,
     generateCommitMessage,
     generatePrContent,
     generateBranchName,

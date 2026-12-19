@@ -19,6 +19,7 @@ import {
 } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/unstable/ai";
 
@@ -31,6 +32,9 @@ import { ProjectService } from "../../../project/ProjectService.ts";
 import { PullRequestService } from "../../../pullRequest/PullRequestService.ts";
 import { ServerSettingsService } from "../../../serverSettings.ts";
 import { GitHubApi } from "../../../sourceControl/GitHubApi.ts";
+import { ProviderInstanceRegistry } from "../../../provider/Services/ProviderInstanceRegistry.ts";
+import { ReviewGuide, ReviewGuideRun } from "../../../textGeneration/ReviewGuide.ts";
+import { ReviewGuideStore } from "./guideStore.ts";
 import { GitVcsDriver } from "../../../vcs/GitVcsDriver.ts";
 import { McpInvocationContext } from "../../McpInvocationContext.ts";
 
@@ -429,7 +433,65 @@ const merge = Tool.make("pull_request_merge", {
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true);
 
+export const GuideInput = Schema.Struct({
+  ...target,
+  url: Schema.optional(TrimmedNonEmptyString),
+  host: Schema.optional(TrimmedNonEmptyString),
+});
+export const WriteGuidesInput = Schema.Struct({
+  pullRequests: Schema.Array(GuideInput).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+});
+const writeGuides = Tool.make("write_pull_request_guides", {
+  description:
+    "Start local review guides for up to 20 GitHub PRs in this project. Ask the user first. A separate approval covers the named revisions and provider usage. Existing jobs on that head are joined. Read progress with read_pull_request_guide.",
+  parameters: WriteGuidesInput,
+  success: Schema.Struct({
+    guides: Schema.Array(
+      Schema.Struct({
+        ...identity,
+        outcome: Schema.Literals(["started", "running", "failed"]),
+        detail: Schema.NullOr(Schema.String),
+      }),
+    ),
+  }),
+  dependencies: [
+    ...reads,
+    ...approvalDependencies,
+    ReviewGuideStore,
+    ProviderInstanceRegistry,
+    FileSystem.FileSystem,
+    Path.Path,
+  ],
+  failure: gitHubError,
+})
+  .annotate(Tool.Title, "Write pull request guides")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true);
+const readGuide = Tool.make("read_pull_request_guide", {
+  description:
+    "Read a locally saved review guide and compare its head to GitHub. Reports a running or failed job without starting one.",
+  parameters: GuideInput,
+  success: Schema.Struct({
+    ...identity,
+    guide: Schema.NullOr(ReviewGuide),
+    run: Schema.NullOr(ReviewGuideRun),
+    currentHeadSha: Schema.NullOr(Schema.String),
+    stale: Schema.Boolean,
+  }),
+  dependencies: [...reads, ReviewGuideStore],
+  failure: gitHubError,
+})
+  .annotate(Tool.Title, "Read pull request guide")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true);
+
 export const GitHubToolkit = Toolkit.make(
+  writeGuides,
+  readGuide,
   list,
   read,
   logs,

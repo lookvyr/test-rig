@@ -20,6 +20,7 @@ import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath } from "../pathExpansion.ts";
 import { codexExecLaunchArgs, resolveCodexLaunchArgs } from "../provider/Layers/codexLaunchArgs.ts";
+import { ReviewGuideOutput, type WriteReviewGuide } from "./ReviewGuide.ts";
 import * as TextGeneration from "./TextGeneration.ts";
 import {
   buildBranchNamePrompt,
@@ -37,6 +38,26 @@ import {
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import { getCodexServiceTierOptionValue } from "../codexModelOptions.ts";
 
+const decodeServers = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        enabled: Schema.Boolean,
+      }),
+    ),
+  ),
+);
+const encodeName = Schema.encodeSync(Schema.fromJsonString(Schema.String));
+const reviewConfig = [
+  "features.plugins=false",
+  "features.apps=false",
+  "features.connectors=false",
+  "features.hooks=false",
+  "features.multi_agent=false",
+  'web_search="disabled"',
+  'approval_policy="never"',
+].flatMap((entry) => ["--config", entry]);
 const CODEX_TIMEOUT_MS = 180_000;
 const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 /**
@@ -96,6 +117,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
   const encodeJsonForOperation = (
     operation:
       | "generateCommitMessage"
+      | "generateReviewGuide"
       | "generatePrContent"
       | "generateBranchName"
       | "generateThreadTitle",
@@ -115,6 +137,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
   const materializeImageAttachments = Effect.fn("materializeImageAttachments")(function* (
     _operation:
       | "generateCommitMessage"
+      | "generateReviewGuide"
       | "generatePrContent"
       | "generateBranchName"
       | "generateThreadTitle",
@@ -146,6 +169,60 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     return { imagePaths };
   });
 
+  // An empty mcp_servers table merges with the user's config. Disable each
+  // named server explicitly, and fail closed if the resulting list is not empty.
+  const reviewOverrides = Effect.fn("CodexTextGeneration.reviewOverrides")(function* (
+    cwd: string,
+    args: ReadonlyArray<string>,
+  ) {
+    const env = {
+      ...resolvedEnvironment,
+      ...(codexConfig.homePath ? { CODEX_HOME: expandHomePath(codexConfig.homePath) } : {}),
+    };
+    const fail = () =>
+      new TextGenerationError({
+        operation: "generateReviewGuide",
+        detail: "Cannot establish that Codex MCP tools are off for this review.",
+      });
+    const list = (overrides: ReadonlyArray<string>) =>
+      Effect.gen(function* () {
+        const command = yield* resolveSpawnCommand(
+          codexConfig.binaryPath || "codex",
+          [...args, ...overrides, "mcp", "list", "--json"],
+          { env },
+        );
+        const child = yield* commandSpawner.spawn(
+          ChildProcess.make(command.command, command.args, {
+            cwd,
+            env,
+            shell: command.shell,
+            forceKillAfter: "1 second",
+          }),
+        );
+        const [stdout, , exitCode] = yield* Effect.all(
+          [
+            child.stdout.pipe(Stream.decodeText(), Stream.mkString),
+            child.stderr.pipe(Stream.runDrain),
+            child.exitCode,
+          ],
+          { concurrency: "unbounded" },
+        );
+        if (exitCode !== 0) return yield* fail();
+        return (yield* decodeServers(stdout)).filter((server) => server.enabled);
+      }).pipe(Effect.scoped, Effect.timeout("20 seconds"), Effect.mapError(fail));
+    const active = yield* list(reviewConfig);
+    if (active.length === 0) return reviewConfig;
+    const flags = [
+      ...reviewConfig,
+      "--config",
+      "mcp_servers={" +
+        active.map(({ name }) => encodeName(name) + "={enabled=false}").join(",") +
+        "}",
+    ];
+    if ((yield* list(flags)).length > 0) return yield* fail();
+    return flags;
+  });
+
   const runCodexJson = Effect.fn("runCodexJson")(function* <S extends Schema.Top>({
     operation,
     cwd,
@@ -156,6 +233,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
   }: {
     operation:
       | "generateCommitMessage"
+      | "generateReviewGuide"
       | "generatePrContent"
       | "generateBranchName"
       | "generateThreadTitle";
@@ -174,6 +252,9 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
 
     const runCodexCommand = Effect.fn("runCodexJson.runCodexCommand")(function* () {
       const launchArgs = resolveCodexLaunchArgs(codexConfig.launchArgs, resolvedEnvironment);
+      const execArgs = codexExecLaunchArgs(launchArgs);
+      const overrides =
+        operation === "generateReviewGuide" ? yield* reviewOverrides(cwd, execArgs) : [];
       const reasoningEffort =
         getModelSelectionStringOptionValue(modelSelection, "reasoningEffort") ??
         DEFAULT_TEXT_GENERATION_REASONING_EFFORT;
@@ -182,7 +263,8 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         codexConfig.binaryPath || "codex",
         [
           "exec",
-          ...codexExecLaunchArgs(launchArgs),
+          ...execArgs,
+          ...overrides,
           "--ephemeral",
           "--skip-git-repo-check",
           "-s",
@@ -393,7 +475,15 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       } satisfies TextGeneration.ThreadTitleGenerationResult;
     });
 
+  const generateReviewGuide: WriteReviewGuide = (input) =>
+    runCodexJson({
+      ...input,
+      operation: "generateReviewGuide",
+      outputSchemaJson: ReviewGuideOutput,
+    });
+
   return {
+    generateReviewGuide,
     generateCommitMessage,
     generatePrContent,
     generateBranchName,

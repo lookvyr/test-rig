@@ -24,6 +24,7 @@ import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolki
 import { HtmlPreviewHandlersLive, HtmlRenderHandlersLive } from "./toolkits/html/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import { AttachmentHandlersLive } from "./toolkits/attachment/handlers.ts";
+import { guideStoreLayer } from "./toolkits/github/guideStore.ts";
 import { GitHubToolkit } from "./toolkits/github/tools.ts";
 import { GitHubHandlersLive } from "./toolkits/github/handlers.ts";
 import { IssuesToolkit } from "./toolkits/issues/tools.ts";
@@ -435,6 +436,9 @@ export const layer = Layer.mergeAll(
   AttachmentRegistrationLive,
   HtmlRenderRegistrationLive,
   PullRequestsToolkitRegistrationLive,
-  compactToolkit(GitHubToolkit).pipe(Layer.provide(GitHubHandlersLive)),
+  compactToolkit(GitHubToolkit).pipe(
+    Layer.provide(GitHubHandlersLive),
+    Layer.provide(guideStoreLayer),
+  ),
   compactToolkit(IssuesToolkit).pipe(Layer.provide(IssuesHandlersLive)),
 ).pipe(Layer.provideMerge(McpTransportLive));

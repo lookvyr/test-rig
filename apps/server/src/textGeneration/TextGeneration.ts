@@ -11,6 +11,7 @@ import { TextGenerationError } from "@t3tools/contracts";
 
 import * as ProviderInstanceRegistry from "../provider/Services/ProviderInstanceRegistry.ts";
 import type { ProviderInstance } from "../provider/ProviderDriver.ts";
+import type { WriteReviewGuide } from "./ReviewGuide.ts";
 import type { TextGenerationPolicy } from "./TextGenerationPolicy.ts";
 
 export interface CommitMessageGenerationInput {
@@ -95,6 +96,8 @@ export interface TextGenerationService {
 export class TextGeneration extends Context.Service<
   TextGeneration,
   {
+    /** Only local drivers that can isolate an untrusted review may opt in. */
+    readonly generateReviewGuide?: WriteReviewGuide;
     /**
      * Generate a commit message from staged change context.
      */

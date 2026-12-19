@@ -37,6 +37,7 @@ function makeFakeCodexBinary(
     requireServiceTier?: string;
     requireReasoningEffort?: string;
     forbidReasoningEffort?: boolean;
+    activeMcp?: "disables" | "persists";
     requireArg?: string;
     forbidArg?: string;
     stdinMustContain?: string;
@@ -55,6 +56,17 @@ function makeFakeCodexBinary(
       [
         "#!/bin/sh",
         'original_args="$*"',
+        ...(input.activeMcp
+          ? [
+              'case "$original_args" in *"mcp list --json"*)',
+              ...(input.activeMcp === "disables"
+                ? ['case "$original_args" in *"enabled=false"*) echo "[]"; exit 0;; esac']
+                : []),
+              `echo '[{"name":"review.issue","enabled":true}]'`,
+              "exit 0;; esac",
+              'case "$original_args" in *"enabled=false"*) ;; *) exit 8;; esac',
+            ]
+          : []),
         'output_path=""',
         'seen_image="0"',
         'seen_service_tier=""',
@@ -187,6 +199,7 @@ function withFakeCodexEnv<A, E, R>(
     requireServiceTier?: string;
     requireReasoningEffort?: string;
     forbidReasoningEffort?: boolean;
+    activeMcp?: "disables" | "persists";
     requireArg?: string;
     forbidArg?: string;
     stdinMustContain?: string;
@@ -207,6 +220,32 @@ function withFakeCodexEnv<A, E, R>(
 }
 
 it.layer(CodexTextGenerationTestLayer)("CodexTextGeneration", (it) => {
+  it.effect("isolates a read-only guide from configured MCP services", () =>
+    withFakeCodexEnv(
+      { output: '{"stops":[]}', activeMcp: "disables", requireArg: "-s read-only" },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const generated = yield* textGeneration.generateReviewGuide!({
+            cwd: process.cwd(),
+            prompt: "Review only this patch",
+            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+          });
+          expect(generated.stops).toEqual([]);
+        }),
+    ),
+  );
+  it.effect("refuses a guide if an MCP service stays enabled", () =>
+    withFakeCodexEnv({ output: '{"stops":[]}', activeMcp: "persists" }, (textGeneration) =>
+      Effect.gen(function* () {
+        const failure = yield* textGeneration.generateReviewGuide!({
+          cwd: process.cwd(),
+          prompt: "Review only this patch",
+          modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+        }).pipe(Effect.flip);
+        expect(failure.detail).toContain("MCP tools are off");
+      }),
+    ),
+  );
   it.effect("generates a branch after the caller's request scope has closed", () =>
     withFakeCodexEnv({ output: JSON.stringify({ branch: "Fix login" }) }, (textGeneration) =>
       Effect.gen(function* () {
