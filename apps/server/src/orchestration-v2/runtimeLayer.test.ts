@@ -2383,6 +2383,59 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
   );
 
   it.effect(
+    "persists local GitHub issue links once and replays removal without changing PR state",
+    () =>
+      Effect.gen(function* () {
+        const engine = yield* Orchestrator.OrchestratorV2;
+        const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+        const threadId = ThreadId.make("issue-links");
+        const projectId = ProjectId.make("issue-project");
+        yield* engine.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("issue-create-thread"),
+          threadId,
+          projectId,
+          title: "Issue links",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        const issue = {
+          projectId,
+          tracker: "github",
+          host: "github.com",
+          scope: "owner/repo",
+          key: "31",
+          url: "https://github.com/owner/repo/issues/31",
+          source: "agent",
+          displayKey: "#31",
+          title: "Improve keyboard navigation",
+        } as const;
+        const set = (id: string, linked: boolean) =>
+          engine.dispatch({
+            type: "thread.issue.set",
+            commandId: CommandId.make(id),
+            threadId,
+            issue,
+            linked,
+          });
+        yield* set("link-issue", true);
+        yield* set("link-issue-duplicate", true);
+        assert.isTrue((yield* maintenance.rebuild).valid);
+        const linked = (yield* engine.getThreadProjection(threadId)).thread;
+        assert.deepEqual(linked.issues, [issue]);
+        assert.deepEqual(linked.pullRequests ?? [], []);
+        yield* set("unlink-issue", false);
+        assert.isTrue((yield* maintenance.rebuild).valid);
+        assert.deepEqual((yield* engine.getThreadProjection(threadId)).thread.issues, []);
+      }),
+  );
+
+  it.effect(
     "migrates a legacy link, keeps manual links with discovery disabled, and persists dismissals",
     () =>
       Effect.gen(function* () {

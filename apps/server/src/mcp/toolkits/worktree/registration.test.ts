@@ -149,10 +149,38 @@ it.effect("production mcp layer lists worktree tools over http", () =>
       // than replacing them.
       expect(toolNames).toContain("preview_status");
       expect(toolNames).toContain("delegate_task");
-      for (const name of ["pull_request_list", "pull_request_read", "ci_logs"]) {
+      for (const name of [
+        "pull_request_list",
+        "pull_request_read",
+        "ci_logs",
+        "list_issues",
+        "read_issue",
+      ]) {
         expect(tools.find((tool) => tool.name === name)?.annotations).toMatchObject({
           readOnlyHint: true,
           openWorldHint: true,
+        });
+      }
+      for (const name of [
+        "pull_request_create",
+        "pull_request_update",
+        "pull_request_respond",
+        "pull_request_review",
+        "pull_request_merge",
+        "create_issue",
+        "comment_on_issue",
+        "set_issue_state",
+        "link_issue",
+      ]) {
+        expect(tools.find((tool) => tool.name === name)?.annotations).toMatchObject({
+          readOnlyHint: false,
+          openWorldHint: true,
+        });
+      }
+      for (const name of ["list_thread_issues", "unlink_issue"]) {
+        expect(tools.find((tool) => tool.name === name)?.annotations).toMatchObject({
+          readOnlyHint: name === "list_thread_issues",
+          openWorldHint: false,
         });
       }
       expect(tools.find((tool) => tool.name === "ci_rerun")?.annotations).toMatchObject({

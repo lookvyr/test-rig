@@ -10,6 +10,7 @@ import {
   RunId,
   ThreadId,
   type OrchestrationProjectShell,
+  type ThreadIssueLink,
   type OrchestrationV2ThreadShell,
   type PullRequestDetail,
   type OrchestrationV2DomainEvent,
@@ -151,6 +152,7 @@ export const detail: PullRequestDetail = {
 };
 
 export interface Options {
+  readonly issues?: ReadonlyArray<ThreadIssueLink>;
   readonly git?: (args: ReadonlyArray<string>) => string;
   readonly disabled?: boolean;
   readonly caller?: OrchestrationV2ThreadShell;
@@ -206,7 +208,7 @@ export function dependencies(options: Options = {}) {
     Layer.mock(ThreadManagementService)({
       getThreadShell: () => Effect.succeed(current),
       getProjectThreadRecords: ({ threadId }) =>
-        Effect.succeed({ thread: { ...current, id: threadId } } as never),
+        Effect.succeed({ thread: { ...current, id: threadId, issues: options.issues } } as never),
     }),
     Layer.mock(ProjectService)({ getShell: () => Effect.succeed(Option.some(project)) }),
     Layer.mock(OrchestratorV2)({

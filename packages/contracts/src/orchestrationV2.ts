@@ -450,7 +450,22 @@ export const SetThreadGroupCommand = Schema.Struct({
 });
 export type SetThreadGroupCommand = typeof SetThreadGroupCommand.Type;
 
+/** A local association, not a cache of the issue's live status or private discussion. */
+export const ThreadIssueLink = Schema.Struct({
+  projectId: ProjectId,
+  tracker: Schema.Literal("github"),
+  host: TrimmedNonEmptyString,
+  scope: TrimmedNonEmptyString,
+  key: TrimmedNonEmptyString,
+  url: TrimmedNonEmptyString,
+  source: Schema.Literal("agent"),
+  displayKey: TrimmedNonEmptyString,
+  title: Schema.String,
+});
+export type ThreadIssueLink = typeof ThreadIssueLink.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
+  issues: Schema.optional(Schema.Array(ThreadIssueLink)),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   worktreeCleanup: OrchestrationThreadShell.fields.worktreeCleanup,
   /** Retired temporary side chat marker. Such threads are deleted at startup. */
@@ -3598,6 +3613,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
     value: Schema.Json,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.issue.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    issue: ThreadIssueLink,
+    linked: Schema.Boolean,
   }),
   Schema.Struct({
     type: Schema.Literal("thread.worktree-cleanup.set"),
