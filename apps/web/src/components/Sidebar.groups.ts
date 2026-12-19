@@ -19,6 +19,7 @@ export function groupable(thread: Thread, environmentId: EnvironmentId | null): 
     thread.environmentId === environmentId &&
     thread.archivedAt === null &&
     !thread.sideOfThreadId &&
+    !thread.lineage.sideChat &&
     thread.lineage.relationshipToParent !== "subagent"
   );
 }

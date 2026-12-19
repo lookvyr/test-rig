@@ -1,3 +1,4 @@
+import { ProjectIconOverride } from "./project.ts";
 import { OrchestrationThreadShell, ThreadPullRequestAssociation } from "./orchestration.ts";
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { WorktreeMcpHandoffResult } from "./worktreeMcp.ts";
@@ -407,12 +408,18 @@ const ThreadGroupId = TrimmedNonEmptyString.check(
 export const ThreadGroup = Schema.Struct({
   id: ThreadGroupId,
   name: ThreadGroupName,
+  icon: Schema.optional(ProjectIconOverride),
 });
 export type ThreadGroup = typeof ThreadGroup.Type;
+const sameGroupIcon = Schema.toEquivalence(ProjectIconOverride);
 export const sameThreadGroup = (
   a: ThreadGroup | null | undefined,
   b: ThreadGroup | null | undefined,
-) => a?.id === b?.id && a?.name === b?.name;
+) =>
+  a?.id === b?.id &&
+  a?.name === b?.name &&
+  (a?.icon === b?.icon ||
+    (a?.icon !== undefined && b?.icon !== undefined && sameGroupIcon(a.icon, b.icon)));
 
 const ThreadGroupTarget = Schema.Struct({
   threadId: ThreadId,
@@ -429,8 +436,14 @@ export const SetThreadGroupCommand = Schema.Struct({
   change: Schema.Union([
     Schema.Struct({ kind: Schema.Literal("create"), group: ThreadGroup }),
     Schema.Struct({ kind: Schema.Literal("move"), group: ThreadGroup }),
+    // Agent-created IDs can be new or name an existing group. Verify the full identity under lock.
+    Schema.Struct({ kind: Schema.Literal("join"), group: ThreadGroup }),
     Schema.Struct({ kind: Schema.Literal("remove") }),
-    Schema.Struct({ kind: Schema.Literal("rename"), name: ThreadGroupName }),
+    Schema.Struct({
+      kind: Schema.Literal("rename"),
+      name: ThreadGroupName,
+      icon: Schema.optional(Schema.NullOr(ProjectIconOverride)),
+    }),
     Schema.Struct({ kind: Schema.Literal("dissolve") }),
   ]),
 });

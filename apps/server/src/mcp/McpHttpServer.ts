@@ -47,6 +47,7 @@ import packageJson from "../../package.json" with { type: "json" };
 import type * as ServerConfig from "../config.ts";
 import { saveScreenshot, savedScreenshotMetadata, snapshotMetadata } from "./PreviewSnapshot.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
 import {
@@ -101,8 +102,11 @@ export const normalizeMcpHttpResponse = (
     : response;
 };
 
-const makeMcpAuthMiddleware = McpSessionRegistry.McpSessionRegistry.pipe(
-  Effect.map((registry): McpAuthMiddleware =>
+const makeMcpAuthMiddleware = Effect.all({
+  registry: McpSessionRegistry.McpSessionRegistry,
+  settings: ServerSettingsService,
+}).pipe(
+  Effect.map(({ registry, settings }): McpAuthMiddleware =>
     Effect.fn("McpHttpServer.authenticateRequest")(function* (httpEffect) {
       const request = yield* HttpServerRequest.HttpServerRequest;
       const authorization = request.headers.authorization;
@@ -120,8 +124,15 @@ const makeMcpAuthMiddleware = McpSessionRegistry.McpSessionRegistry.pipe(
         });
         return unauthorized;
       }
+      const threadGroups = yield* settings.getSettings.pipe(
+        Effect.map((value) => value.threadGroupsEnabled),
+        Effect.orElseSucceed(() => false),
+      );
       return yield* httpEffect.pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          ...invocation,
+          threadGroups,
+        }),
         Effect.map(normalizeMcpHttpResponse),
       );
     }),

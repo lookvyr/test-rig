@@ -139,6 +139,19 @@ An exclusion must be enforced at the owning server, process, or packaging
 boundary. Missing configuration or hidden UI is not sufficient when a route,
 lifecycle, executable provider, or outbound client remains reachable.
 
+## Orchestration permissions
+
+Auto and Full access are peers for orchestration. Either can launch, steer
+and control the other's threads and scheduled tasks. Live callers in either
+mode outside Plan may make the app changes allowed by the tool. This is the
+November 23, 2026 decision in `4552661de`. Preserve it when porting upstream
+permission checks.
+
+New work defaults to Auto. Spawned threads, delegates and scheduled work use
+Auto or Full access only. Manual modes may not spawn work. Provider restrictions
+and review still apply. In particular, Claude in Auto pre-approves read-only
+Test Rig tools and reviews writes through its classifier.
+
 ## Stop behavior
 
 As of October 7, 2026, Stop follows upstream's cascading behavior: it stops the

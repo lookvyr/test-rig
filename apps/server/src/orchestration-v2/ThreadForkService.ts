@@ -104,6 +104,8 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         }
         const targetThread: OrchestrationV2AppThread = {
           ...input.sourceProjection.thread,
+          // Grouping is decided under the dispatch locks, after checking Labs and lineage.
+          group: null,
           // PR context follows the conversation; watching remains the source thread's job.
           pullRequests: input.sourceProjection.thread.pullRequests?.map(
             ({ watch: _watch, ...link }) => link,

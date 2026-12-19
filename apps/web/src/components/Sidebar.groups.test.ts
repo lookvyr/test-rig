@@ -65,6 +65,7 @@ describe("manual groups", () => {
   });
   it("does not collect archived, side, subagent or other-server threads", () => {
     const side = { ...two, sideOfThreadId: one.id };
+    const sideChat = { ...two, lineage: { ...two.lineage, sideChat: true } };
     const child = {
       ...two,
       lineage: {
@@ -74,7 +75,9 @@ describe("manual groups", () => {
       },
     };
     const archive = { ...two, archivedAt: one.createdAt };
-    expect(groupRoster([one, side, child, archive, other], local).get(group.id)).toEqual([one]);
+    expect(groupRoster([one, side, sideChat, child, archive, other], local).get(group.id)).toEqual([
+      one,
+    ]);
   });
   it("offers one destination per group, with a checked location and a way to remove a member", () => {
     const roster = groupRoster([one, ungrouped, two], local);

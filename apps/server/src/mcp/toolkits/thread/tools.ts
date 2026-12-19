@@ -1,4 +1,5 @@
 import {
+  ThreadGroup,
   ScheduledTaskId,
   ScheduledTask,
   OrchestrationSearchThreadsInput,
@@ -20,7 +21,7 @@ import {
 } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/unstable/ai";
+import { McpSchema, Tool, Toolkit } from "effect/unstable/ai";
 
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
@@ -71,6 +72,20 @@ const commandTool = {
     Crypto.Crypto,
   ],
 };
+const ThreadGroupTool = Tool.make("t3_thread_group", {
+  ...commandTool,
+  description:
+    "Group or ungroup a thread. Omit threadId for this thread. Use action group with the id, name and icon from t3_thread_list or t3_thread_read, or a new UUID and short topic name. A new icon can be a Lucide icon with name and color. Ungroup before moving to a different group. Updating the name or icon for an existing ID edits that group. Ordinary launches and forks already try to join their source’s group. Check membership after launch.",
+  parameters: Schema.Struct({
+    threadId: Schema.optional(ThreadId),
+    action: Schema.Literals(["group", "ungroup"]),
+    group: Schema.optional(ThreadGroup),
+  }),
+})
+  .annotate(Tool.Title, "Group a thread")
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileThreadGroupsOff);
+
 const queueEntry = Schema.Struct({
   queuedRunId: RunId,
   text: Schema.String,
@@ -269,6 +284,7 @@ export const ThreadToolkit = Toolkit.make(
   PendingRequestReadTool,
   PendingRequestRespondTool,
   ThreadOrganizeTool,
+  ThreadGroupTool,
   QueueListTool,
   QueueReadTool,
   QueueEditTool,

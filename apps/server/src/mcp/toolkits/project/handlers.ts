@@ -22,6 +22,7 @@ import {
   readMutationCaller,
   unavailable,
 } from "../../threadAccess.ts";
+import { groupSpawnedThread } from "../../spawnGroup.ts";
 import { ProjectToolkit } from "./tools.ts";
 import { assertPendingUploadOwnership } from "../attachment/handlers.ts";
 import * as WorkspaceFolders from "../../../workspace/WorkspaceFolders.ts";
@@ -72,7 +73,7 @@ const withResolvedScripts = <
 export const ProjectHandlersLive = ProjectToolkit.toLayer({
   t3_thread_launch: (input) =>
     Effect.gen(function* () {
-      const { caller, scope } = yield* readMutationCaller();
+      const { caller, scope, threads } = yield* readMutationCaller();
       yield* assertUnattendedCaller(caller, "Project launches");
       const runtimeMode = yield* OrchestrationMcp.resolveSpawnRuntimeMode(
         caller.runtimeMode,
@@ -144,6 +145,7 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
       );
       const thread = result.projection.thread;
       const run = result.projection.runs.find((run) => run.userMessageId === messageId);
+      if (!result.resumed) yield* groupSpawnedThread(scope, threads, thread.id);
       return {
         threadId: thread.id,
         projectId: thread.projectId,

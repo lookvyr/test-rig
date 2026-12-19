@@ -1,3 +1,4 @@
+import { canShareGroup, groupWakeTime, newGroupFor, validGroupIcon } from "./threadGroups.ts";
 import * as Semaphore from "effect/Semaphore";
 import { ServerSettingsService } from "../serverSettings.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
@@ -267,6 +268,8 @@ export const OrchestratorV2Error = Schema.Union([
 export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 
 export interface OrchestratorV2DispatchResult {
+  /** A replay must not repeat post-commit work such as grouping a thread. */
+  readonly replayed?: true;
   readonly sequence: number;
   readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
 }
@@ -3848,6 +3851,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
 
+    // A retried fork was handled by its command receipt. A new command
+    // must not replace a thread (or a tombstone) or its group membership.
+    const targetExists = yield* projectionStore.getThread(command.targetThreadId).pipe(
+      Effect.map(() => true),
+      Effect.catchTag("ProjectionStoreThreadNotFoundError", () => Effect.succeed(false)),
+      mapDispatchError(command),
+    );
+    if (targetExists) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause:
+          command.sideChat === true
+            ? "The side chat identifier is already in use."
+            : "The fork identifier is already in use.",
+      });
+    }
     if (command.sideChat === true) {
       const refuse = (cause: string) =>
         new OrchestratorDispatchError({
@@ -3866,13 +3886,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return yield* refuse(
           `Thread ${command.sourceThreadId} has no worktree yet. Start the side chat once its worktree is set up.`,
         );
-      }
-      if (
-        (yield* projectionStore
-          .getThreadShell(command.targetThreadId)
-          .pipe(mapDispatchError(command))) !== null
-      ) {
-        return yield* refuse("The side chat identifier is already in use.");
       }
     }
 
@@ -3926,12 +3939,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       })
       .pipe(mapDispatchError(command));
 
+    // Fork and source membership commit together. Side chats and hidden
+    // sources must not carry even legacy membership through a context copy.
+    const source = sourceProjection.thread;
+    const share =
+      command.sideChat !== true &&
+      canShareGroup(source) &&
+      (yield* settingsService.getSettings.pipe(mapDispatchError(command))).threadGroupsEnabled;
+    const group = share ? (source.group ?? (yield* newGroupFor(source.title))) : undefined;
+    if (group && !source.group) {
+      yield* emitEvent({
+        type: "thread.metadata-updated",
+        threadId: source.id,
+        providerInstanceId: source.providerInstanceId,
+        occurredAt: now,
+        payload: { ...source, group },
+      });
+    }
     yield* emitEvent({
       type: "thread.created",
       threadId: command.targetThreadId,
       providerInstanceId: targetThread.providerInstanceId,
       occurredAt: now,
-      payload: targetThread,
+      payload: group ? { ...targetThread, group } : targetThread,
     });
     yield* emitEvent({
       type: "context-transfer.created",
@@ -11139,21 +11169,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const wholeGroup = change.kind === "rename" || change.kind === "dissolve";
     if (wholeGroup && !command.expectedGroup) return yield* fail("This thread has no group.");
     let group: ThreadGroup | null = null;
-    if (change.kind === "create" || change.kind === "move") {
+    let wake: DateTime.Utc | undefined;
+    if (change.kind === "create" || change.kind === "move" || change.kind === "join") {
       const members = yield* projectionStore
         .getThreadGroupMembers(change.group.id)
         .pipe(mapDispatchError(command));
       if (
         change.kind === "create"
           ? members.length !== 0
-          : !members.length ||
+          : (change.kind === "move" && !members.length) ||
             members.some((member) => !sameThreadGroup(change.group, member.group))
       ) {
         return yield* fail("The destination group changed. Choose the group again.");
       }
       group = change.group;
+      wake = groupWakeTime(members, yield* DateTime.now);
     } else if (change.kind === "rename" && command.expectedGroup) {
-      group = { id: command.expectedGroup.id, name: change.name };
+      const icon = change.icon === undefined ? command.expectedGroup.icon : change.icon;
+      group = { id: command.expectedGroup.id, name: change.name, ...(icon ? { icon } : {}) };
+    }
+    if (group?.icon && !validGroupIcon(group.icon)) {
+      return yield* fail("Use one emoji or at most two characters for the group icon.");
     }
     const occurredAt = yield* DateTime.now;
     const seen = new Set<ThreadId>();
@@ -11164,8 +11200,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (
         thread.deletedAt !== null ||
         (thread.archivedAt !== null && !wholeGroup) ||
-        thread.sideOfThreadId != null ||
-        thread.lineage.relationshipToParent === "subagent"
+        !canShareGroup(thread)
       ) {
         return yield* fail("Only regular, available threads can change groups.");
       }
@@ -11173,7 +11208,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return yield* fail("Group membership changed. Review the selected threads and try again.");
       }
       if (sameThreadGroup(group, thread.group)) continue;
-      // Metadata only. Do not bump activity, wake parked work or change lineage.
+      // Never hide an unanswered question, failed turn or queued user message.
+      let inherit = false;
+      if (
+        wake &&
+        group?.id !== thread.group?.id &&
+        thread.pinnedAt == null &&
+        thread.archivedAt === null &&
+        thread.settledAt == null &&
+        thread.settledOverride !== "settled" &&
+        (!thread.snoozedUntil || DateTime.isLessThanOrEqualTo(thread.snoozedUntil, occurredAt))
+      ) {
+        const shell = yield* projectionStore
+          .getThreadShell(threadId)
+          .pipe(mapDispatchError(command));
+        if (shell && shell.pendingRuntimeRequest === null && shell.status !== "failed") {
+          const work = yield* projectionStore
+            .getThreadRecords(threadId, ["runs", "runtimeRequests"])
+            .pipe(mapDispatchError(command));
+          inherit =
+            !work.runtimeRequests.some((request) => request.status === "pending") &&
+            !work.runs.some((run) => run.status === "queued");
+        }
+      }
       yield* emit(
         events,
         command,
@@ -11182,7 +11239,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId,
         providerInstanceId: thread.providerInstanceId,
         occurredAt,
-        payload: { ...thread, group },
+        payload: {
+          ...thread,
+          group,
+          ...(inherit && wake
+            ? {
+                snoozedUntil: wake,
+                snoozedAt: occurredAt,
+                ...(thread.limitRecovery
+                  ? { limitRecovery: { ...thread.limitRecovery, snooze: false } }
+                  : {}),
+              }
+            : {}),
+        },
       });
     }
   });
@@ -11634,7 +11703,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (command.type === "queue.resume") {
         yield* mapDispatchError(command)(startNextQueuedRun(command.threadId));
       }
-      return existingResult.value;
+      return { ...existingResult.value, replayed: true };
     }
 
     const plan = yield* dispatchOnce(command).pipe(
@@ -11802,6 +11871,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const dispatchWithReceipt = (command: OrchestrationV2ServerCommand) =>
     Effect.gen(function* () {
       if (command.type === "thread.group.set") return yield* dispatchGroup(command);
+      if (command.type === "thread.fork" && command.sideChat !== true) {
+        // The first visible fork can update its source. Use the same lock
+        // ordering as a membership edit to avoid overwriting concurrent moves.
+        const source = yield* resolveThreadLockOwner(command.sourceThreadId);
+        const target = yield* resolveThreadLockOwner(command.targetThreadId);
+        let operation = dispatchWithReceiptEffect(command);
+        for (const id of Array.from(new Set([source, target]))
+          .sort()
+          .toReversed()) {
+          operation = threadDispatch.withLock(id, operation);
+        }
+        return yield* groupChanges.withPermit(operation);
+      }
       // A side chat fork writes under its parent's lock, like the side chat's later commands.
       const childOwner = yield* resolveThreadLockOwner(
         command.type === "thread.fork" && command.sideChat === true

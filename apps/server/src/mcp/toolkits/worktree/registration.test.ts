@@ -45,7 +45,7 @@ const StubServicesLive = Layer.mergeAll(
   Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
   Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
   Layer.mock(ProjectService.ProjectService)({}),
-  ServerSettings.layerTest({}),
+
   Layer.mock(GitWorkflowService.GitWorkflowService)({}),
   Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({}),
   Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
@@ -75,6 +75,7 @@ const decodeToolsListPayload = Schema.decodeUnknownEffect(ToolsListPayload);
 it.effect("production mcp layer lists worktree tools over http", () =>
   Effect.scoped(
     Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
       const routes = McpHttpServer.layer.pipe(Layer.provide(McpSessionRegistry.layer));
       yield* HttpRouter.serve(routes, {
         disableListenLog: true,
@@ -87,6 +88,7 @@ it.effect("production mcp layer lists worktree tools over http", () =>
         ),
         Layer.provide(PreviewAutomationBroker.layer),
         Layer.provide(StubServicesLive),
+        Layer.provide(Layer.succeed(ServerSettings.ServerSettingsService, settings)),
         Layer.build,
       );
 
@@ -112,21 +114,29 @@ it.effect("production mcp layer lists worktree tools over http", () =>
       expect(initResponse.status).toBe(200);
       const sessionId = initResponse.headers["mcp-session-id"];
 
-      const listResponse = yield* httpClient.post("/mcp", {
-        headers: {
-          accept: "application/json, text/event-stream",
-          authorization: auth,
-          "mcp-protocol-version": "2025-06-18",
-          ...(sessionId ? { "mcp-session-id": sessionId } : {}),
-        },
-        body: HttpBody.text(
-          `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
-          "application/json",
-        ),
+      const list = Effect.gen(function* () {
+        const listResponse = yield* httpClient.post("/mcp", {
+          headers: {
+            accept: "application/json, text/event-stream",
+            authorization: auth,
+            "mcp-protocol-version": "2025-06-18",
+            ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+          },
+          body: HttpBody.text(
+            `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
+            "application/json",
+          ),
+        });
+        const bodyText = yield* listResponse.text;
+        const payload = yield* decodeToolsListPayload(bodyText.match(/\{.*\}/s)![0]);
+        return payload.result.tools;
       });
-      const bodyText = yield* listResponse.text;
-      const payload = yield* decodeToolsListPayload(bodyText.match(/\{.*\}/s)![0]);
-      const tools = payload.result.tools;
+      const tools = yield* list;
+      expect(tools.some((tool) => tool.name === "t3_thread_group")).toBe(false);
+      yield* settings.updateSettings({ threadGroupsEnabled: true });
+      expect((yield* list).some((tool) => tool.name === "t3_thread_group")).toBe(true);
+      yield* settings.updateSettings({ threadGroupsEnabled: false });
+      expect((yield* list).some((tool) => tool.name === "t3_thread_group")).toBe(false);
       const toolNames = tools.map((tool) => tool.name);
       expect(toolNames).toContain("t3_worktree_handoff");
       expect(toolNames).toContain("t3_worktree_status");
@@ -156,6 +166,7 @@ it.effect("production mcp layer lists worktree tools over http", () =>
   ).pipe(
     Effect.provide(
       Layer.mergeAll(
+        ServerSettings.layerTest({}),
         NodeHttpServer.layerTest,
         ServerConfig.layerTest(process.cwd(), { prefix: "t3-worktree-mcp-" }).pipe(
           Layer.provide(NodeServices.layer),

@@ -19,12 +19,17 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { ThreadToolkitHandlersLive } from "./handlers.ts";
 import { ThreadToolkit } from "./tools.ts";
 
-function organizeFixture(target: "omitted" | "self" | "other") {
+function organizeFixture(
+  target: "omitted" | "self" | "other",
+  threadGroups = false,
+  current?: OrchestrationV2ThreadShell["group"],
+) {
   return Effect.gen(function* () {
     const callerId = ThreadId.make("thread:caller");
     const targetId = target === "other" ? ThreadId.make("thread:other") : callerId;
     const providerInstanceId = ProviderInstanceId.make("codex");
     const caller = {
+      ...(current ? { group: current } : {}),
       id: callerId,
       projectId: ProjectId.make("project:caller"),
       activeRunId: RunId.make("run:caller"),
@@ -45,6 +50,7 @@ function organizeFixture(target: "omitted" | "self" | "other") {
         providerInstanceId,
         capabilities: new Set(["orchestration" as const]),
         issuedAt: 0,
+        threadGroups,
       }),
       Layer.mock(ThreadManagement.ThreadManagementService)({
         getThreadShell: () => Effect.succeed(caller),
@@ -106,5 +112,52 @@ it.effect.each(["omitted", "self", "other"] as const)(
       expect(result.at(-1)?.result).toEqual(
         target === "other" ? { sequence: 1 } : { settlesWhenTurnEnds: true },
       );
+    }),
+);
+
+it.effect(
+  "joins a named group, protects existing membership and rejects direct calls while disabled",
+  () =>
+    Effect.gen(function* () {
+      const group = {
+        id: "release",
+        name: "Release",
+        icon: { kind: "lucide", name: "rocket", color: "blue" },
+      } as const;
+      for (const enabled of [true, false]) {
+        const { targetId, toolkit, dependencies, commands } = yield* organizeFixture(
+          "other",
+          enabled,
+        );
+        const result = yield* toolkit
+          .handle("t3_thread_group", { action: "group", group, threadId: targetId })
+          .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies), Effect.result);
+        if (enabled) {
+          expect(result._tag).toBe("Success");
+          expect(commands).toHaveLength(1);
+          expect(commands[0]).toMatchObject({
+            type: "thread.group.set",
+            threadId: targetId,
+            expectedGroup: null,
+            change: { kind: "join", group },
+          });
+        } else expect(commands).toHaveLength(0);
+      }
+      const { toolkit, dependencies, commands } = yield* organizeFixture("self", true, group);
+      yield* toolkit
+        .handle("t3_thread_group", { action: "group", group: { ...group, id: "different" } })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies), Effect.result);
+      expect(commands).toHaveLength(0);
+      yield* toolkit
+        .handle("t3_thread_group", { action: "group", group: { ...group, name: "Release 2" } })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      yield* toolkit
+        .handle("t3_thread_group", { action: "ungroup" })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      expect(
+        commands.map((command) =>
+          command.type === "thread.group.set" ? command.change.kind : null,
+        ),
+      ).toEqual(["rename", "remove"]);
     }),
 );

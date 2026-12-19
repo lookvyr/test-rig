@@ -1,4 +1,5 @@
 import {
+  sameThreadGroup,
   type CommandId,
   type RuntimeRequestId,
   ThreadId,
@@ -271,6 +272,53 @@ export const ThreadToolkitHandlersLive = ThreadToolkit.toLayer({
       queuedRunId: input.queuedRunId,
       targetRunId: input.targetRunId,
     })),
+  t3_thread_group: (input) =>
+    Effect.gen(function* () {
+      const { scope, threads, projection } = yield* readWritableThread(input.threadId);
+      if (scope.threadGroups !== true) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Thread groups is off. You can enable it in Settings → Labs.",
+        });
+      }
+      const current = projection.thread.group ?? null;
+      const common = {
+        type: "thread.group.set" as const,
+        commandId: yield* newCommandId(),
+        threadId: projection.thread.id,
+        expectedGroup: current,
+      };
+      if (input.action === "ungroup") {
+        const result = yield* threads
+          .dispatch({ ...common, change: { kind: "remove" } })
+          .pipe(Effect.mapError(dispatchFailure));
+        return { sequence: result.sequence };
+      }
+      const group = input.group;
+      if (!group) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Provide a group with an ID and name.",
+        });
+      }
+      if (current && current.id !== group.id) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "This thread already belongs to " + current.name + ". Ungroup it before moving it.",
+        });
+      }
+      const result = yield* threads
+        .dispatch({
+          ...common,
+          change:
+            current && !sameThreadGroup(current, group)
+              ? { kind: "rename", name: group.name, ...(group.icon && { icon: group.icon }) }
+              : { kind: "join", group },
+        })
+        .pipe(Effect.mapError(dispatchFailure));
+      return { sequence: result.sequence };
+    }),
   t3_thread_organize: (input) =>
     Effect.gen(function* () {
       const { threads, projection, caller } = yield* readWritableThread(input.threadId);

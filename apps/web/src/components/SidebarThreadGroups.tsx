@@ -15,7 +15,7 @@ import {
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
 import { ChevronRightIcon, EllipsisIcon, FolderIcon, ShieldQuestionIcon } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useMemo, useState } from "react";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { readThreadActionState, resolveSnoozeChoice } from "../hooks/useThreadActionMenu";
 import type { useNewThreadHandler } from "../hooks/useHandleNewThread";
@@ -50,6 +50,11 @@ import {
 import { Input } from "./ui/input";
 import { toastManager } from "./ui/toast";
 
+const ThreadGroupIcon = lazy(() => import("./ThreadGroupIcon"));
+const ThreadGroupIconEditor = lazy(() =>
+  import("./ThreadGroupIcon").then((module) => ({ default: module.ThreadGroupIconEditor })),
+);
+
 const refOf = (thread: Thread) => scopeThreadRef(thread.environmentId, thread.id);
 const collapsedSchema = Schema.Array(Schema.String);
 const empty: readonly string[] = [];
@@ -59,8 +64,9 @@ interface GroupPrompt {
   description: string;
   accept: string;
   initialName?: string;
+  initialIcon?: ThreadGroup["icon"];
   targets?: readonly Thread[];
-  submit: (name: string) => Promise<boolean>;
+  submit: (name: string, icon: ThreadGroup["icon"]) => Promise<boolean>;
 }
 
 function ConfirmGroupChange({
@@ -73,13 +79,15 @@ function ConfirmGroupChange({
   scopedProjectKeys: ReadonlySet<string> | null;
 }) {
   const [name, setName] = useState(prompt.initialName ?? "");
+  const [icon, setIcon] = useState<ThreadGroup["icon"] | null>(prompt.initialIcon);
   const [busy, setBusy] = useState(false);
   const valid =
-    prompt.initialName === undefined || (name.trim().length > 0 && !/\p{Cc}/u.test(name));
+    icon !== null &&
+    (prompt.initialName === undefined || (name.trim().length > 0 && !/\p{Cc}/u.test(name)));
   const submit = async () => {
     if (!valid || busy) return;
     setBusy(true);
-    const result = await settlePromise(() => prompt.submit(name.trim()));
+    const result = await settlePromise(() => prompt.submit(name.trim(), icon ?? undefined));
     setBusy(false);
     if (result._tag === "Success" && result.value) close();
     if (result._tag === "Failure")
@@ -121,6 +129,15 @@ function ConfirmGroupChange({
                   disabled={busy}
                   onChange={(event) => setName(event.target.value)}
                 />
+              ) : null}
+              {prompt.initialName !== undefined ? (
+                <Suspense fallback={null}>
+                  <ThreadGroupIconEditor
+                    initial={prompt.initialIcon}
+                    onChange={setIcon}
+                    disabled={busy}
+                  />
+                </Suspense>
               ) : null}
               {prompt.targets ? (
                 <ul className="max-h-56 overflow-auto rounded-lg border border-border/70 divide-y divide-border/60">
@@ -269,8 +286,11 @@ export function useSidebarGroups({
             initialName: "",
             accept: "Create group",
             targets: members,
-            submit: (name) =>
-              changeMembership(members, { kind: "create", group: { id: randomUUID(), name } }),
+            submit: (name, icon) =>
+              changeMembership(members, {
+                kind: "create",
+                group: { id: randomUUID(), name, ...(icon ? { icon } : {}) },
+              }),
           });
           return false;
         }
@@ -353,12 +373,15 @@ export function useSidebarGroups({
         setPrompt({
           title: rename ? "Rename group" : "Ungroup “" + group.name + "”?",
           description: rename
-            ? "This updates the name for every member, including archived threads."
+            ? "The name and icon apply to every member, including archived threads."
             : "This removes the group from every project. All conversations, pins and worktrees are kept.",
-          ...(rename ? { initialName: group.name } : {}),
+          ...(rename ? { initialName: group.name, initialIcon: group.icon } : {}),
           accept: rename ? "Rename" : "Ungroup",
-          submit: (name) =>
-            changeMembership([first], rename ? { kind: "rename", name } : { kind: "dissolve" }),
+          submit: (name, icon) =>
+            changeMembership(
+              [first],
+              rename ? { kind: "rename", name, icon: icon ?? null } : { kind: "dissolve" },
+            ),
         });
         return;
       }
@@ -496,7 +519,17 @@ export function SidebarThreadGroup({
             !collapsed && "rotate-90",
           )}
         />
-        <FolderIcon className="size-4 shrink-0 text-sidebar-muted-foreground" aria-hidden />
+        {heading.icon ? (
+          <Suspense
+            fallback={
+              <FolderIcon className="size-4 shrink-0 text-sidebar-muted-foreground" aria-hidden />
+            }
+          >
+            <ThreadGroupIcon icon={heading.icon} />
+          </Suspense>
+        ) : (
+          <FolderIcon className="size-4 shrink-0 text-sidebar-muted-foreground" aria-hidden />
+        )}
         <span
           className="line-clamp-2 min-w-0 flex-1 leading-tight wrap-anywhere"
           title={heading.name}

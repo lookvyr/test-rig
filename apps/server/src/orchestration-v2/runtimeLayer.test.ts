@@ -9,6 +9,7 @@ import { vi } from "vite-plus/test";
 import {
   type ApplicationStoredEvent,
   CheckpointId,
+  EnvironmentId,
   ScheduledTaskId,
   CheckpointRef,
   CommandId,
@@ -65,6 +66,7 @@ import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { groupSpawnedThread } from "../mcp/spawnGroup.ts";
 import { ROLLBACK_FAILED_MESSAGE } from "./CheckpointRollbackService.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -6442,6 +6444,233 @@ it.layer(TestLayer)("manual thread groups", (it) => {
           assert.isNull(thread.archivedAt);
           assert.equal(thread.lineage.rootThreadId, id);
         }
+      }),
+  );
+});
+
+it.layer(TestLayer)("agent thread groups", (it) => {
+  const projectId = ProjectId.make("agent-group-project");
+  const create = (id: string) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make(id);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-" + id),
+        threadId,
+        projectId,
+        title: "   Investigate    release " + id,
+        modelSelection,
+        runtimeMode: "auto",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      return threadId;
+    });
+  const seed = Effect.gen(function* () {
+    yield* seedProject({
+      projectId,
+      title: "Agent groups",
+      workspaceRoot: "/tmp/agent-group-tests",
+      defaultModelSelection: modelSelection,
+      createdAt: "2026-11-02T01:00:00.000Z",
+    });
+    const settings = yield* ServerSettings.ServerSettingsService;
+    yield* settings.updateSettings({ threadGroupsEnabled: true });
+    return settings;
+  });
+  it.effect("concurrent first launches agree on one group while settings and later moves win", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      yield* seed;
+      const parentId = yield* create("controller");
+      const one = yield* create("first");
+      const two = yield* create("second");
+      const scope = {
+        threadId: parentId,
+        environmentId: EnvironmentId.make("local"),
+        providerInstanceId: modelSelection.instanceId,
+        providerSessionId: "local",
+        issuedAt: 1,
+        capabilities: new Set(["orchestration"] as const),
+        threadGroups: true,
+      };
+      const read = (id: ThreadId) =>
+        orchestrator.getThreadShell(id).pipe(Effect.map((t) => t?.group ?? null));
+      yield* groupSpawnedThread({ ...scope, threadGroups: false }, orchestrator, one);
+      assert.isNull(yield* read(parentId));
+      yield* Effect.all(
+        [one, two].map((id) => groupSpawnedThread(scope, orchestrator, id)),
+        { concurrency: "unbounded" },
+      );
+      const group = yield* read(parentId);
+      assert.equal(group?.name, "Investigate release controller");
+      assert.deepEqual(yield* read(one), group);
+      assert.deepEqual(yield* read(two), group);
+      const moved = {
+        id: "moved",
+        name: "Tools",
+        icon: { kind: "lucide", name: "wrench", color: "blue" },
+      } as const;
+      yield* orchestrator.dispatch({
+        type: "thread.group.set",
+        threadId: one,
+        commandId: CommandId.make("move-later"),
+        expectedGroup: group,
+        change: { kind: "create", group: moved },
+      });
+      yield* groupSpawnedThread(scope, orchestrator, one);
+      assert.deepEqual(yield* read(one), moved);
+      const three = yield* create("third");
+      yield* groupSpawnedThread(scope, orchestrator, three);
+      assert.deepEqual(yield* read(three), group);
+    }),
+  );
+  it.effect(
+    "forking groups a visible source once and keeps side chats and Labs-off forks out",
+    () =>
+      Effect.gen(function* () {
+        const settings = yield* seed;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sourceThreadId = yield* create("fork-parent");
+        const threadId = sourceThreadId;
+        const at = yield* DateTime.now;
+        const runId = RunId.make("completed-fork-source");
+        const messageId = MessageId.make("fork-input");
+        yield* (yield* EventSink.EventSinkV2).write({
+          commandId: CommandId.make("seed-fork"),
+          events: [
+            {
+              id: EventId.make(`${messageId}:event`),
+              type: "message.updated" as const,
+              threadId,
+              occurredAt: at,
+              payload: {
+                text: "Prepare the release",
+                id: messageId,
+                threadId,
+                runId,
+                nodeId: null,
+                role: "user" as const,
+                attachments: [],
+                streaming: false,
+                createdBy: "user" as const,
+                creationSource: "web" as const,
+                createdAt: at,
+                updatedAt: at,
+              },
+            },
+            {
+              id: EventId.make(`${runId}:event`),
+              type: "run.created" as const,
+              threadId,
+              runId,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: at,
+              payload: {
+                id: runId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId: modelSelection.instanceId,
+                modelSelection,
+                providerThreadId: null,
+                userMessageId: messageId,
+                rootNodeId: null,
+                activeAttemptId: null,
+                status: "completed" as const,
+                queuePosition: null,
+                requestedAt: at,
+                startedAt: at,
+                completedAt: at,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          ],
+        });
+        const fork = (id: string, sideChat = false) =>
+          Effect.gen(function* () {
+            const targetThreadId = ThreadId.make(id);
+            yield* orchestrator.dispatch({
+              type: "thread.fork",
+              commandId: CommandId.make("fork-" + id),
+              sourceThreadId,
+              targetThreadId,
+              sourcePoint: { type: "run", runId },
+              ...(sideChat ? { sideChat: true } : {}),
+              createdBy: "user",
+              creationSource: "web",
+            });
+            return (yield* orchestrator.getThreadProjection(targetThreadId)).thread.group ?? null;
+          });
+        const group = yield* fork("listed");
+        assert.isNotNull(group);
+        assert.deepEqual((yield* orchestrator.getThreadShell(sourceThreadId))?.group, group);
+        assert.deepEqual(yield* fork("listed-again"), group);
+        assert.isNull(yield* fork("side", true));
+        yield* settings.updateSettings({ threadGroupsEnabled: false });
+        assert.isNull(yield* fork("disabled"));
+        assert.deepEqual((yield* orchestrator.getThreadShell(sourceThreadId))?.group, group);
+      }),
+  );
+  it.effect(
+    "joins an asleep group without changing a pinned thread or the user's own wake time",
+    () =>
+      Effect.gen(function* () {
+        yield* seed;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const group = {
+          id: "parked",
+          name: "Parked",
+          icon: { kind: "emoji", emoji: "🌗" },
+        } as const;
+        const add = (threadId: ThreadId) =>
+          orchestrator.dispatch({
+            type: "thread.group.set",
+            threadId,
+            commandId: CommandId.make("join-" + threadId),
+            expectedGroup: null,
+            change: { kind: "join", group },
+          });
+        const first = yield* create("parked");
+        yield* add(first);
+        yield* orchestrator.dispatch({
+          type: "thread.snooze",
+          threadId: first,
+          commandId: CommandId.make("asleep"),
+          snoozedUntil: INDEFINITE_SNOOZE_UNTIL,
+        });
+        const second = yield* create("move-in");
+        yield* add(second);
+        const read = (threadId: ThreadId) =>
+          orchestrator.getThreadProjection(threadId).pipe(Effect.map((s) => s.thread));
+        const joined = yield* read(second);
+        assert.deepEqual(joined.group, group);
+        assert.deepEqual(joined.snoozedUntil, (yield* read(first)).snoozedUntil);
+        const third = yield* create("timed");
+        const wake = "2098-04-28T10:00:00.000Z";
+        yield* orchestrator.dispatch({
+          type: "thread.snooze",
+          threadId: third,
+          commandId: CommandId.make("timed"),
+          snoozedUntil: wake,
+        });
+        yield* add(third);
+        assert.equal(DateTime.formatIso((yield* read(third)).snoozedUntil!), wake);
+        const pinned = yield* create("pinned");
+        yield* orchestrator.dispatch({
+          type: "thread.pin",
+          threadId: pinned,
+          commandId: CommandId.make("pin-parked"),
+        });
+        yield* add(pinned);
+        assert.isNull((yield* read(pinned)).snoozedUntil);
+        const fourth = yield* create("active");
+        yield* add(fourth);
+        assert.isNull((yield* read(fourth)).snoozedUntil);
       }),
   );
 });

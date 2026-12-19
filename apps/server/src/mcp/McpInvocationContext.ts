@@ -6,6 +6,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 
 const ALL_MCP_CAPABILITIES = [
@@ -24,12 +25,22 @@ export interface McpInvocationScope {
   readonly providerInstanceId: ProviderInstanceId;
   readonly capabilities: ReadonlySet<McpCapability>;
   readonly issuedAt: number;
+  /** Sampled for each request, including discovery, so a live credential follows Labs. */
+  readonly threadGroups?: boolean;
 }
 
 export class McpInvocationContext extends Context.Service<
   McpInvocationContext,
   McpInvocationScope
 >()("t3/mcp/McpInvocationContext") {}
+
+/** Discovery only. The write handler and the orchestrator check the setting as well. */
+export const hiddenWhileThreadGroupsOff = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  return (
+    !!fiber && Context.getOrUndefined(fiber.context, McpInvocationContext)?.threadGroups === true
+  );
+};
 
 /** The error a missing capability surfaces as; preview keeps its own so the broker can route it. */
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"

@@ -86,7 +86,7 @@ Repository grouping keeps each fork separate from its upstream repository and fr
 Turn on **Settings → Labs → Thread groups** for this machine. Right-click a
 thread, choose **Add to group → New group**, and enter a name. You can select
 several threads first, including threads in different projects on this server.
-Each thread belongs to one manual group. Adding one does not move its files,
+A thread can belong to one group at a time. Grouping does not move its files,
 change its project, or include its side chats or delegated tasks.
 
 A heading appears in each section with members of the group. Select the heading
@@ -104,6 +104,17 @@ Choose **New draft in group** and a project from the menu to write a separate
 draft. Return through the same menu to resume it. Your regular project draft
 stays separate. The new thread joins the group when sent. Use **Remove group**
 in the draft to send it without a group.
+
+Choose an icon and color when creating or renaming a group. To reset its
+icon, select **Default**.
+
+Try asking the agent to “start two independent threads in this group to
+check the API and the UI.” A new independent thread joins the conversation's
+group. The first launch from an ungrouped conversation creates a group for
+both. Visible forks follow the same rule. Agents can find other groups on
+this server by name and ID, and can move a member by removing it first.
+A thread joining a fully snoozed group can inherit its latest wake time.
+Pinned threads and those already snoozed keep their own settings.
 
 Turning off Thread groups hides the headings and keeps membership. Turn it
 back on to restore the groups. Membership changes are limited to the primary
