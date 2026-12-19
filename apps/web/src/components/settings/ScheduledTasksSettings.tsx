@@ -1101,7 +1101,7 @@ function ScheduledTaskEditorDialog({
               <p className="text-xs text-muted-foreground">
                 {draft.threadId
                   ? "This task sends to its existing thread and uses that thread’s workspace and permissions."
-                  : "Auto has a classifier review each action. Full access runs every action unchecked."}
+                  : "Auto uses provider review. Full access skips it. Both modes still ask before built-in tools write to GitHub or change MCP servers."}
               </p>
             </Field>
 

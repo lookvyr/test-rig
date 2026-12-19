@@ -7,9 +7,9 @@ The mode is set per thread. Open the model button in the composer and choose a m
 the composer. When a thread's mode differs from your default, the composer shows a permissions
 button next to the model button; on narrow windows it appears as an icon, and the **More composer
 controls** menu also lists every mode. Changing the mode in one thread does not change any other
-thread. New Claude and Codex threads start in **Auto**, even
-when created from a thread using another mode. You can pick a
-different mode before sending; that choice stays selected if you change providers in the draft.
+thread. New Claude and Codex drafts start in **Auto**, even
+when opened from a thread using another mode. You can pick a different mode before
+sending. That choice stays selected if you change providers in the draft.
 Existing threads keep their saved mode.
 
 If **New thread** reuses a draft from another view, it keeps the draft's text and resets the
@@ -28,8 +28,26 @@ without prompting; commands and anything else still stop for approval.
 on the provider: Codex delegates routine approvals to an AI reviewer, Claude uses its own auto
 permission mode.
 
-**Full access**: allow commands and edits without prompts. The agent runs
-unattended until it finishes or asks a question of its own.
+**Full access** lets the provider run commands and edit files without prompts.
+
+## When an agent coordinates other threads
+
+An active **Auto** thread can manage a **Full access** thread, and the reverse
+also works. Both can start work, send instructions, change organization and
+manage scheduled tasks across local projects. For example, asking an Auto
+thread to send a command to a Full access thread can result in that command
+running with Full access. Steering or pinning a thread leaves both modes intact.
+
+Only Auto and Full access can launch new work through the built-in tools.
+An agent launch normally inherits the caller’s permissions. Provider limits
+still apply, and Plan mode blocks changes. For details, see
+[Launching threads](launching-threads.md).
+
+Test Rig’s built-in GitHub writes and MCP server changes require separate,
+one-time approval in either mode. These checks apply to the built-in tools.
+A command run in a terminal follows the thread’s provider permissions.
+
+## Answering an approval
 
 Approvals appear in the conversation, right after the tool call that is waiting
 on them, marked **Waiting for approval**. An approval with no matching tool call
