@@ -12,6 +12,7 @@ import {
   RuntimeRequestId,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
   type ModelSelection,
   type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts";
@@ -290,6 +291,23 @@ it.effect.each(
             ],
           });
         }
+        // A manual steer supersedes a prompt. A delegated completion sharing
+        // the same delivery path must leave the user's open form intact.
+        if (timing === "after delivery") {
+          yield* orchestrator.dispatch({
+            type: "secret_request.record",
+            commandId: CommandId.make("request-private-fields"),
+            turnItemId: TurnItemId.make("item:private-fields"),
+            threadId,
+            runId: first.runId,
+            nodeId: first.rootNodeId,
+            label: "Command sign-in",
+            reason: "Authenticate the command",
+            fields: [{ name: "token", label: "Token" }],
+            delivery: "file",
+            secretStatus: "pending",
+          });
+        }
         const dispatchSteer = orchestrator.dispatch({
           type: "message.dispatch",
           commandId: CommandId.make("steer"),
@@ -321,6 +339,11 @@ it.effect.each(
             : {}),
         });
         if (timing !== "before dispatch") yield* dispatchSteer;
+        if (timing === "after delivery") {
+          const steered = yield* orchestrator.getThreadProjection(threadId);
+          const card = steered.turnItems.find((item) => item.type === "secret_request");
+          assert.equal(card?.secretStatus, mailbox ? "pending" : "cancelled");
+        }
         if (timing === "after delivery") yield* worker.drain();
         if (timing.endsWith(" steer")) {
           const expectedStatus =
