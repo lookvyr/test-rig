@@ -86,6 +86,9 @@ const tasks = [
 const run = (scenario: {
   readonly liveCaller: boolean;
   readonly callerRuntimeMode?: RuntimeMode;
+  readonly callerInteractionMode?: ProviderInteractionMode;
+  readonly supportedRuntimeModes?: ReadonlyArray<RuntimeMode>;
+  readonly fixtures?: ReadonlyArray<ScheduledTask>;
   readonly body: (context: {
     readonly service: OrchestratorMcpService.OrchestratorMcpService["Service"];
     readonly upserts: Ref.Ref<ReadonlyArray<ScheduledTaskUpsertInput>>;
@@ -95,12 +98,13 @@ const run = (scenario: {
   Effect.gen(function* () {
     const upserts = yield* Ref.make<ReadonlyArray<ScheduledTaskUpsertInput>>([]);
     const deletes = yield* Ref.make<ReadonlyArray<string>>([]);
+    const stored = scenario.fixtures ?? tasks;
     const caller = {
       thread: {
         id: callerThreadId,
         projectId: ownProjectId,
         runtimeMode: scenario.callerRuntimeMode ?? "auto",
-        interactionMode: "default",
+        interactionMode: scenario.callerInteractionMode ?? "default",
         modelSelection: { instanceId: codex, model: "gpt-5" },
         archivedAt: null,
         deletedAt: null,
@@ -151,12 +155,17 @@ const run = (scenario: {
                 } as never),
           ),
       }),
-      Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({
+        getProviders: Effect.succeed([
+          { instanceId: codex, supportedRuntimeModes: scenario.supportedRuntimeModes } as never,
+        ]),
+      }),
       Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
         list: () => Effect.succeed([]),
       }),
       Layer.mock(ScheduledTaskService.ScheduledTaskService)({
-        list: () => Effect.succeed({ timeZone: "UTC", tasks }),
+        list: () => Effect.succeed({ timeZone: "UTC", tasks: stored }),
+        find: (id) => Effect.succeed(stored.find((task) => task.id === id) ?? null),
         upsert: (input) =>
           Ref.update(upserts, (current) => [...current, input]).pipe(
             Effect.as({
@@ -167,6 +176,8 @@ const run = (scenario: {
                   threadId: input.threadId ?? null,
                 }),
                 workspaceStrategy: input.workspaceStrategy,
+                ...(input.threadMode === undefined ? {} : { threadMode: input.threadMode }),
+                ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
               },
             }),
           ),
@@ -289,38 +300,143 @@ describe("OrchestratorMcpService scheduled tasks", () => {
     }),
   );
 
-  it.effect("refuses freshSession for a task with no bound thread", () =>
+  it.effect("can seed a dedicated fresh-session thread or post into this one", () =>
     run({
       liveCaller: true,
       body: ({ service, upserts }) =>
         Effect.gen(function* () {
-          const create = yield* service
+          const created = yield* service.saveScheduledTask(scope, {
+            prompt: "Check the build",
+            schedule: { type: "interval", everyMs: 3_600_000 },
+            bindToCurrentThread: false,
+            freshSession: true,
+            sendMode: "auto",
+          });
+          assert.isNull(created.boundThreadId);
+          assert.isTrue(created.freshSession);
+          assert.equal(created.sendMode, "queue");
+          const updated = yield* service.saveScheduledTask(scope, {
+            scheduledTaskId: ScheduledTaskId.make("task:supervised"),
+            freshSession: true,
+          });
+          assert.isTrue(updated.freshSession);
+          const bound = yield* service.saveScheduledTask(scope, {
+            prompt: "Check the build",
+            schedule: { type: "interval", everyMs: 3_600_000 },
+            sendMode: "auto",
+          });
+          assert.equal(bound.boundThreadId, scope.threadId);
+          assert.equal(bound.sendMode, "auto");
+          const saved = yield* Ref.get(upserts);
+          assert.deepEqual(
+            saved.map((input) => input.threadMode),
+            ["fresh_session", "fresh_session", "continue"],
+          );
+          assert.isTrue(saved[1]?.requireExisting);
+          assert.isFalse(saved.some((input) => "gateScript" in input));
+        }),
+    }),
+  );
+
+  it.effect("does not silently keep a bound destination when asked to move to fresh sessions", () =>
+    run({
+      liveCaller: true,
+      body: ({ service, upserts }) =>
+        Effect.gen(function* () {
+          const error = yield* service
             .saveScheduledTask(scope, {
-              prompt: "Check the build",
-              schedule: { type: "interval", everyMs: 3_600_000 },
+              scheduledTaskId: ScheduledTaskId.make("task:bound-full-access"),
               bindToCurrentThread: false,
               freshSession: true,
             })
             .pipe(Effect.flip);
-          assert.equal(create.code, "invalid_request");
-          const update = yield* service
-            .saveScheduledTask(scope, {
-              scheduledTaskId: ScheduledTaskId.make("task:supervised"),
-              freshSession: true,
-            })
-            .pipe(Effect.flip);
-          assert.equal(update.code, "invalid_request");
+          assert.equal(error.code, "invalid_request");
           assert.deepEqual(yield* Ref.get(upserts), []);
-          // A bound task takes it.
-          yield* service.saveScheduledTask(scope, {
-            prompt: "Check the build",
-            schedule: { type: "interval", everyMs: 3_600_000 },
-            freshSession: true,
-          });
-          assert.equal((yield* Ref.get(upserts))[0]?.freshSession, true);
         }),
     }),
   );
+
+  it.effect("omits prompts from bulk lists and scopes detail reads by project", () =>
+    run({
+      liveCaller: true,
+      fixtures: [
+        {
+          ...task({ id: "waiting", projectId: ownProjectId }),
+          lastRunStatus: "succeeded",
+          lastRunQueued: true,
+        },
+        {
+          ...task({ id: "working", projectId: ownProjectId }),
+          lastRunStatus: "succeeded",
+          lastRunInProgress: true,
+        },
+        task({ id: "other", projectId: otherProjectId }),
+      ],
+      body: ({ service }) =>
+        Effect.gen(function* () {
+          const bulk = yield* service.listScheduledTasks(scope);
+          assert.equal(bulk.tasks.length, 2);
+          assert.isFalse(bulk.tasks.some((row) => "prompt" in row));
+          assert.isTrue(bulk.tasks.every((row) => row.lastRunStatus === "running"));
+          assert.isTrue(bulk.tasks[0]?.lastRunQueued);
+          const scheduledTaskId = ScheduledTaskId.make("other");
+          assert.deepEqual(
+            (yield* service.listScheduledTasks(scope, { scheduledTaskId })).tasks,
+            [],
+          );
+          const detail = yield* service.listScheduledTasks(scope, {
+            scheduledTaskId,
+            projectId: otherProjectId,
+          });
+          assert.equal(detail.tasks[0]?.prompt, "Check the build");
+        }),
+    }),
+  );
+
+  it.effect("rejects a replayed client key after the user raises the task outside Plan", () =>
+    run({
+      liveCaller: true,
+      callerInteractionMode: "plan",
+      fixtures: [
+        task({
+          id: "scheduled-task:command:mcp:provider-session%3Aschedule:schedule-task:retry",
+          projectId: ownProjectId,
+          runtimeMode: "auto",
+        }),
+      ],
+      body: ({ service, upserts }) =>
+        Effect.gen(function* () {
+          const error = yield* service
+            .saveScheduledTask(scope, {
+              clientRequestId: "retry",
+              prompt: "Run a broader task",
+              schedule: { type: "interval", everyMs: 60_000 },
+            })
+            .pipe(Effect.flip);
+          assert.equal(error.code, "interaction_mode_escalation_denied");
+          assert.deepEqual(yield* Ref.get(upserts), []);
+        }),
+    }),
+  );
+
+  it.effect("an Auto parent cannot silently schedule Full access on a provider without Auto", () =>
+    run({
+      liveCaller: true,
+      supportedRuntimeModes: ["full-access"],
+      body: ({ service, upserts }) =>
+        Effect.gen(function* () {
+          const error = yield* service
+            .saveScheduledTask(scope, {
+              prompt: "Check the build",
+              schedule: { type: "interval", everyMs: 60_000 },
+            })
+            .pipe(Effect.flip);
+          assert.equal(error.code, "invalid_request");
+          assert.deepEqual(yield* Ref.get(upserts), []);
+        }),
+    }),
+  );
+
   it.effect("an auto caller may change tasks that run at full access", () =>
     run({
       liveCaller: true,

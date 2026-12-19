@@ -132,7 +132,7 @@ export const BackgroundWaitTool = Tool.make("t3_background_wait", {
 
 export const ScheduleTaskTool = Tool.make("schedule_task", {
   description:
-    "Create scheduled work that runs with no turn active, from `prompt` and object `schedule`. `scheduledTaskId` updates only given fields; `enabled=false` pauses. Report the next run time.",
+    "Schedule a prompt with an object `schedule`. Continuing threads queue by default. Use `sendMode=auto` for safe steering. `scheduledTaskId` updates only given fields; `enabled=false` pauses. Report the next run time.",
   parameters: OrchestratorMcpSaveScheduledTaskInput,
   success: OrchestratorMcpScheduleTaskResult,
   failure: OrchestratorMcpFailure,
@@ -145,7 +145,7 @@ export const ScheduleTaskTool = Tool.make("schedule_task", {
 
 const ListScheduledTasksTool = Tool.make("list_scheduled_tasks", {
   description:
-    "List scheduled tasks. Omit `projectId` for this thread's project. Pass a `scheduledTaskId` to `schedule_task` or `delete_scheduled_task`. In a scheduled run, do not call this to find your task. Do the prompt.",
+    "List scheduled tasks. Omit `projectId` for this thread's project. Include `scheduledTaskId` to read its prompt. Bulk lists omit prompts. In a scheduled run, do not call this to find your task. Do the prompt.",
   parameters: OrchestratorMcpListScheduledTasksInput,
   success: OrchestratorMcpListScheduledTasksResult,
   failure: OrchestratorMcpFailure,

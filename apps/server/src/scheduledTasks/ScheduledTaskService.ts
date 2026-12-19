@@ -109,6 +109,8 @@ export class ScheduledTaskService extends Context.Service<
     readonly subscribeList: () => Stream.Stream<ScheduledTaskListResult, ScheduledTaskError>;
     readonly upsert: (
       input: ScheduledTaskUpsertInput,
+      /** Guard an agent edit against a subsequent change of target or permission level. */
+      expected?: ScheduledTask | null,
     ) => Effect.Effect<ScheduledTaskMutationResult, ScheduledTaskError>;
     /** Partial update flipping only the enabled flag; never touches other fields. */
     readonly setEnabled: (
@@ -378,7 +380,12 @@ export const layer = Layer.effect(
     // concurrent settings save must not overwrite an in-flight increment.
     // Check existence in the write itself so an edit cannot undo a deletion
     // that landed after upsert loaded the previous task.
-    const saveTask = (task: ScheduledTask, requireExisting: boolean) =>
+    const saveTask = (
+      task: ScheduledTask,
+      requireExisting: boolean,
+      expected?: ScheduledTask | null,
+      keepBinding?: boolean,
+    ) =>
       sql<{ task_id: string }>`
         INSERT INTO scheduled_tasks (
           task_id,
@@ -431,8 +438,17 @@ export const layer = Layer.effect(
           ${scheduledTaskThreadMode(task)},
           ${scheduledTaskEffectiveSendMode(task)},
           ${task.gateScript ?? null}
-        WHERE ${requireExisting ? 0 : 1} = 1
-           OR EXISTS (SELECT 1 FROM scheduled_tasks WHERE task_id = ${task.id})
+        WHERE (${requireExisting ? 0 : 1} = 1 OR EXISTS (SELECT 1 FROM scheduled_tasks WHERE task_id = ${task.id}))
+        ${
+          expected === undefined
+            ? sql``
+            : expected === null
+              ? sql`AND NOT EXISTS (SELECT 1 FROM scheduled_tasks WHERE task_id = ${task.id})`
+              : sql`AND EXISTS (SELECT 1 FROM scheduled_tasks WHERE task_id = ${task.id}
+            AND created_at = ${expected.createdAt} AND updated_at = ${expected.updatedAt}
+            AND project_id = ${expected.projectId} AND thread_id IS ${expected.threadId}
+            AND runtime_mode = ${expected.runtimeMode} AND interaction_mode = ${expected.interactionMode})`
+        }
         ON CONFLICT (task_id)
         DO UPDATE SET
           title = excluded.title,
@@ -440,7 +456,10 @@ export const layer = Layer.effect(
           enabled = excluded.enabled,
           schedule_json = excluded.schedule_json,
           project_id = excluded.project_id,
-          thread_id = excluded.thread_id,
+          thread_id = CASE WHEN ${keepBinding ? 1 : 0} = 1
+            AND scheduled_tasks.project_id = excluded.project_id
+            AND excluded.thread_mode <> 'new_thread' AND excluded.thread_id IS NULL
+            THEN scheduled_tasks.thread_id ELSE excluded.thread_id END,
           workspace_strategy_json = excluded.workspace_strategy_json,
           model_selection_json = excluded.model_selection_json,
           runtime_mode = excluded.runtime_mode,
@@ -1511,7 +1530,7 @@ export const layer = Layer.effect(
       },
     );
 
-    const upsert: ScheduledTaskService["Service"]["upsert"] = (input) =>
+    const upsert: ScheduledTaskService["Service"]["upsert"] = (input, expected) =>
       Effect.gen(function* () {
         const now = yield* localNow;
         const uuid =
@@ -1603,7 +1622,12 @@ export const layer = Layer.effect(
           lastRunInProgress: existingTask?.lastRunInProgress ?? false,
           freshSession: threadMode === "fresh_session",
         };
-        yield* saveTask(task, input.requireExisting === true);
+        yield* saveTask(
+          task,
+          input.requireExisting === true,
+          expected,
+          input.unbindThread !== true,
+        );
         yield* notifyChanged;
         return { task: (yield* findTask(id)) ?? task };
       });

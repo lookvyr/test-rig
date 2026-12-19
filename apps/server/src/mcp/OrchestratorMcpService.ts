@@ -80,6 +80,8 @@ import {
   type ProviderOptionSelection,
   type RuntimeMode,
   type ScheduledTask,
+  scheduledTaskEffectiveSendMode,
+  scheduledTaskThreadMode,
   type ScheduledTaskUpsertInput,
   type ServerProvider,
   ThreadId,
@@ -270,10 +272,15 @@ function scheduledTaskSummary(task: ScheduledTask): OrchestratorMcpScheduledTask
     enabled: task.enabled,
     projectId: task.projectId,
     boundThreadId: task.threadId,
-    freshSession: task.freshSession === true,
+    freshSession: scheduledTaskThreadMode(task) === "fresh_session",
+    sendMode: scheduledTaskEffectiveSendMode(task),
     schedule: task.schedule,
     nextRunAt: task.nextRunAt,
-    lastRunStatus: task.lastRunStatus,
+    lastRunStatus:
+      task.lastRunStatus === "succeeded" && (task.lastRunQueued || task.lastRunInProgress)
+        ? "running"
+        : task.lastRunStatus,
+    ...(task.lastRunQueued ? { lastRunQueued: true } : {}),
   };
 }
 
@@ -1776,29 +1783,36 @@ const make = Effect.gen(function* () {
    * but only ones whose runs execute at modes no broader than the caller's own, so editing its
    * prompt cannot run work above the caller's limits.
    */
-  const loadScheduledTask = (
-    scheduledTaskId: ScheduledTask["id"],
-    limits: {
-      readonly runtimeMode: RuntimeMode;
-      readonly interactionMode: ProviderInteractionMode;
-    },
-  ): Effect.Effect<ScheduledTask, OrchestratorMcpFailure> =>
+  const requireScheduledTaskWithinLimits = (
+    task: ScheduledTask,
+    limits: Pick<ScheduledTask, "runtimeMode" | "interactionMode">,
+  ) =>
     Effect.gen(function* () {
-      const { tasks } = yield* scheduledTasks
-        .list()
-        .pipe(
-          Effect.mapError((error) =>
-            failure("orchestration_error", `Could not load scheduled task: ${error.message}`),
-          ),
-        );
-      const task = tasks.find((candidate) => candidate.id === scheduledTaskId);
-      if (task === undefined) {
-        return yield* failure("task_not_found", `Scheduled task ${scheduledTaskId} was not found.`);
-      }
       for (const modes of yield* scheduledTaskRunModes(task)) {
         yield* resolveRuntimeMode(limits.runtimeMode, modes.runtimeMode);
         yield* resolveInteractionMode(limits.interactionMode, modes.interactionMode);
       }
+    });
+
+  const findScheduledTask = (id: ScheduledTask["id"]) =>
+    scheduledTasks
+      .find(id)
+      .pipe(
+        Effect.mapError((error) =>
+          failure("orchestration_error", `Could not load scheduled task: ${error.message}`),
+        ),
+      );
+
+  const loadScheduledTask = (
+    scheduledTaskId: ScheduledTask["id"],
+    limits: Pick<ScheduledTask, "runtimeMode" | "interactionMode">,
+  ): Effect.Effect<ScheduledTask, OrchestratorMcpFailure> =>
+    Effect.gen(function* () {
+      const task = yield* findScheduledTask(scheduledTaskId);
+      if (task === null) {
+        return yield* failure("task_not_found", `Scheduled task ${scheduledTaskId} was not found.`);
+      }
+      yield* requireScheduledTaskWithinLimits(task, limits);
       return task;
     });
 
@@ -1868,7 +1882,15 @@ const make = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* requireCapability(scope);
       const parent = yield* loadProjection(scope.threadId);
-      const runtimeMode = yield* resolveSpawnRuntimeMode(parent.thread.runtimeMode, undefined);
+      const providers = yield* loadProviders;
+      const modelSelection = parent.thread.modelSelection;
+      const provider = providers.find(
+        (candidate) => candidate.instanceId === modelSelection.instanceId,
+      );
+      const runtimeMode = yield* resolveSpawnRuntimeMode(parent.thread.runtimeMode, undefined, {
+        modelSelection,
+        supportedRuntimeModes: provider?.supportedRuntimeModes,
+      });
       const projectId = input.projectId ?? parent.thread.projectId;
       const ownProject = projectId === parent.thread.projectId;
       if (!ownProject) yield* requireProject(projectId);
@@ -1881,12 +1903,6 @@ const make = Effect.gen(function* () {
           "A task for another project cannot post to this thread. Leave out `bindToCurrentThread`.",
         );
       }
-      if (input.freshSession === true && !bindToCurrentThread) {
-        return yield* failure(
-          "invalid_request",
-          "`freshSession` needs a task bound to this thread. Unbound runs already start in new threads.",
-        );
-      }
       const derivedTitle = input.prompt.split("\n")[0]?.trim() ?? "";
       const title =
         input.title ?? (derivedTitle.length > 0 ? derivedTitle.slice(0, 80) : "Scheduled task");
@@ -1897,13 +1913,18 @@ const make = Effect.gen(function* () {
         schedule: input.schedule,
         projectId,
         threadId: bindToCurrentThread ? scope.threadId : null,
+        threadMode: input.freshSession
+          ? "fresh_session"
+          : bindToCurrentThread
+            ? "continue"
+            : "new_thread",
         workspaceStrategy: yield* scheduledTaskWorkspaceStrategy(bindToCurrentThread, projectId),
         modelSelection: parent.thread.modelSelection,
         runtimeMode,
         interactionMode: parent.thread.interactionMode,
         createdBy: "agent",
         creationSource: "mcp",
-        ...(input.freshSession === undefined ? {} : { freshSession: input.freshSession }),
+        ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
         // Scope the idempotency key by provider session so two callers
         // reusing the same clientRequestId cannot collide on one task row.
         ...(input.clientRequestId === undefined
@@ -1916,8 +1937,20 @@ const make = Effect.gen(function* () {
               }),
             }),
       };
+      // A repeated key edits today's task. Re-check the current binding, even if the caller
+      // originally created it at a lower permission level or in a different project.
+      const replayed =
+        upsertInput.commandId === undefined
+          ? undefined
+          : yield* findScheduledTask(
+              ScheduledTaskService.scheduledTaskIdForCommand(upsertInput.commandId),
+            );
+      if (replayed != null) {
+        yield* requireScheduledTaskWithinLimits(replayed, parent.thread);
+        yield* assertLiveCallerForOtherProject(scope, parent, replayed.projectId);
+      }
       const { task } = yield* scheduledTasks
-        .upsert(upsertInput)
+        .upsert(upsertInput, replayed)
         .pipe(
           Effect.mapError((error) =>
             failure("orchestration_error", `Could not schedule task: ${error.message}`),
@@ -1949,43 +1982,60 @@ const make = Effect.gen(function* () {
           "This task belongs to another project, so it cannot post to this thread.",
         );
       }
+      // A save keeps a bound thread unless the task goes back to new threads, so this pair
+      // would leave runs in the old thread.
+      if (
+        input.bindToCurrentThread === false &&
+        input.freshSession === true &&
+        existing.threadId !== null
+      ) {
+        return yield* failure(
+          "invalid_request",
+          "To move this task to a new thread with fresh sessions, first unbind it with bindToCurrentThread: false, then set freshSession: true in a second call.",
+        );
+      }
       const threadId =
         input.bindToCurrentThread === undefined
           ? existing.threadId
           : input.bindToCurrentThread
             ? scope.threadId
             : null;
-      // Rebinding changes where runs execute, so the workspace strategy must
-      // follow: unbinding a root-strategy task would otherwise run loose
-      // prompts in the shared project checkout.
+      // Reset the workspace only when the binding flips, so unbinding cannot leave runs in the shared checkout.
       const workspaceStrategy =
-        input.bindToCurrentThread === undefined
+        (threadId === null) === (existing.threadId === null)
           ? existing.workspaceStrategy
-          : yield* scheduledTaskWorkspaceStrategy(input.bindToCurrentThread, existing.projectId);
-      if (input.freshSession === true && threadId === null) {
-        return yield* failure(
-          "invalid_request",
-          "`freshSession` needs a task bound to a thread. Unbound runs already start in new threads.",
-        );
-      }
+          : yield* scheduledTaskWorkspaceStrategy(threadId !== null, existing.projectId);
       const upsertInput: ScheduledTaskUpsertInput = {
         id: existing.id,
+        requireExisting: true,
         title: input.title ?? existing.title,
         prompt: input.prompt ?? existing.prompt,
         enabled: input.enabled ?? existing.enabled,
         schedule: input.schedule ?? existing.schedule,
         projectId: existing.projectId,
         threadId,
+        threadMode:
+          input.freshSession === undefined && input.bindToCurrentThread === undefined
+            ? scheduledTaskThreadMode(existing)
+            : (input.freshSession ??
+                (input.bindToCurrentThread !== false &&
+                  scheduledTaskThreadMode(existing) === "fresh_session"))
+              ? "fresh_session"
+              : threadId === null &&
+                  (input.bindToCurrentThread === false ||
+                    scheduledTaskThreadMode(existing) === "new_thread")
+                ? "new_thread"
+                : "continue",
         workspaceStrategy,
+        ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
         modelSelection: existing.modelSelection,
         runtimeMode: existing.runtimeMode,
         interactionMode: existing.interactionMode,
         createdBy: existing.createdBy,
         creationSource: existing.creationSource,
-        ...(input.freshSession === undefined ? {} : { freshSession: input.freshSession }),
       };
       const { task } = yield* scheduledTasks
-        .upsert(upsertInput)
+        .upsert(upsertInput, existing)
         .pipe(
           Effect.mapError((error) =>
             failure("orchestration_error", `Could not update scheduled task: ${error.message}`),
@@ -2021,17 +2071,20 @@ const make = Effect.gen(function* () {
               failure("orchestration_error", `Could not list scheduled tasks: ${error.message}`),
             ),
           );
-        // One task by id from any project, else one project's tasks (the caller's by default).
         const projectId = input.projectId ?? parent.thread.projectId;
         return {
           tasks: tasks
-            .filter((task) =>
-              input.scheduledTaskId !== undefined
-                ? task.id === input.scheduledTaskId &&
-                  (input.projectId === undefined || task.projectId === input.projectId)
-                : task.projectId === projectId,
+            .filter(
+              (task) =>
+                task.projectId === projectId &&
+                (input.scheduledTaskId === undefined || task.id === input.scheduledTaskId),
             )
-            .map(scheduledTaskSummary),
+            .map((task) => {
+              const summary = scheduledTaskSummary(task);
+              if (input.scheduledTaskId !== undefined) return summary;
+              const { prompt: _prompt, ...row } = summary;
+              return row;
+            }),
         };
       }),
     deleteScheduledTask: (scope, input) =>

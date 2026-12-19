@@ -24,6 +24,7 @@ import * as ProviderAdapters from "../../../orchestration-v2/ProviderAdapterRegi
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 import { modelSelectionCommandType, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import {
   assertUnattendedCaller,
@@ -169,23 +170,36 @@ const required = <A>(value: A | undefined, name: string) =>
 export const ThreadToolkitHandlersLive = ThreadToolkit.toLayer({
   run_scheduled_task_now: (input) =>
     Effect.gen(function* () {
-      const { caller } = yield* readMutationCaller();
-      // Auto and full access are one tier, so such a caller may run any task in its project.
+      const { scope, caller } = yield* readMutationCaller();
       yield* assertUnattendedCaller(caller, "Scheduled task runs");
       const scheduler = yield* ScheduledTasks.ScheduledTaskService;
-      const { tasks } = yield* scheduler.list().pipe(Effect.mapError(unavailable));
-      if (!tasks.some((task) => task.id === input.taskId && task.projectId === caller.projectId))
+      if ((yield* scheduler.find(input.taskId).pipe(Effect.mapError(unavailable))) === null) {
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
-          message: "The task was not found in the calling project.",
+          message: "The scheduled task was not found.",
         });
-      const { task } = yield* scheduler
-        .runNow({ id: input.taskId })
-        .pipe(Effect.mapError(unavailable));
+      }
+      const { task, threadId = null } = yield* scheduler.runNow({ id: input.taskId }).pipe(
+        Effect.mapError(
+          (error) =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: error.message,
+            }),
+        ),
+      );
       return {
         taskId: task.id,
-        threadId: task.threadId,
-        lastRunStatus: task.lastRunStatus,
+        threadId,
+        ...(threadId === null
+          ? {}
+          : { link: formatThreadLink({ environmentId: scope.environmentId, threadId }) }),
+        lastRunStatus:
+          task.lastRunStatus === "succeeded" && (task.lastRunQueued || task.lastRunInProgress)
+            ? "running"
+            : task.lastRunStatus,
+        ...(task.lastRunQueued ? { lastRunQueued: true } : {}),
+        lastRunError: task.lastRunError,
         runCount: task.runCount,
         nextRunAt: task.nextRunAt,
       };
