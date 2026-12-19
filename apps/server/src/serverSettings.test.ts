@@ -34,6 +34,50 @@ const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);
 const decodeMcpServerConfig = Schema.decodeEffect(McpServerConfig);
 
 it.layer(NodeServices.layer)("MCP secret persistence", (it) => {
+  it.effect(
+    "cannot replace an MCP entry edited while its previous configuration was under review",
+    () =>
+      Effect.gen(function* () {
+        const settings = yield* ServerSettingsModule.ServerSettingsService;
+        const url = "https://docs.example.org/mcp";
+        const first = yield* decodeMcpServerConfig({
+          transport: {
+            type: "http",
+            url,
+            headers: [{ name: "Authorization", value: "first-secret", sensitive: true }],
+          },
+        });
+        const second = yield* decodeMcpServerConfig({
+          transport: {
+            type: "http",
+            url,
+            headers: [{ name: "Authorization", value: "second-secret", sensitive: true }],
+          },
+        });
+        const snapshot = yield* settings.updateSettings(
+          { mcpServers: { docs: first } },
+          { name: "docs", expected: undefined },
+        );
+        yield* settings.updateSettings({ mcpServers: { docs: second } });
+        yield* settings
+          .updateSettings(
+            { mcpServers: { docs: null } },
+            { name: "docs", expected: snapshot.mcpServers.docs },
+          )
+          .pipe(Effect.flip);
+        const current = yield* settings.getSettings;
+        assert.equal(
+          current.mcpServers.docs?.transport.type === "http" &&
+            current.mcpServers.docs.transport.headers[0]?.value,
+          "second-secret",
+        );
+        yield* settings.updateSettings(
+          { mcpServers: { docs: null } },
+          { name: "docs", expected: current.mcpServers.docs },
+        );
+        assert.isUndefined((yield* settings.getSettings).mcpServers.docs);
+      }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
   it.effect("returns committed settings when obsolete MCP secret cleanup fails", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

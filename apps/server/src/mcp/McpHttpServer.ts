@@ -10,6 +10,8 @@ import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 import { WorktreeToolkitHandlersLive } from "./toolkits/worktree/handlers.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { PreviewControlsHandlersLive } from "./toolkits/previewControls/handlers.ts";
+import { McpServersToolkit } from "./toolkits/mcpServers/tools.ts";
+import { McpServersHandlersLive } from "./toolkits/mcpServers/handlers.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import { EnvironmentHandlersLive } from "./toolkits/environment/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
@@ -425,6 +427,7 @@ export const layer = Layer.mergeAll(
   WorktreeToolkitRegistrationLive,
   PreviewControlsRegistrationLive,
   EnvironmentRegistrationLive,
+  compactToolkit(McpServersToolkit).pipe(Layer.provide(McpServersHandlersLive)),
   ProjectRegistrationLive,
   AttachmentRegistrationLive,
   HtmlRenderRegistrationLive,

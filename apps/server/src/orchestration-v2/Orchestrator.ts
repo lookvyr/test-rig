@@ -3891,7 +3891,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ]);
     }
 
-    if (archive !== undefined) {
+    if (command.type === "thread.archive" && archive !== undefined) {
       const projection = archive;
       const emitEvent = emit(events, command);
       const activeRunIds = new Set(
@@ -8584,12 +8584,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
         });
       }
-      // Test Rig's local GitHub operation is waiting on the persisted answer itself.
+      // A local app tool is waiting on the persisted answer itself.
       // There is no native provider request to answer or follow-up turn to send.
       if (
         runtimeRequest.kind === "mcp-elicitation" &&
         runtimeRequest.nativeRequestRef === null &&
-        runtimeRequest.id.startsWith("github-approval:")
+        (runtimeRequest.id.startsWith("github-approval:") ||
+          runtimeRequest.id.startsWith("mcp-server-approval:"))
       )
         return;
       if (runtimeRequest.responseCapability.type === "message") {

@@ -16,6 +16,7 @@ import {
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_SERVER_SETTINGS,
   type ModelSelection,
+  type McpServerConfig,
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
   ProviderDriverKind,
@@ -60,6 +61,27 @@ import {
 } from "./mcpServerSecrets.ts";
 
 export { resolveSourceControlWriterModelSelection } from "@t3tools/shared/serverSettings";
+
+/** A human approved this exact definition. Compare again under the settings write lock. */
+interface McpSettingsGuard {
+  readonly name: string;
+  readonly expected: McpServerConfig | undefined;
+}
+
+function checkMcpSettings(settings: ServerSettings, guard: McpSettingsGuard) {
+  const previous = Object.hasOwn(settings.mcpServers, guard.name)
+    ? settings.mcpServers[guard.name]
+    : undefined;
+  return Equal.equals(previous, guard.expected)
+    ? Effect.void
+    : Effect.fail(
+        new ServerSettingsError({
+          settingsPath: "settings.json",
+          operation: "normalize",
+          cause: new Error("The MCP server has changed since approval was requested."),
+        }),
+      );
+}
 
 const encodeServerSettings = Schema.encodeEffect(ServerSettings);
 const encodeServerSettingsJson = Schema.encodeUnknownEffect(fromJsonStringPretty(ServerSettings));
@@ -134,6 +156,7 @@ export class ServerSettingsService extends Context.Service<
     /** Patch settings and persist. Returns the new full settings object. */
     readonly updateSettings: (
       patch: ServerSettingsUpdate,
+      guard?: McpSettingsGuard,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     /** Stream of settings change events. */
@@ -171,8 +194,9 @@ const makeTest = (overrides: DeepPartial<ServerSettings> = {}) =>
       start: Effect.void,
       ready: Effect.void,
       getSettings: Ref.get(currentSettingsRef).pipe(Effect.map(resolveTextGenerationProvider)),
-      updateSettings: (patch) =>
+      updateSettings: (patch, guard) =>
         Ref.get(currentSettingsRef).pipe(
+          Effect.tap((value) => (guard ? checkMcpSettings(value, guard) : Effect.void)),
           Effect.map((currentSettings) => applyServerSettingsPatch(currentSettings, patch)),
           Effect.flatMap(normalizeServerSettings),
           Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
@@ -717,7 +741,7 @@ const make = Effect.gen(function* () {
       Effect.flatMap(materializeSettingsSecrets),
       Effect.map(resolveTextGenerationProvider),
     ),
-    updateSettings: (patch) =>
+    updateSettings: (patch, guard) =>
       writeSemaphore.withPermits(1)(
         Effect.gen(function* () {
           // The file watcher may not have caught an external edit yet. Never
@@ -732,6 +756,7 @@ const make = Effect.gen(function* () {
               cause: new Error("Repair settings.json before saving settings."),
             });
           }
+          if (guard) yield* checkMcpSettings(yield* materializeSettingsSecrets(current), guard);
           const validated = yield* normalizeServerSettings(
             applyServerSettingsPatch(current, patch),
           );
