@@ -6,6 +6,10 @@ import {
 import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 
 export type ThreadActionMenuId =
+  | "group"
+  | "group:new"
+  | `group:move:${string}`
+  | "group:remove"
   | "find"
   | "project-settings"
   | "new-thread-on-branch"
@@ -71,6 +75,7 @@ export interface ThreadActionMenuState extends ThreadActionState {
   readonly autoSettleEnabled: boolean;
   readonly canArchive: boolean;
   readonly confirmsDelete: boolean;
+  readonly membership?: ContextMenuItem<ThreadActionMenuId> | undefined;
   readonly snoozePresets: ReadonlyArray<SnoozePreset>;
   /** Only the open thread may advertise commands that act on the current route. */
   readonly shortcutLabel?: (command: KeybindingCommand) => string | null;
@@ -161,6 +166,7 @@ export function buildThreadActionMenuItems(state: ThreadActionMenuState): Thread
           },
     );
   }
+  if (state.membership) status.push(state.membership);
   if (state.canToggleRead) {
     status.push(
       state.isUnread

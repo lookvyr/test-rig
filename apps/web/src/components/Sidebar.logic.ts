@@ -490,7 +490,7 @@ export function resolveSidebarV2Status(thread: SidebarV2StatusInput): SidebarV2S
 type WorkingThreadInput = SidebarV2StatusInput &
   Pick<SidebarThreadSummary, "interactionMode" | "hasActionableProposedPlan" | "latestRun">;
 
-function needsThreadAttention(thread: WorkingThreadInput): boolean {
+export function needsThreadAttention(thread: WorkingThreadInput): boolean {
   return (
     thread.hasPendingApprovals ||
     thread.hasPendingUserInput ||

@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
   isAtomCommandInterrupted,
@@ -20,13 +21,14 @@ function rowAt(target: EventTarget | null) {
   const section = row?.dataset.orderSection;
   const key = row?.dataset.orderKey;
   if (!row || !key || (section !== "active" && section !== "pinned")) return null;
-  return { row, key, section } as const;
+  return { row, key, section, groupId: row.dataset.orderGroup } as const;
 }
 
-type DragSource = { key: string; section: OrderedSection };
+type DragSource = { key: string; section: OrderedSection; groupId: string | undefined };
 
 export function useSidebarReorder(
   orders: Record<OrderedSection, SidebarOrder<EnvironmentThreadShell>>,
+  groupEnvironmentId: EnvironmentId | null,
 ) {
   const reorderPinned = useAtomCommand(threadEnvironment.reorderPin, { reportFailure: false });
   const reorderActive = useAtomCommand(threadEnvironment.reorderActive, { reportFailure: false });
@@ -45,7 +47,16 @@ export function useSidebarReorder(
 
   async function move(source: DragSource, destination: OrderDestination) {
     // Resolve again at drop time. A thread can move to a shelf mid-drag.
-    const plan = orders[source.section].move(source.key, destination, Date.now());
+    const plan = orders[source.section].move(
+      source.key,
+      destination,
+      Date.now(),
+      groupEnvironmentId
+        ? (thread) =>
+            (thread.environmentId === groupEnvironmentId ? thread.group?.id : undefined) ===
+            source.groupId
+        : undefined,
+    );
     if (!plan) return;
     const reorder = source.section === "active" ? reorderActive : reorderPinned;
     const result = await reorder({
@@ -65,7 +76,13 @@ export function useSidebarReorder(
   function dropTarget(event: DragEvent<HTMLUListElement>) {
     const source = dragging.current;
     const target = rowAt(event.target);
-    if (!source || !target || target.key === source.key || source.section !== target.section)
+    if (
+      !source ||
+      !target ||
+      target.key === source.key ||
+      source.section !== target.section ||
+      source.groupId !== target.groupId
+    )
       return null;
     const bounds = target.row.getBoundingClientRect();
     const placement: Placement =
@@ -78,7 +95,8 @@ export function useSidebarReorder(
       endDrag();
       if (event.defaultPrevented || event.dataTransfer.effectAllowed !== "copyMove") return;
       const source = rowAt(event.target);
-      if (source) dragging.current = { key: source.key, section: source.section };
+      if (source)
+        dragging.current = { key: source.key, section: source.section, groupId: source.groupId };
     },
     onDragOver(event: DragEvent<HTMLUListElement>) {
       const drop = dropTarget(event);

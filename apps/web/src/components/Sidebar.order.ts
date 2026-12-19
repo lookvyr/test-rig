@@ -21,6 +21,7 @@ export type SidebarOrder<T extends OrderRow> = {
     source: string,
     destination: OrderDestination,
     now: number,
+    include?: (thread: T) => boolean,
   ) => { thread: T; orderKey: string } | null;
 };
 
@@ -129,10 +130,11 @@ export function sidebarOrder<T extends OrderRow>(
   });
   return {
     rows: entries.map((entry) => entry.thread),
-    move(source, destination, now) {
-      const from = entries.findIndex((row) => keyOf(row) === source);
+    move(source, destination, now, include) {
+      const peers = include ? entries.filter(({ thread }) => include(thread)) : entries;
+      const from = peers.findIndex((row) => keyOf(row) === source);
       if (from < 0) return null;
-      const other = entries.filter((_, index) => index !== from);
+      const other = peers.filter((_, index) => index !== from);
       let to: number;
       if (typeof destination === "string") {
         to = from + (destination === "up" ? -1 : 1);
@@ -149,7 +151,7 @@ export function sidebarOrder<T extends OrderRow>(
       const ceiling = slotAt(now);
       const before = left ? fullKey(left) : after && ceiling < after ? ceiling : null;
       const orderKey = between(before, after);
-      return orderKey ? { thread: entries[from]!.thread, orderKey } : null;
+      return orderKey ? { thread: peers[from]!.thread, orderKey } : null;
     },
   };
 }

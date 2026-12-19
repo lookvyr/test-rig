@@ -21,6 +21,8 @@ import { useLocation } from "@tanstack/react-router";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { isAppModalPage } from "./sidebar/mainAppLocation";
 import { sidebarOrder, type OrderedSection } from "./Sidebar.order";
+import { groupShelf, type ShelfItem } from "./Sidebar.groups";
+import { SidebarThreadGroup, useSidebarGroups } from "./SidebarThreadGroups";
 import { useSidebarReorder } from "../hooks/useSidebarReorder";
 import { THREAD_CONTEXT_DRAG_TYPE } from "./chat/threadContextDrag";
 import { useUnlinkPullRequest } from "../hooks/useUnlinkPullRequest";
@@ -501,6 +503,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
   // the pinning capability is confirmed, and stays a passive marker while
   // the descriptor is not loaded. Pinning itself lives in the context menu.
   orderSection: OrderedSection | null;
+  groupId?: string | undefined;
   pinningSupported: boolean;
   isPinned: boolean;
   // Compact wake countdown ("2h") for rows in the snoozed shelf.
@@ -969,7 +972,10 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
     return (
       <li
         data-thread-item
-        className="list-none [content-visibility:auto] [contain-intrinsic-size:auto_34px]"
+        className={cn(
+          "list-none [content-visibility:auto] [contain-intrinsic-size:auto_34px]",
+          props.groupId && "ml-3 border-l border-sidebar-border pl-1",
+        )}
       >
         <Tooltip>
           <TooltipTrigger
@@ -1125,10 +1131,12 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
   return (
     <li
       data-thread-item
+      data-order-group={props.groupId}
       data-order-key={props.orderSection ? threadKey : undefined}
       data-order-section={props.orderSection ?? undefined}
       className={cn(
         "data-[placement=before]:shadow-[inset_0_2px_var(--primary)] data-[placement=after]:shadow-[inset_0_-2px_var(--primary)]",
+        props.groupId && "ml-3 border-l border-sidebar-border pl-1",
         "list-none py-0.5 [content-visibility:auto] [contain-intrinsic-size:auto_96px]",
         metaLineEmpty && "redesign:[contain-intrinsic-size:auto_58px]",
       )}
@@ -2005,7 +2013,25 @@ export default function SidebarV2() {
 
   const pinnedThreads = pinnedOrder.rows;
   const activeThreads = activeOrder.rows;
-  const reorderHandlers = useSidebarReorder({ pinned: pinnedOrder, active: activeOrder });
+  const groupServer = primaryEnvironmentId && serverConfigs.get(primaryEnvironmentId);
+  const groupEnvironmentId =
+    groupServer &&
+    groupServer.environment.capabilities.threadGroups === true &&
+    groupServer.settings.threadGroupsEnabled
+      ? primaryEnvironmentId
+      : null;
+  const groups = useSidebarGroups({
+    environmentId: groupEnvironmentId,
+    scopedProjectKeys,
+    threads,
+    actions,
+    timestampFormat,
+  });
+  const { membership, collapsed } = groups;
+  const reorderHandlers = useSidebarReorder(
+    { pinned: pinnedOrder, active: activeOrder },
+    groupEnvironmentId,
+  );
 
   const threadSearchInputRef = useRef<HTMLInputElement>(null);
   const [highlight, setHighlight] = useState<{ key: string | null; keyboard: boolean }>({
@@ -2197,27 +2223,35 @@ export default function SidebarV2() {
     return routeThread === undefined ? [] : [routeThread];
   }, [routeThreadKey, workingShelfExpanded, workingThreads]);
 
-  const orderedThreads = useMemo(
-    () =>
-      isSearchingThreads
-        ? threadSearchResults.map((result) => result.thread)
-        : [
-            ...pinnedThreads,
-            ...activeThreads,
-            ...visibleWorkingThreads,
-            ...visibleSnoozedThreads,
-            ...renderedSettledThreads,
-          ],
+  const shelves = useMemo(
+    () => ({
+      pinned: groupShelf(pinnedThreads, groupEnvironmentId, collapsed),
+      active: groupShelf(activeThreads, groupEnvironmentId, collapsed),
+      working: groupShelf(visibleWorkingThreads, groupEnvironmentId, collapsed),
+      snoozed: groupShelf(visibleSnoozedThreads, groupEnvironmentId, collapsed),
+      settled: groupShelf(renderedSettledThreads, groupEnvironmentId, collapsed),
+    }),
     [
-      isSearchingThreads,
-      threadSearchResults,
-      pinnedThreads,
       activeThreads,
-      visibleWorkingThreads,
-      visibleSnoozedThreads,
+      collapsed,
+      groupEnvironmentId,
+      pinnedThreads,
       renderedSettledThreads,
+      visibleSnoozedThreads,
+      visibleWorkingThreads,
     ],
   );
+  const orderedThreads = useMemo(() => {
+    if (isSearchingThreads) return threadSearchResults.map((result) => result.thread);
+    const rows = [
+      ...shelves.pinned,
+      ...shelves.active,
+      ...shelves.working,
+      ...shelves.snoozed,
+      ...shelves.settled,
+    ];
+    return rows.filter((item): item is EnvironmentThreadShell => !("heading" in item));
+  }, [isSearchingThreads, threadSearchResults, shelves]);
   const orderedThreadKeys = useMemo(
     () =>
       orderedThreads.map((thread) =>
@@ -2589,6 +2623,7 @@ export default function SidebarV2() {
   useEffect(
     () =>
       registerSidebarControls({
+        membership,
         settle: attemptSettle,
         snooze: attemptSnooze,
         projectSettings: (ref) => {
@@ -2601,7 +2636,7 @@ export default function SidebarV2() {
           if (group) setProjectActionsTarget(group);
         },
       }),
-    [attemptSettle, attemptSnooze, projectGroups],
+    [attemptSettle, attemptSnooze, membership, projectGroups],
   );
 
   const removeFromSelection = useThreadSelectionStore((s) => s.removeFromSelection);
@@ -2624,8 +2659,10 @@ export default function SidebarV2() {
       const rows = readRows(useThreadSelectionStore.getState().selectedThreadKeys);
       if (rows.size === 0) return;
       const threadKeys = [...rows.keys()];
+      const groupMembers = threadKeys.map((key) => threadByKeyRef.current.get(key)!);
+      const groupMenu = membership?.menu(groupMembers);
       const targets = bulkThreadActionTargets(rows);
-      if (!targets.remove.length && !targets.markUnread.length) return;
+      if (!targets.remove.length && !targets.markUnread.length && !groupMenu) return;
       const titleRegenerationMenuItem = buildBulkTitleRegenerationContextMenuItem({
         supportedCount: targets.titleSupportedCount,
         actionableCount: targets.regenerate.length,
@@ -2649,6 +2686,7 @@ export default function SidebarV2() {
                   },
                 ]
               : []),
+            ...(groupMenu ? [groupMenu] : []),
             ...(titleRegenerationMenuItem ? [titleRegenerationMenuItem] : []),
             ...(targets.markUnread.length
               ? [{ id: "mark-unread", label: `Mark unread (${targets.markUnread.length})` }]
@@ -2661,6 +2699,24 @@ export default function SidebarV2() {
         ),
       );
       if (clicked._tag === "Failure") return;
+      if (groupMenu && clicked.value?.startsWith("group:")) {
+        if (
+          threadKeys.some(
+            (key) =>
+              !threadByKeyRef.current.has(key) ||
+              !useThreadSelectionStore.getState().selectedThreadKeys.has(key),
+          )
+        ) {
+          toastManager.add({
+            type: "warning",
+            title: "Selection changed",
+            description: "Review the selected threads before grouping.",
+          });
+          return;
+        }
+        await membership?.run(groupMembers, clicked.value);
+        return;
+      }
       if (clicked.value?.startsWith("snooze:")) {
         const preset = await resolveSnoozeChoice(clicked.value, snoozePresets);
         if (preset && targets.canSnoozeAll) {
@@ -2860,6 +2916,7 @@ export default function SidebarV2() {
       confirmThreadUnpin,
       deleteThread,
       markThreadUnread,
+      membership,
       performSnooze,
       removeFromSelection,
       attemptUnsnooze,
@@ -3376,6 +3433,9 @@ export default function SidebarV2() {
                           serverConfigs.get(thread.environmentId)?.environment.capabilities
                             .threadPinning === true
                         }
+                        groupId={
+                          groupEnvironmentId === thread.environmentId ? thread.group?.id : undefined
+                        }
                         orderSection={
                           (section === "active" || section === "pinned") &&
                           serverConfigs.get(thread.environmentId)?.environment.capabilities
@@ -3431,8 +3491,19 @@ export default function SidebarV2() {
                   // Pinned block: full cards above the inbox, closed by a
                   // thin divider (the pin glyphs carry the meaning, so no
                   // header text). Vanishes entirely at count 0.
-                  const items: ReactNode[] = pinnedThreads.map((thread) =>
-                    renderThreadRow(thread, "pinned"),
+                  const renderShelfItem = (item: ShelfItem, section: keyof typeof shelves) =>
+                    "heading" in item ? (
+                      <SidebarThreadGroup
+                        key={section + ":group:" + item.heading.id}
+                        item={item}
+                        onToggle={groups.toggle}
+                        onMenu={groups.openMenu}
+                      />
+                    ) : (
+                      renderThreadRow(item, section)
+                    );
+                  const items: ReactNode[] = shelves.pinned.map((item) =>
+                    renderShelfItem(item, "pinned"),
                   );
                   if (pinnedThreads.length > 0) {
                     items.push(
@@ -3444,9 +3515,7 @@ export default function SidebarV2() {
                       />,
                     );
                   }
-                  for (const thread of activeThreads) {
-                    items.push(renderThreadRow(thread, "active"));
-                  }
+                  for (const item of shelves.active) items.push(renderShelfItem(item, "active"));
                   // The first section header takes the free space above it,
                   // so on a short list the sections sit at the bottom.
                   const firstShelf = resolveFirstSidebarShelf({
@@ -3466,9 +3535,8 @@ export default function SidebarV2() {
                         className={cn(firstShelf === "working" && "mt-auto")}
                       />,
                     );
-                    for (const thread of visibleWorkingThreads) {
-                      items.push(renderThreadRow(thread, "working"));
-                    }
+                    for (const item of shelves.working)
+                      items.push(renderShelfItem(item, "working"));
                   }
                   // Snoozed shelf: between the inbox and Settled — out of the
                   // way, never gone. The header always renders while anything
@@ -3487,9 +3555,8 @@ export default function SidebarV2() {
                         className={cn(firstShelf === "snoozed" && "mt-auto")}
                       />,
                     );
-                    for (const thread of visibleSnoozedThreads) {
-                      items.push(renderThreadRow(thread, "snoozed"));
-                    }
+                    for (const item of shelves.snoozed)
+                      items.push(renderShelfItem(item, "snoozed"));
                   }
                   if (settledCount > 0) {
                     items.push(
@@ -3504,9 +3571,7 @@ export default function SidebarV2() {
                       />,
                     );
                   }
-                  for (const thread of renderedSettledThreads) {
-                    items.push(renderThreadRow(thread, "settled"));
-                  }
+                  for (const item of shelves.settled) items.push(renderShelfItem(item, "settled"));
                   return items;
                 })()}
                 {settledShelfExpanded && hiddenSettledCount > 0 ? (
@@ -3568,6 +3633,7 @@ export default function SidebarV2() {
           ) : null}
         </SidebarGroup>
       </SidebarContent>
+      {groups.dialog}
       <Dialog
         open={projectActionsTarget !== null}
         onOpenChange={(open) => {

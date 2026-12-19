@@ -1,9 +1,11 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts";
+import type { MembershipControls } from "./Sidebar.groups";
 import type { SnoozeChoice } from "./CustomSnoozeDialog";
 
 /** The sidebar owns visible ordering and the next-card plan after a successful park. */
 interface SidebarControls {
+  readonly membership?: MembershipControls | undefined;
   readonly settle: (ref: ScopedThreadRef) => void;
   readonly snooze: (ref: ScopedThreadRef, choice: SnoozeChoice) => void;
   readonly projectSettings: (ref: ScopedProjectRef) => void;

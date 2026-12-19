@@ -178,6 +178,7 @@ export function useThreadActionMenu() {
         const items = buildThreadActionMenuItems({
           ...readThreadActionState(thread, new Date().toISOString()),
           surface,
+          membership: readSidebarControls()?.membership?.menu([thread]),
           branch: thread.branch,
           hasPath: Boolean(path),
           canRename: surface === "sidebar" ? !!renameRow : !!header,
@@ -215,6 +216,10 @@ export function useThreadActionMenu() {
         // Header actions stay in place so the user can keep reading. Sidebar
         // and palette share the next-card plan and its guarded fallback.
         const sidebar = surface === "header" ? null : readSidebarControls();
+        if (action.startsWith("group:")) {
+          await readSidebarControls()?.membership?.run([shown.thread], action);
+          return;
+        }
         if (action.startsWith("snooze:")) {
           const preset = await resolveSnoozeChoice(action, snoozePresets);
           if (!preset || !available()) return;
