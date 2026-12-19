@@ -205,7 +205,7 @@ export function buildThreadActionMenuItems(state: ThreadActionMenuState): Thread
       id: "new-thread-on-branch",
       label: compact ? "New on branch" : `New thread on ${state.branch}`,
       icon: "message-square-plus",
-      disabled: locked,
+      disabled: locked || !state.hasPath,
     });
   }
   if (state.supports.github)

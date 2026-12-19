@@ -48,6 +48,7 @@ import { environmentServerConfigsAtom, primaryServerKeybindingsAtom } from "../s
 import { readEnvironmentScope } from "../state/session";
 import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
+import { vcsEnvironment } from "../state/vcs";
 import { resolveThreadRouteRef } from "../threadRoutes";
 import { useUiStateStore } from "../uiStateStore";
 import { writeTextToClipboard } from "./useCopyToClipboard";
@@ -154,6 +155,7 @@ export function useThreadActionMenu() {
     reportFailure: false,
   });
   const handleNewThread = useNewThreadHandler();
+  const refreshStatus = useAtomCommand(vcsEnvironment.refreshStatus, { reportFailure: false });
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
@@ -254,6 +256,41 @@ export function useThreadActionMenu() {
             openLinkThreadPullRequest(threadRef);
             return;
           case "new-thread-on-branch": {
+            if (!path || !thread.branch) return;
+            // A draft follows the checkout's live ref. A historical branch
+            // label is insufficient, even in a previously linked worktree.
+            const href = router.state.location?.href;
+            const checkout = await refreshStatus({
+              environmentId: threadRef.environmentId,
+              input: { cwd: path },
+            });
+            const latest = available();
+            if (
+              !latest ||
+              href !== router.state.location?.href ||
+              latest.path !== path ||
+              latest.thread.projectId !== thread.projectId ||
+              latest.thread.branch !== thread.branch ||
+              latest.thread.worktreePath !== thread.worktreePath
+            )
+              return;
+            if (checkout._tag === "Failure") {
+              if (!isAtomCommandInterrupted(checkout)) {
+                failureToast("Could not check branch", squashAtomCommandFailure(checkout));
+              }
+              return;
+            }
+            if (!checkout.value.isRepo || checkout.value.refName !== thread.branch) {
+              const current = checkout.value.refName;
+              toastManager.add(
+                stackedThreadToast({
+                  type: "warning",
+                  title: current ? `Checkout is on ${current}` : "Branch unavailable",
+                  description: `Switch to ${thread.branch} in this checkout before starting a thread on that branch.`,
+                }),
+              );
+              return;
+            }
             const result = await settlePromise(() =>
               handleNewThread(projectRef, {
                 branch: thread.branch,
@@ -359,6 +396,7 @@ export function useThreadActionMenu() {
       confirmThreadDelete,
       confirmThreadArchive,
       handleNewThread,
+      refreshStatus,
       router,
       timestampFormat,
       updateThreadMetadata,

@@ -156,8 +156,9 @@ See [Side chats](./side-chats.md) for how their context and lifetime work.
 Right-click a row or search result to act on that thread. You can keep reading
 the open conversation while you copy another thread's ID, branch, or workspace
 path from **Copy**. The submenu only shows values the thread has. **New on
-branch** starts a draft on the same branch and reuses the worktree when there
-is one. **Link PR** is available when GitHub is enabled.
+branch** checks the actual checkout before opening the draft. It reuses the
+thread’s worktree when there is one. If the checkout has moved, switch back
+to the saved branch and try again. **Link PR** is available when GitHub is enabled.
 
 Click the open conversation's title for more actions, including **Find in
 thread**, **Auto-settle behavior**, and **Project settings**. You can rename

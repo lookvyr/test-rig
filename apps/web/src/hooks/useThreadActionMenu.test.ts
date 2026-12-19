@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   confirm: vi.fn(),
   menu: vi.fn(),
   update: vi.fn(),
+  refreshStatus: vi.fn(),
   nextThread: vi.fn(),
   customSnooze: vi.fn(),
   linkPr: vi.fn(),
@@ -57,7 +58,11 @@ vi.mock("../state/entities", () => ({
   readProject: (ref: ScopedProjectRef) => ({ workspaceRoot: `/${ref.environmentId}/project` }),
 }));
 vi.mock("../state/threads", () => ({ threadEnvironment: { updateMetadata: {} } }));
-vi.mock("../state/use-atom-command", () => ({ useAtomCommand: () => mocks.update }));
+vi.mock("../state/vcs", () => ({ vcsEnvironment: { refreshStatus: "refresh" } }));
+vi.mock("../state/use-atom-command", () => ({
+  useAtomCommand: (command: unknown) =>
+    command === "refresh" ? mocks.refreshStatus : mocks.update,
+}));
 vi.mock("./useThreadActions", () => ({ useThreadActions: () => mocks.actions }));
 vi.mock("./useHandleNewThread", () => ({ useNewThreadHandler: () => mocks.nextThread }));
 vi.mock("./useSettings", () => ({
@@ -114,6 +119,10 @@ beforeEach(() => {
   mocks.confirm.mockResolvedValue(true);
   mocks.customSnooze.mockResolvedValue({ snoozedUntil: "2099-09-01T17:00:00.000Z" });
   mocks.update.mockResolvedValue(success);
+  mocks.refreshStatus.mockImplementation(async ({ environmentId }) => ({
+    _tag: "Success",
+    value: { isRepo: true, refName: `feature/${environmentId}` },
+  }));
   for (const action of Object.values(mocks.actions)) action.mockResolvedValue(success);
   for (const environmentId of ["one", "two"]) {
     mocks.configs.set(environmentId, {
@@ -160,6 +169,57 @@ describe("scoped thread command dispatch", () => {
         startFromOrigin: false,
       },
     );
+  });
+
+  it("checks the actual checkout for local and linked drafts without switching branches", async () => {
+    const { createThreadMenu } = useThreadActionMenu();
+    const linked = createThreadMenu({ surface: "sidebar", threadRef: background });
+    mocks.refreshStatus.mockResolvedValueOnce({
+      _tag: "Success",
+      value: { isRepo: true, refName: "main" },
+    });
+    await linked?.run("new-thread-on-branch");
+    expect(mocks.refreshStatus).toHaveBeenCalledWith({
+      environmentId: "two",
+      input: { cwd: "/two/worktree" },
+    });
+    expect(mocks.nextThread).not.toHaveBeenCalled();
+    expect(mocks.toast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Checkout is on main",
+        description: expect.stringContaining("feature/two"),
+      }),
+    );
+    const local = createThreadMenu({ surface: "header", threadRef: current });
+    mocks.refreshStatus.mockResolvedValueOnce({
+      _tag: "Success",
+      value: { isRepo: true, refName: null },
+    });
+    await local?.run("new-thread-on-branch");
+    expect(mocks.nextThread).not.toHaveBeenCalled();
+    await local?.run("new-thread-on-branch");
+    expect(mocks.refreshStatus).toHaveBeenLastCalledWith({
+      environmentId: "one",
+      input: { cwd: "/one/project" },
+    });
+    expect(mocks.nextThread).toHaveBeenCalledWith(
+      { environmentId: "one", projectId: "project" },
+      { branch: "feature/one", worktreePath: null, envMode: "local", startFromOrigin: false },
+    );
+  });
+
+  it("drops a stale branch request when the checkout, row or permissions change", async () => {
+    const { createThreadMenu } = useThreadActionMenu();
+    const menu = createThreadMenu({ surface: "sidebar", threadRef: background });
+    const pending = menu?.run("new-thread-on-branch");
+    mocks.readThreadShell.mockImplementation(() => ({ ...shell(background), branch: "new" }));
+    await pending;
+    expect(mocks.nextThread).not.toHaveBeenCalled();
+    mocks.readThreadShell.mockImplementation(shell);
+    const revoked = menu?.run("new-thread-on-branch");
+    mocks.canOperate.mockReturnValue(false);
+    await revoked;
+    expect(mocks.nextThread).not.toHaveBeenCalled();
   });
 
   it("copies the unprefixed ID, branch, worktree or project root using the correct clipboard", async () => {
