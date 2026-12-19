@@ -8408,6 +8408,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
         });
       }
+      // Test Rig's local GitHub operation is waiting on the persisted answer itself.
+      // There is no native provider request to answer or follow-up turn to send.
+      if (
+        runtimeRequest.kind === "mcp-elicitation" &&
+        runtimeRequest.nativeRequestRef === null &&
+        runtimeRequest.id.startsWith("github-approval:")
+      )
+        return;
       if (runtimeRequest.responseCapability.type === "message") {
         if (resolvedNodeStatus === "cancelled") return;
         if (approvalTurnItem?.type !== "user_input_request") {

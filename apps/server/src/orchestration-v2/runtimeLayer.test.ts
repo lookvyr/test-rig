@@ -1,3 +1,4 @@
+import { requestGitHubApproval } from "../mcp/toolkits/github/approval.ts";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import { runFinalizationDependenciesTestLayer } from "./RunFinalizationService.testkit.ts";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
@@ -1084,20 +1085,19 @@ it.layer(TestLayer)("OrchestrationV2LayerLive", (it) => {
     }).pipe(Effect.provide(Layer.fresh(TestLayer))),
   );
 
-  it.effect("resolves delivery intent against the active run and starts after it completes", () =>
+  const seedActiveToolTurn = (key: string) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const eventSink = yield* EventSink.EventSinkV2;
       const outbox = yield* EffectOutbox.EffectOutboxV2;
-      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
-      const threadId = ThreadId.make("runtime-delivery-intent");
+      const threadId = ThreadId.make(key);
       yield* orchestrator.dispatch({
         type: "thread.create",
         createdBy: "user",
         creationSource: "web",
-        commandId: CommandId.make("runtime-delivery-intent-create"),
+        commandId: CommandId.make(`${key}-create`),
         threadId,
-        projectId: ProjectId.make("runtime-delivery-intent-project"),
+        projectId: ProjectId.make(`${key}-project`),
         title: "Delivery intent",
         modelSelection,
         runtimeMode: "full-access",
@@ -1109,9 +1109,9 @@ it.layer(TestLayer)("OrchestrationV2LayerLive", (it) => {
         type: "message.dispatch",
         createdBy: "user",
         creationSource: "web",
-        commandId: CommandId.make("runtime-delivery-intent-first"),
+        commandId: CommandId.make(`${key}-first`),
         threadId,
-        messageId: MessageId.make("runtime-delivery-intent-first"),
+        messageId: MessageId.make(`${key}-first`),
         text: "Start work.",
         attachments: [],
         dispatchMode: { type: "start_immediately" },
@@ -1133,7 +1133,7 @@ it.layer(TestLayer)("OrchestrationV2LayerLive", (it) => {
         lastError: null,
       };
       const providerTurn = {
-        id: ProviderTurnId.make("runtime-delivery-intent-turn"),
+        id: ProviderTurnId.make(`${key}-turn`),
         providerThreadId: providerThread.id,
         nodeId: run.rootNodeId!,
         runAttemptId: run.activeAttemptId,
@@ -1144,10 +1144,10 @@ it.layer(TestLayer)("OrchestrationV2LayerLive", (it) => {
         completedAt: null,
       };
       yield* eventSink.write({
-        commandId: CommandId.make("runtime-delivery-intent-running"),
+        commandId: CommandId.make(`${key}-running`),
         events: [
           {
-            id: EventId.make("runtime-delivery-intent-run-event"),
+            id: EventId.make(`${key}-run-event`),
             type: "run.updated",
             threadId,
             runId: run.id,
@@ -1155,14 +1155,14 @@ it.layer(TestLayer)("OrchestrationV2LayerLive", (it) => {
             payload: { ...run, status: "running", startedAt: now },
           },
           {
-            id: EventId.make("runtime-delivery-intent-session-event"),
+            id: EventId.make(`${key}-session-event`),
             type: "provider-session.attached",
             threadId,
             occurredAt: now,
             payload: providerSession,
           },
           {
-            id: EventId.make("runtime-delivery-intent-turn-event"),
+            id: EventId.make(`${key}-turn-event`),
             type: "provider-turn.updated",
             threadId,
             runId: run.id,
@@ -1171,6 +1171,90 @@ it.layer(TestLayer)("OrchestrationV2LayerLive", (it) => {
           },
         ],
       });
+
+      return {
+        threadId,
+        orchestrator,
+        eventSink,
+        outbox,
+        providerSession,
+        providerTurn,
+        providerThread,
+        run,
+        now,
+      };
+    });
+
+  it.effect(
+    "records one-time GitHub approval in the live turn without forwarding it to a provider",
+    () =>
+      Effect.gen(function* () {
+        const { threadId, orchestrator, eventSink, outbox } =
+          yield* seedActiveToolTurn("github-approval-test");
+        const caller = yield* orchestrator.getThreadShell(threadId);
+        assert.isNotNull(caller);
+        if (!caller) return;
+        const afterSequence = yield* eventSink.latestSequence({ threadId });
+        const approval = yield* requestGitHubApproval(caller, "Post this review?", {
+          head: "a".repeat(40),
+          body: "Ready to land",
+        }).pipe(Effect.provide(NodeServices.layer), Effect.forkChild({ startImmediately: true }));
+        const observed = yield* eventSink.stream({ threadId, afterSequence }).pipe(
+          Stream.map(({ event }) => event),
+          Stream.filter(
+            (event) =>
+              event.type === "turn-item.updated" && event.payload.type === "approval_request",
+          ),
+          Stream.runHead,
+          Effect.flatMap(Effect.fromOption),
+          Effect.raceFirst(
+            Fiber.join(approval).pipe(
+              Effect.andThen(Effect.die("Approval did not wait for the user.")),
+            ),
+          ),
+        );
+        assert.equal(observed.type, "turn-item.updated");
+        if (observed.type !== "turn-item.updated" || observed.payload.type !== "approval_request")
+          return;
+        assert.include(observed.payload.prompt!, "Ready to land");
+        assert.deepEqual(
+          observed.payload.options?.map((option) => option.decision),
+          ["accept", "decline"],
+        );
+        const requestId = observed.payload.requestId;
+        const commandId = CommandId.make("github-approval-answer");
+        yield* orchestrator.dispatch({
+          type: "runtime-request.respond",
+          commandId,
+          threadId,
+          requestId,
+          decision: "accept",
+        });
+        yield* Fiber.join(approval);
+        assert.isEmpty(yield* outbox.listByCommandId(commandId));
+        const final = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(
+          final.runtimeRequests.find((item) => item.id === requestId)?.decision,
+          "accept",
+        );
+        assert.equal(final.runs.length, 1);
+      }),
+  );
+
+  it.effect("resolves delivery intent against the active run and starts after it completes", () =>
+    Effect.gen(function* () {
+      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const {
+        threadId,
+        orchestrator,
+        eventSink,
+        outbox,
+        providerSession,
+        providerTurn,
+        providerThread,
+        run,
+        now,
+      } = yield* seedActiveToolTurn("runtime-delivery-intent");
       const sessionSpy = vi
         .spyOn(sessions, "get")
         .mockReturnValue(
