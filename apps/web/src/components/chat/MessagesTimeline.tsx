@@ -1545,7 +1545,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         >
           {!measureWhileLoading && citationThreadRef && onSearchHistory && (
             <ThreadFind
-              key={listIdentityKey}
+              key={`find:${listIdentityKey}`}
               markdownCwd={markdownCwd}
               onSearchHistory={onSearchHistory}
               request={findRequest}
@@ -1614,7 +1614,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           />
           {measureWhileLoading && paneFooter}
           <TimelineMinimap
-            key={listIdentityKey}
+            key={`minimap:${listIdentityKey}`}
             items={minimapItems}
             hasPersistentGutter={minimapHasPersistentGutter}
             hitStripWidth={minimapHitStripWidth}
