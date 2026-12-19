@@ -200,3 +200,57 @@ it("never resurrects an image removed while the encoder was running", async () =
   expect(reloaded?.prompt).toBe("updated");
   expect(reloaded?.images).toEqual([]);
 });
+
+it("keeps the failed submission recoverable when newer text or attachments block restoration", async () => {
+  const tab = await freshTab();
+  tab.restoreStashedDraft(a, entry, () => true);
+  const submitted = tab.store.getComposerDraft(a)!;
+  tab.store.clearComposerContent(a);
+  tab.store.setPrompt(a, "newer edit");
+  const recover = () => tab.recoverSubmittedDraft(a, submitted, (image) => image);
+  expect(recover()).toBe(false);
+  expect(tab.store.getComposerDraft(a)?.prompt).toBe("newer edit");
+  tab.store.clearComposerContent(a);
+  tab.store.setThreadContexts(a, entry.threadContexts);
+  expect(recover()).toBe(false);
+  tab.store.clearComposerContent(a);
+  tab.store.setRuntimeMode(a, "full-access");
+  expect(recover()).toBe(true);
+  expect(recover()).toBe(false);
+  const restored = tab.store.getComposerDraft(a);
+  expect(restored?.prompt).toBe(entry.prompt);
+  expect(restored?.images[0]?.file.size).toBe(3);
+  expect(restored?.threadContexts).toEqual(entry.threadContexts);
+  expect(restored?.runtimeMode).toBe("full-access");
+});
+
+it("retries a failed read without overwriting drafts written elsewhere", async () => {
+  const first = await freshTab();
+  const other = await freshTab();
+  other.store.setPrompt(b, "other window");
+  vi.advanceTimersByTime(301);
+  const get = storage.getItem;
+  storage.getItem = () => {
+    throw new Error("unavailable");
+  };
+  first.store.setPrompt(a, "in progress");
+  vi.advanceTimersByTime(301);
+  storage.getItem = get;
+  first.store.setPrompt(a, "ready");
+  vi.advanceTimersByTime(301);
+  const current = await freshTab();
+  expect(current.store.getComposerDraft(a)?.prompt).toBe("ready");
+  expect(current.store.getComposerDraft(b)?.prompt).toBe("other window");
+});
+
+it("does not clear a newer draft in another tab when sending an older draft", async () => {
+  const first = await freshTab();
+  first.store.setPrompt(a, "sent message");
+  vi.advanceTimersByTime(301);
+  const other = await freshTab();
+  other.store.setPrompt(a, "new draft");
+  vi.advanceTimersByTime(301);
+  first.store.clearComposerContent(a);
+  vi.advanceTimersByTime(301);
+  expect((await freshTab()).store.getComposerDraft(a)?.prompt).toBe("new draft");
+});

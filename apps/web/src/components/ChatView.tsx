@@ -132,11 +132,7 @@ import { isElectron } from "../env";
 import { readLocalApi } from "../localApi";
 import { useDiffPanelStore } from "../diffPanelStore";
 import { ThreadPullRequestsPanel } from "./pull-requests/ThreadPullRequestsPanel";
-import {
-  collapseExpandedComposerCursor,
-  parseSideChatCommand,
-  parseStandaloneComposerSlashCommand,
-} from "../composer-logic";
+import { parseSideChatCommand, parseStandaloneComposerSlashCommand } from "../composer-logic";
 import {
   derivePendingApprovals,
   derivePendingUserInputs,
@@ -223,6 +219,7 @@ import {
 import { cn } from "~/lib/utils";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 import { stackedThreadToast, toastManager } from "./ui/toast";
+import { recoverFailedSend } from "./chat/draftRecoveryNotice";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { decodeProjectScriptKeybindingRule } from "~/lib/projectScriptKeybindings";
 import { type NewProjectScriptInput } from "./ProjectScriptsControl";
@@ -254,6 +251,7 @@ import {
 import { buildDraftThreadRouteParams, buildThreadRouteParams } from "../threadRoutes";
 import {
   type ComposerImageAttachment,
+  createEmptyThreadDraft,
   type DraftThreadEnvMode,
   useComposerDraftStore,
   type DraftId,
@@ -353,7 +351,6 @@ import {
   LAST_INVOKED_SCRIPT_BY_PROJECT_KEY,
   LastInvokedScriptByProjectSchema,
   PullRequestDialogState,
-  cloneComposerImageForRetry,
   readFileAsDataUrl,
   reconcileMountedTerminalThreadIds,
   resolveComposerRuntimeMode,
@@ -1296,19 +1293,6 @@ function ChatViewContent(props: ChatViewProps) {
   const composerActiveProvider = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.activeProvider ?? null,
   );
-  const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
-  const addComposerDraftImages = useComposerDraftStore((store) => store.addImages);
-  const setComposerDraftTerminalContexts = useComposerDraftStore(
-    (store) => store.setTerminalContexts,
-  );
-  const setComposerDraftElementContexts = useComposerDraftStore(
-    (store) => store.setElementContexts,
-  );
-  const setComposerDraftPreviewAnnotations = useComposerDraftStore(
-    (store) => store.setPreviewAnnotations,
-  );
-  const setComposerDraftThreadContexts = useComposerDraftStore((store) => store.setThreadContexts);
-  const setComposerDraftReviewComments = useComposerDraftStore((store) => store.setReviewComments);
   const setComposerDraftModelSelection = useComposerDraftStore((store) => store.setModelSelection);
   const setComposerDraftRuntimeMode = useComposerDraftStore((store) => store.setRuntimeMode);
   const setComposerDraftInteractionMode = useComposerDraftStore(
@@ -5392,18 +5376,12 @@ function ChatViewContent(props: ChatViewProps) {
         );
         return;
       }
-      const sentPrompt = promptRef.current;
+      const submitted = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
       promptRef.current = "";
       clearComposerDraftContent(composerDraftTarget);
       composerRef.current?.resetCursorState();
       const opened = await addSideChatSurface(sideChatCommand.prompt);
-      // Keep the question when the side chat could not open.
-      if (
-        !opened &&
-        !useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt
-      ) {
-        setComposerDraftPrompt(composerDraftTarget, sentPrompt);
-      }
+      if (!opened) recoverFailedSend(composerDraftTarget, submitted);
       return;
     }
     if (
@@ -5530,6 +5508,7 @@ function ChatViewContent(props: ChatViewProps) {
         draftText: preparedMessage.text.trim(),
         planMarkdown: activeProposedPlan.planMarkdown,
       });
+      const submitted = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
       promptRef.current = "";
       clearComposerDraftContent(composerDraftTarget);
       composerRef.current?.resetCursorState();
@@ -5538,17 +5517,7 @@ function ChatViewContent(props: ChatViewProps) {
         interactionMode: followUp.interactionMode,
         context: messageContext,
       });
-      if (
-        !sent &&
-        !useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt
-      ) {
-        setComposerDraftPrompt(composerDraftTarget, promptForSend);
-        setComposerDraftThreadContexts(composerDraftTarget, composerThreadContextsSnapshot);
-        setComposerDraftTerminalContexts(composerDraftTarget, composerTerminalContexts);
-        setComposerDraftElementContexts(composerDraftTarget, composerElementContexts);
-        setComposerDraftPreviewAnnotations(composerDraftTarget, composerPreviewAnnotations);
-        setComposerDraftReviewComments(composerDraftTarget, composerReviewComments);
-      }
+      if (!sent) recoverFailedSend(composerDraftTarget, submitted);
       return;
     }
     // Legacy plan mode: /plan and /default only act when the beta flag is on;
@@ -5672,6 +5641,7 @@ function ChatViewContent(props: ChatViewProps) {
       }
     }
 
+    const draftAtSend = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
     const messageIdForSend = newMessageId();
     sendInFlightRef.current = true;
     prepareTimelineForSend(messageIdForSend);
@@ -5689,6 +5659,19 @@ function ChatViewContent(props: ChatViewProps) {
       });
       void dockTransition.catch(() => resolveDockStarted?.());
       await dockStarted;
+      const current = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+      if (
+        current?.prompt !== draftAtSend?.prompt ||
+        draftAttachmentListsChanged(
+          draftAttachmentLists(draftAtSend),
+          draftAttachmentLists(current),
+        )
+      ) {
+        sendInFlightRef.current = false;
+        setDockedDraftHeroThreadKey(null);
+        toastManager.add({ type: "info", title: "Your draft changed. Send again when ready." });
+        return;
+      }
     }
     beginLocalDispatch({ preparingWorktree: Boolean(baseBranchForWorktree) });
 
@@ -5922,42 +5905,27 @@ function ChatViewContent(props: ChatViewProps) {
     }
 
     if (failure !== null) {
-      if (
-        promptRef.current.length === 0 &&
-        composerImagesRef.current.length === 0 &&
-        composerTerminalContextsRef.current.length === 0 &&
-        composerElementContextsRef.current.length === 0 &&
-        (useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.previewAnnotations
-          .length ?? 0) === 0 &&
-        (useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.reviewComments
-          .length ?? 0) === 0
-      ) {
-        setOptimisticUserMessages((existing) => {
-          const removed = existing.filter((message) => message.id === messageIdForSend);
-          for (const message of removed) {
-            revokeUserMessagePreviewUrls(message);
-          }
-          const next = existing.filter((message) => message.id !== messageIdForSend);
-          return next.length === existing.length ? existing : next;
-        });
-        promptRef.current = promptForSend;
-        const retryComposerImages = composerImagesSnapshot.map(cloneComposerImageForRetry);
-        composerImagesRef.current = retryComposerImages;
-        composerTerminalContextsRef.current = composerTerminalContextsSnapshot;
-        composerElementContextsRef.current = composerElementContextsSnapshot;
-        setComposerDraftPrompt(composerDraftTarget, promptForSend);
-        addComposerDraftImages(composerDraftTarget, retryComposerImages);
-        setComposerDraftTerminalContexts(composerDraftTarget, composerTerminalContextsSnapshot);
-        setComposerDraftElementContexts(composerDraftTarget, composerElementContextsSnapshot);
-        setComposerDraftPreviewAnnotations(composerDraftTarget, composerPreviewAnnotationsSnapshot);
-        setComposerDraftReviewComments(composerDraftTarget, composerReviewCommentsSnapshot);
-        setComposerDraftThreadContexts(composerDraftTarget, composerThreadContextsSnapshot);
-        composerRef.current?.resetCursorState({
-          cursor: collapseExpandedComposerCursor(promptForSend, promptForSend.length),
+      setOptimisticUserMessages((existing) => {
+        const removed = existing.filter((message) => message.id === messageIdForSend);
+        for (const message of removed) revokeUserMessagePreviewUrls(message);
+        return removed.length
+          ? existing.filter((message) => message.id !== messageIdForSend)
+          : existing;
+      });
+      recoverFailedSend(
+        composerDraftTarget,
+        {
+          ...(draftAtSend ?? createEmptyThreadDraft()),
           prompt: promptForSend,
-          detectTrigger: true,
-        });
-      }
+          images: composerImagesSnapshot,
+          terminalContexts: composerTerminalContextsSnapshot,
+          elementContexts: composerElementContextsSnapshot,
+          previewAnnotations: composerPreviewAnnotationsSnapshot,
+          reviewComments: composerReviewCommentsSnapshot,
+          threadContexts: composerThreadContextsSnapshot,
+        },
+        { clonePreviews: true },
+      );
       if (!isAtomCommandInterrupted(failure)) {
         const error = squashAtomCommandFailure(failure);
         setThreadError(

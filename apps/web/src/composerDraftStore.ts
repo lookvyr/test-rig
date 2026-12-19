@@ -34,6 +34,7 @@ import { DeepMutable } from "effect/Types";
 import { createModelSelection, normalizeModelSlug } from "@t3tools/shared/model";
 import { useMemo } from "react";
 import { resolveAppModelSelection, resolveAppModelSelectionForInstance } from "./modelSelection";
+import { forgetDraftHistory } from "./components/chat/composerDraftHistory";
 import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE, type ChatImageAttachment } from "./types";
 import {
   type TerminalContextDraft,
@@ -2221,8 +2222,10 @@ function mergeDraftKeys<V>(
   for (const key of new Set([...Object.keys(previous), ...Object.keys(local)])) {
     const value = local[key];
     if (Equal.equals(previous[key], value)) continue;
-    if (value === undefined) delete result[key];
-    else result[key] = merge ? merge(key, value, previous[key], stored[key]) : value;
+    if (value === undefined) {
+      // Sending the older draft in this window must not erase edits saved elsewhere.
+      if (!merge || Equal.equals(stored[key], previous[key])) delete result[key];
+    } else result[key] = merge ? merge(key, value, previous[key], stored[key]) : value;
   }
   return result;
 }
@@ -2243,7 +2246,18 @@ function mergeDraftSnapshots(
       local.draftsByThreadKey,
       stored.draftsByThreadKey,
       (key, draft, before, saved) => {
-        if (!saved || clearedDraftKeys.has(key)) return draft;
+        if (!saved) return draft;
+        if (clearedDraftKeys.has(key)) {
+          const empty =
+            !draft.prompt &&
+            !draft.attachments.length &&
+            !draft.threadContexts?.length &&
+            !draft.terminalContexts?.length &&
+            !draft.elementContexts?.length &&
+            !draft.previewAnnotations?.length &&
+            !draft.reviewComments?.length;
+          return empty && !Equal.equals(before, saved) ? saved : draft;
+        }
         // A late image encoder must not revert newer text. A text-only edit must not
         // erase images added in another window, including a draft's first image.
         return {
@@ -2302,6 +2316,7 @@ function writeComposerSnapshot(
       next = JSON.stringify({ version: COMPOSER_DRAFT_STORAGE_VERSION, state: merged });
     }
     composerStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, next);
+    if (restore && readComposerSnapshot() !== next) return false;
     if (restore && !restore.consume()) {
       // The stash was removed elsewhere or could not be updated. Do not restore twice.
       if (readComposerSnapshot() === next) {
@@ -2834,6 +2849,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           if (threadKey.length === 0) {
             return;
           }
+          forgetDraftHistory((key) => key === threadKey || key === composerTargetKey(threadRef));
           set((state) => {
             const hasDraftThread = state.draftThreadsByThreadKey[threadKey] !== undefined;
             const hasLogicalProjectMapping = Object.values(
@@ -3675,6 +3691,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             return;
           }
           clearedDraftKeys.add(threadKey);
+          forgetDraftHistory((key) => key === threadKey || key === composerTargetKey(threadRef));
           set((state) => {
             const current = state.draftsByThreadKey[threadKey];
             if (!current) {
@@ -3707,6 +3724,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             return;
           }
           clearedDraftKeys.add(threadKey);
+          forgetDraftHistory((key) => key === threadKey || key === composerTargetKey(threadRef));
           set((state) => {
             const current = state.draftsByThreadKey[threadKey];
             if (!current) {
@@ -3773,6 +3791,36 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
     },
   ),
 );
+
+/** A retry may restore the submitted content, never replace a newer draft or model choice. */
+export function recoverSubmittedDraft(
+  target: ComposerThreadTarget,
+  backup: ComposerThreadDraftState,
+  recoverImage: (image: ComposerImageAttachment) => ComposerImageAttachment,
+): boolean {
+  const state = composerDraftStore.getState();
+  const key = resolveComposerDraftKey(state, target);
+  if (!key || (typeof target === "string" && !state.draftThreadsByThreadKey[key])) return false;
+  const current = state.draftsByThreadKey[key];
+  if (composerDraftHasUserContent(current) || current?.prompt || current?.threadContexts.length)
+    return false;
+  const restored: ComposerThreadDraftState = {
+    ...(current ?? createEmptyThreadDraft()),
+    prompt: backup.prompt,
+    images: backup.images.map(recoverImage),
+    persistedAttachments: backup.persistedAttachments,
+    nonPersistedImageIds: backup.nonPersistedImageIds,
+    terminalContexts: backup.terminalContexts,
+    threadContexts: backup.threadContexts,
+    elementContexts: backup.elementContexts,
+    previewAnnotations: backup.previewAnnotations,
+    reviewComments: backup.reviewComments,
+  };
+  composerDraftStore.setState({
+    draftsByThreadKey: { ...state.draftsByThreadKey, [key]: restored },
+  });
+  return true;
+}
 
 /** Image writes belong to the captured draft and survive the editor unmounting. */
 export async function saveComposerDraftImages(
@@ -3890,6 +3938,11 @@ export function clearComposerDraftsEnvironment(environmentId: EnvironmentId): vo
         removedThreadKeys.add(threadKey);
       }
     }
+
+    forgetDraftHistory(
+      (key) =>
+        removedThreadKeys.has(key) || parseScopedThreadKey(key)?.environmentId === environmentId,
+    );
 
     const nextLogicalMappings = Object.fromEntries(
       Object.entries(state.logicalProjectDraftThreadKeyByLogicalProjectKey).filter(

@@ -96,6 +96,7 @@ import {
 import { ComposerBanner } from "./ComposerBanner";
 import { ComposerStashBadge } from "./ComposerStashBadge";
 import { ComposerStashMenu } from "./ComposerStashMenu";
+import { offerDeletedStashUndo } from "./draftRecoveryNotice";
 import { compressImageForStash, compressImageToByteLimit } from "../../lib/imageCompression";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { getTerminalFocusOwner } from "../../lib/terminalFocus";
@@ -1239,7 +1240,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
    * and checked by `submitComposer` so a send can't race an image into the
    * next draft.
    */
-  const pendingImageCompressionsRef = useRef<Map<ThreadId, number>>(new Map());
+  const pendingImageCompressionsRef = useRef(new Map<string, number>());
 
   // ------------------------------------------------------------------
   // Derived: composer send state
@@ -1391,6 +1392,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           (skill.scope ? `${skill.scope} skill` : "Run provider skill"),
       }));
       const query = composerTrigger.query.trim().toLowerCase();
+      const exactThreadCommand = parseThreadSlashCommand("/" + query);
+      if (exactThreadCommand)
+        return builtInSlashCommandItems.filter((item) => item.command === exactThreadCommand);
       const slashCommandItems = [
         ...builtInSlashCommandItems,
         ...providerSlashCommandItems,
@@ -2185,7 +2189,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       // image: the turn snapshot wouldn't include it, and it would surface
       // in the *next* draft instead. Only oversized images hit this — small
       // files clear the pending counter within a microtask.
-      if (activeThreadId && (pendingImageCompressionsRef.current.get(activeThreadId) ?? 0) > 0) {
+      if (activeThreadId && (pendingImageCompressionsRef.current.get(draftKey) ?? 0) > 0) {
         event?.preventDefault();
         toastManager.add({
           type: "info",
@@ -2205,6 +2209,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       activePendingProgress,
       promptRef,
       blurMobileComposerAfterSend,
+      draftKey,
       runThreadCommand,
       isSendDisabled,
       noProviderAvailable,
@@ -2363,7 +2368,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       if (
         !entry ||
         entry.pendingImageCount ||
-        (activeThreadId && (pendingImageCompressionsRef.current.get(activeThreadId) ?? 0) > 0)
+        (activeThreadId && (pendingImageCompressionsRef.current.get(draftKey) ?? 0) > 0)
       ) {
         toastManager.add({
           type: "info",
@@ -2433,6 +2438,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       activeThreadId,
       composerDraftTarget,
       composerImagesRef,
+      draftKey,
       promptRef,
       takeStashEntry,
       environmentId,
@@ -2443,16 +2449,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const deleteStashEntry = useCallback(
     (entry: PromptStashEntry) => {
-      const { durable } = takeStashEntry(entry.id);
+      const { durable, entry: removed } = takeStashEntry(entry.id);
       if (!usePromptStashStore.getState().entries.length) {
         setIsStashMenuOpen(false);
       }
-      if (!durable) {
+      if (removed) {
+        offerDeletedStashUndo(removed);
+      } else if (!durable) {
         toastManager.add({
           type: "warning",
-          title: "Stash entry may come back",
-          description:
-            "Browser storage rejected the delete, so this prompt could reappear after a reload.",
+          title: "Could not delete the stashed prompt",
+          description: "Check browser storage and try again.",
           data: { hideCopyButton: true },
         });
       }
@@ -2462,7 +2469,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const stashCurrentPrompt = useCallback(async () => {
     const pendingImages = () =>
-      activeThreadId && (pendingImageCompressionsRef.current.get(activeThreadId) ?? 0) > 0;
+      activeThreadId && (pendingImageCompressionsRef.current.get(draftKey) ?? 0) > 0;
     if (pendingImages()) {
       toastManager.add({
         type: "info",
@@ -2702,7 +2709,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     // Validation happens synchronously so concurrent pastes see each other:
     // accepted files reserve their attachment slots (via the pending counter)
     // before the first await, keeping the total under the limit.
-    const pendingCount = pendingImageCompressionsRef.current.get(threadId) ?? 0;
+    const pendingCount = pendingImageCompressionsRef.current.get(draftKey) ?? 0;
     let reservedCount = composerImagesRef.current.length + pendingCount;
     const acceptedFiles: File[] = [];
     let error: string | null = null;
@@ -2721,7 +2728,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     setThreadError(threadId, error);
     if (acceptedFiles.length === 0) return;
 
-    pendingImageCompressionsRef.current.set(threadId, pendingCount + acceptedFiles.length);
+    pendingImageCompressionsRef.current.set(draftKey, pendingCount + acceptedFiles.length);
     try {
       const nextImages: ComposerImageAttachment[] = [];
       let compressionError: string | null = null;
@@ -2766,11 +2773,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
     } finally {
       const remaining =
-        (pendingImageCompressionsRef.current.get(threadId) ?? 0) - acceptedFiles.length;
+        (pendingImageCompressionsRef.current.get(draftKey) ?? 0) - acceptedFiles.length;
       if (remaining > 0) {
-        pendingImageCompressionsRef.current.set(threadId, remaining);
+        pendingImageCompressionsRef.current.set(draftKey, remaining);
       } else {
-        pendingImageCompressionsRef.current.delete(threadId);
+        pendingImageCompressionsRef.current.delete(draftKey);
       }
     }
   };
@@ -3593,6 +3600,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 />
               ) : (
                 <ComposerPromptEditor
+                  key={
+                    activePendingProgress
+                      ? [
+                          "answer",
+                          draftKey,
+                          activePendingUserInput?.requestId,
+                          activePendingProgress.activeQuestion?.id,
+                        ].join(":")
+                      : "draft:" + draftKey
+                  }
+                  historyKey={activePendingProgress ? undefined : draftKey}
                   editorRef={composerEditorRef}
                   value={activePendingProgress ? activePendingProgress.customAnswer : prompt}
                   cursor={composerCursor}

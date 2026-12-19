@@ -286,6 +286,15 @@ that closes after each selection.
 
 ## Drafts and stashes
 
+Use **Cmd+Z** on macOS or **Ctrl+Z** elsewhere to undo an edit. When you
+switch chats, Test Rig keeps a limited undo and redo history for the 20 most
+recent drafts in this window. Answering an agent's question uses a separate
+editor. Reloading restores saved drafts and starts a new undo history.
+
+If a send fails while you're writing another message, your new draft stays in
+place. Send or stash it, then choose **Restore** in the notification to recover
+the unsent message. Keep the notification open until you're ready to restore.
+
 With an empty composer, press **Up Arrow** to recall your most recent sent prompt.
 This prepares an editable draft; it does not change the earlier message.
 
@@ -322,6 +331,9 @@ delete an entry with **Cmd+Backspace** (**Ctrl+Backspace** elsewhere) or its
 in a file, skill, or chat chip restores with that chip intact. Stashes made in
 another window appear here automatically. Custom keybindings for
 the stash action also use this behavior.
+
+Choose **Undo** in the deletion notification to return a prompt to the stash.
+If the stash filled up again, make room and choose **Undo** again.
 
 ## Moving between turns
 

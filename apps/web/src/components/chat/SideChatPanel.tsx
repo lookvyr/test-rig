@@ -84,6 +84,7 @@ import {
 } from "./composerMessage";
 import { parseSideChatCommand } from "../../composer-logic";
 import { toastManager } from "../ui/toast";
+import { recoverFailedSend } from "./draftRecoveryNotice";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 const EMPTY_PROVIDERS: ServerProvider[] = [];
@@ -405,25 +406,7 @@ export function SideChatPanel(props: {
     draftStore.clearComposerContent(threadRef);
     promptRef.current = "";
     composerRef.current?.resetCursorState();
-    const restoreDraft = () => {
-      const current = useComposerDraftStore.getState().getComposerDraft(threadRef);
-      if (
-        !submittedDraft ||
-        current?.prompt ||
-        current?.images.length ||
-        current?.terminalContexts.length ||
-        current?.elementContexts.length ||
-        current?.previewAnnotations.length ||
-        current?.reviewComments.length
-      )
-        return;
-      useComposerDraftStore.setState((state) => ({
-        draftsByThreadKey: {
-          ...state.draftsByThreadKey,
-          [scopedThreadKey(threadRef)]: submittedDraft,
-        },
-      }));
-    };
+    const restoreDraft = () => recoverFailedSend(threadRef, submittedDraft);
     try {
       const text = prepared.text;
       const attachments = await Promise.all(

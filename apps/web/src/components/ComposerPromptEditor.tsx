@@ -8,6 +8,11 @@ import {
   decodeComposerContextClipboardHtml,
 } from "@t3tools/shared/composerContextClipboard";
 import { ThreadContextChip } from "./ThreadContextChip";
+import {
+  blockForeignHistoryInput,
+  saveDraftHistory,
+  takeDraftHistory,
+} from "./chat/composerDraftHistory";
 import { Extension, Node, type Editor } from "@tiptap/core";
 import Code from "@tiptap/extension-code";
 import { Plugin, TextSelection } from "@tiptap/pm/state";
@@ -86,6 +91,8 @@ export interface ComposerPromptEditorHandle {
 }
 
 interface ComposerPromptEditorProps {
+  /** Absent for temporary answer fields. */
+  historyKey?: string | undefined;
   value: string;
   cursor: number;
   terminalContexts: ReadonlyArray<TerminalContextDraft>;
@@ -393,6 +400,13 @@ export function ComposerPromptEditor(props: ComposerPromptEditorProps) {
       editable: !disabled,
       editorProps: {
         attributes: editorAttributes,
+        handleDOMEvents: {
+          beforeinput: (view, event) => {
+            if (!blockForeignHistoryInput(event.inputType, view.hasFocus())) return false;
+            event.preventDefault();
+            return true;
+          },
+        },
         handleKeyDown: (view, event) => {
           if (event.isComposing || event.keyCode === 229) {
             if (event.key === "Enter") event.stopPropagation();
@@ -583,6 +597,16 @@ export function ComposerPromptEditor(props: ComposerPromptEditorProps) {
     [],
   );
   editorHolder.current = editor;
+
+  const { historyKey } = props;
+  useLayoutEffect(() => {
+    if (!editor || historyKey === undefined) return;
+    const restored = takeDraftHistory(historyKey, editor.state);
+    if (restored) editor.view.updateState(restored);
+    return () => {
+      if (!editor.isDestroyed) saveDraftHistory(historyKey, editor.state);
+    };
+  }, [editor, historyKey]);
 
   useEffect(() => {
     editor?.setEditable(!disabled);
