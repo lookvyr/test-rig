@@ -17,6 +17,8 @@ import {
   type ScopedProjectRef,
   type ScopedThreadRef,
   ThreadId,
+  ThreadGroup,
+  sameThreadGroup,
   ThreadContextRecord,
 } from "@t3tools/contracts";
 import {
@@ -255,6 +257,7 @@ const PersistedDraftThreadState = Schema.Struct({
   environmentId: Schema.String,
   projectId: ProjectId,
   logicalProjectKey: Schema.optionalKey(Schema.String),
+  initialGroup: Schema.optionalKey(ThreadGroup),
   createdAt: Schema.String,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
@@ -342,6 +345,7 @@ export interface DraftSessionState {
   environmentId: EnvironmentId;
   projectId: ProjectId;
   logicalProjectKey: string;
+  initialGroup?: ThreadGroup;
   createdAt: string;
   runtimeMode: RuntimeMode;
   interactionMode: ProviderInteractionMode;
@@ -414,6 +418,7 @@ interface ComposerDraftStoreState {
       createdAt?: string;
       envMode?: DraftThreadEnvMode;
       startFromOrigin?: boolean;
+      initialGroup?: ThreadGroup | null;
       pullRequestReference?: string | null;
       runtimeMode?: RuntimeMode;
       interactionMode?: ProviderInteractionMode;
@@ -430,6 +435,7 @@ interface ComposerDraftStoreState {
       createdAt?: string;
       envMode?: DraftThreadEnvMode;
       startFromOrigin?: boolean;
+      initialGroup?: ThreadGroup | null;
       pullRequestReference?: string | null;
       runtimeMode?: RuntimeMode;
       interactionMode?: ProviderInteractionMode;
@@ -445,6 +451,7 @@ interface ComposerDraftStoreState {
       createdAt?: string;
       envMode?: DraftThreadEnvMode;
       startFromOrigin?: boolean;
+      initialGroup?: ThreadGroup | null;
       pullRequestReference?: string | null;
       runtimeMode?: RuntimeMode;
       interactionMode?: ProviderInteractionMode;
@@ -1499,6 +1506,18 @@ function toProjectDraftSession(
   };
 }
 
+// A group belongs to a single machine and physical project draft. Never
+// carry this destination through a project or environment change.
+function initialGroupFields(
+  existing: DraftThreadState | undefined,
+  projectChanged: boolean,
+  explicit: ThreadGroup | null | undefined,
+) {
+  const group =
+    explicit === undefined ? (projectChanged ? null : existing?.initialGroup) : explicit;
+  return group ? { initialGroup: group } : {};
+}
+
 function createDraftThreadState(
   projectRef: ScopedProjectRef,
   threadId: ThreadId,
@@ -1511,6 +1530,7 @@ function createDraftThreadState(
     createdAt?: string;
     envMode?: DraftThreadEnvMode;
     startFromOrigin?: boolean;
+    initialGroup?: ThreadGroup | null;
     pullRequestReference?: string | null;
     runtimeMode?: RuntimeMode;
     interactionMode?: ProviderInteractionMode;
@@ -1554,6 +1574,7 @@ function createDraftThreadState(
     envMode:
       options?.envMode ?? (nextWorktreePath ? "worktree" : (existingThread?.envMode ?? "local")),
     startFromOrigin: nextStartFromOrigin,
+    ...initialGroupFields(existingThread, projectChanged, options?.initialGroup),
     pullRequestReference:
       options?.pullRequestReference === undefined
         ? projectChanged
@@ -1585,6 +1606,7 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     left.environmentId === right.environmentId &&
     left.projectId === right.projectId &&
     left.logicalProjectKey === right.logicalProjectKey &&
+    sameThreadGroup(left.initialGroup, right.initialGroup) &&
     left.createdAt === right.createdAt &&
     left.runtimeMode === right.runtimeMode &&
     left.interactionMode === right.interactionMode &&
@@ -1741,6 +1763,9 @@ function normalizePersistedDraftThreads(
         worktreePath: normalizedWorktreePath,
         envMode: normalizeDraftThreadEnvMode(candidateDraftThread.envMode, normalizedWorktreePath),
         startFromOrigin,
+        ...(Schema.is(ThreadGroup)(candidateDraftThread.initialGroup)
+          ? { initialGroup: candidateDraftThread.initialGroup }
+          : {}),
         pullRequestReference:
           typeof candidateDraftThread.pullRequestReference === "string"
             ? candidateDraftThread.pullRequestReference
@@ -2516,6 +2541,9 @@ function toHydratedDraftThreadState(
     worktreePath: persistedDraftThread.worktreePath,
     envMode: persistedDraftThread.envMode,
     startFromOrigin: persistedDraftThread.startFromOrigin,
+    ...(persistedDraftThread.initialGroup
+      ? { initialGroup: persistedDraftThread.initialGroup }
+      : {}),
     pullRequestReference: persistedDraftThread.pullRequestReference ?? null,
     promotedTo: persistedDraftThread.promotedTo
       ? scopeThreadRef(
@@ -2743,6 +2771,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               envMode:
                 options.envMode ?? (nextWorktreePath ? "worktree" : (existing.envMode ?? "local")),
               startFromOrigin: nextStartFromOrigin,
+              ...initialGroupFields(existing, projectChanged, options.initialGroup),
               pullRequestReference:
                 options?.pullRequestReference === undefined
                   ? projectChanged
@@ -2755,6 +2784,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               nextDraftThread.environmentId === existing.environmentId &&
               nextDraftThread.projectId === existing.projectId &&
               nextDraftThread.logicalProjectKey === existing.logicalProjectKey &&
+              sameThreadGroup(nextDraftThread.initialGroup, existing.initialGroup) &&
               nextDraftThread.createdAt === existing.createdAt &&
               nextDraftThread.runtimeMode === existing.runtimeMode &&
               nextDraftThread.interactionMode === existing.interactionMode &&

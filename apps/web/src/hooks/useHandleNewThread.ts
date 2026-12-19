@@ -6,7 +6,7 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import { type ScopedProjectRef } from "@t3tools/contracts";
+import { type ScopedProjectRef, type ThreadGroup } from "@t3tools/contracts";
 import { useRouter } from "@tanstack/react-router";
 import { useThreadRouteTarget } from "./useThreadRouteTarget";
 import { useCallback, useMemo, useRef } from "react";
@@ -50,6 +50,7 @@ export function useNewThreadHandler() {
         worktreePath?: string | null;
         envMode?: DraftThreadEnvMode;
         startFromOrigin?: boolean;
+        initialGroup?: ThreadGroup;
         replace?: boolean;
       },
     ): Promise<void> => {
@@ -110,9 +111,19 @@ export function useNewThreadHandler() {
             startFromOrigin: false,
           }
         : inputOptions;
-      const logicalProjectKey = project
-        ? deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings)
-        : scopedProjectKey(projectRef);
+      // Keep the project's normal draft and every explicitly grouped draft
+      // separate, even when the same logical project spans several servers.
+      const logicalProjectKey = options?.initialGroup
+        ? JSON.stringify([
+            "thread-group",
+            projectRef.environmentId,
+            projectRef.projectId,
+            options.initialGroup.id,
+          ])
+        : project
+          ? deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings)
+          : scopedProjectKey(projectRef);
+      const groupFields = options?.initialGroup ? { initialGroup: options.initialGroup } : {};
       const hasBranchOption = options?.branch !== undefined;
       const hasWorktreePathOption = options?.worktreePath !== undefined;
       const hasEnvModeOption = options?.envMode !== undefined;
@@ -203,6 +214,7 @@ export function useNewThreadHandler() {
             reusableStoredDraftThread.draftId,
             {
               threadId: reusableStoredDraftThread.threadId,
+              ...groupFields,
               ...workspaceContext,
               runtimeMode: projectDefaults.defaultRuntimeMode,
               ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
@@ -243,6 +255,7 @@ export function useNewThreadHandler() {
         }
         setLogicalProjectDraftThreadId(logicalProjectKey, projectRef, currentRouteTarget.draftId, {
           threadId: latestActiveDraftThread.threadId,
+          ...groupFields,
           createdAt: latestActiveDraftThread.createdAt,
           runtimeMode: latestActiveDraftThread.runtimeMode,
           interactionMode: latestActiveDraftThread.interactionMode,
@@ -261,6 +274,7 @@ export function useNewThreadHandler() {
       return (async () => {
         setLogicalProjectDraftThreadId(logicalProjectKey, projectRef, draftId, {
           threadId,
+          ...groupFields,
           createdAt,
           branch: options?.branch ?? null,
           worktreePath: options?.worktreePath ?? null,

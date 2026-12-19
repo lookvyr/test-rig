@@ -4,6 +4,7 @@ import {
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
   ProviderSessionId,
+  ProviderInstanceId,
   WS_METHODS,
   ProjectId,
   ThreadId,
@@ -156,6 +157,47 @@ describe("environment commands", () => {
         dispatchMode: { type: "start_immediately" },
       });
       expect(dispatched[0]).not.toHaveProperty("deliveryIntent");
+    }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),
+  );
+
+  it.effect("forwards an explicit draft destination to the launch endpoint", () =>
+    Effect.gen(function* () {
+      const dispatched: unknown[] = [];
+      const client = {
+        [ORCHESTRATION_V2_WS_METHODS.launchThread]: (command: unknown) =>
+          Effect.sync(() => dispatched.push(command)),
+      } as unknown as WsRpcProtocolClient;
+      const supervisor = yield* makeSupervisor(dispatched, client);
+      yield* startThreadTurn({
+        threadId: ThreadId.make("draft-1"),
+        message: {
+          messageId: MessageId.make("first"),
+          role: "user",
+          text: "Run the checkout test",
+          attachments: [],
+        },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        bootstrap: {
+          createThread: {
+            initialGroupId: "launch",
+            projectId: ProjectId.make("web"),
+            title: "Checkout",
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6-sol" },
+            createdAt: "2026-12-19T00:00:00.000Z",
+            branch: null,
+            worktreePath: null,
+          },
+        },
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      expect(dispatched).toHaveLength(1);
+      expect(dispatched[0]).toMatchObject({
+        threadId: "draft-1",
+        projectId: "web",
+        initialGroupId: "launch",
+      });
     }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),
   );
 

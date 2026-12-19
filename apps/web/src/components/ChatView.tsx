@@ -308,6 +308,7 @@ import {
   serializeComposerPrompt,
   prepareComposerMessage,
 } from "./chat/composerMessage";
+import { DraftGroup } from "./chat/DraftGroup";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
 import { ComposerContextPermissions } from "./ComposerContextPermissions";
 import { ExpandedImageDialog } from "./chat/ExpandedImageDialog";
@@ -2045,6 +2046,10 @@ function ChatViewContent(props: ChatViewProps) {
   // Once a thread selects an environment, never substitute the primary
   // environment's config while the selected environment is still loading.
   const serverConfig = activeServerConfig;
+  const draftGroupsEnabled =
+    serverConfig?.settings.threadGroupsEnabled === true &&
+    serverConfig.environment.capabilities.threadGroups === true &&
+    draftThread?.environmentId === environmentId;
   const versionMismatch = resolveServerConfigVersionMismatch(serverConfig);
   const versionMismatchDismissKey =
     versionMismatch && activeThread
@@ -5350,6 +5355,14 @@ function ChatViewContent(props: ChatViewProps) {
       onAdvanceActivePendingUserInput();
       return;
     }
+    if (isLocalDraftThread && draftThread?.initialGroup && !draftGroupsEnabled) {
+      toastManager.add({
+        type: "warning",
+        title: "This draft has a group destination",
+        description: "Remove the group or enable Thread groups in Labs before sending.",
+      });
+      return;
+    }
     const freshArm = readFreshSession(routeThreadKey);
     if (freshArm !== undefined && !freshSessionAvailable) {
       toastManager.add({
@@ -5773,6 +5786,9 @@ function ChatViewContent(props: ChatViewProps) {
               ...(isLocalDraftThread
                 ? {
                     createThread: {
+                      ...(draftThread?.initialGroup
+                        ? { initialGroupId: draftThread.initialGroup.id }
+                        : {}),
                       projectId: activeProject.id,
                       title,
                       modelSelection: threadCreateModelSelection,
@@ -6904,6 +6920,16 @@ function ChatViewContent(props: ChatViewProps) {
                         </div>
                       ) : (
                         <ComposerBannerStack className="relative z-0" items={composerBannerItems} />
+                      )}
+                      {isLocalDraftThread && draftThread?.initialGroup && (
+                        <DraftGroup
+                          environmentId={draftThread.environmentId}
+                          group={draftThread.initialGroup}
+                          enabled={draftGroupsEnabled}
+                          onRemove={() =>
+                            setDraftThreadContext(composerDraftTarget, { initialGroup: null })
+                          }
+                        />
                       )}
                       {nonBlockingUserInputs.length > 0 && (
                         <AsyncUserInputPanel

@@ -2465,7 +2465,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
+    // Resolve the ID at send time. A draft may have outlived a rename or
+    // dissolution. Never resurrect a group from cached client metadata.
+    let group: ThreadGroup | undefined;
+    if (command.initialGroupId !== undefined) {
+      const settings = yield* settingsService.getSettings.pipe(mapDispatchError(command));
+      const members = settings.threadGroupsEnabled
+        ? yield* projectionStore
+            .getThreadGroupMembers(command.initialGroupId)
+            .pipe(mapDispatchError(command))
+        : [];
+      group = members[0]?.group ?? undefined;
+      if (!group || group.id !== command.initialGroupId) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause:
+            "This group is unavailable. Remove the group from your draft or enable Thread groups in Labs.",
+        });
+      }
+    }
     const thread: OrchestrationV2AppThread = {
+      ...(group ? { group } : {}),
       createdBy: command.createdBy,
       creationSource: command.creationSource,
       id: command.threadId,
@@ -11788,6 +11809,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : commandThreadId(command),
       );
       const dispatch = threadDispatch.withLock(childOwner, dispatchWithReceiptEffect(command));
+      if (command.type === "thread.create" && command.initialGroupId !== undefined) {
+        return yield* groupChanges.withPermit(dispatch);
+      }
       if (command.type !== "message.dispatch" || !mayStartSubagentFollowup(command))
         return yield* dispatch;
       const parentThreadId = yield* appOwnedSubagentParentThreadId(command.threadId).pipe(

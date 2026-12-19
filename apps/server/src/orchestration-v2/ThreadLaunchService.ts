@@ -75,6 +75,7 @@ export interface ThreadLaunchInput {
   readonly commandId: CommandId;
   readonly threadId?: ThreadId | undefined;
   readonly reuseExistingThread?: boolean | undefined;
+  readonly initialGroupId?: string | undefined;
   readonly projectId: ProjectId;
   readonly title: string;
   readonly generateTitle?: boolean | undefined;
@@ -919,6 +920,12 @@ const make = Effect.gen(function* () {
           }),
         ),
       );
+      if (input.reuseExistingThread && input.initialGroupId !== undefined) {
+        return yield* mapError(
+          input,
+          "update-thread",
+        )("Only a new thread can specify an initial group.");
+      }
       if (input.reuseExistingThread === true && input.threadId === undefined) {
         return yield* mapError(
           input,
@@ -999,6 +1006,9 @@ const make = Effect.gen(function* () {
                 type: "thread.create",
                 commandId: input.commandId,
                 threadId: candidateThreadId,
+                ...(input.initialGroupId === undefined
+                  ? {}
+                  : { initialGroupId: input.initialGroupId }),
                 projectId: input.projectId,
                 title: input.title,
                 modelSelection: input.modelSelection,

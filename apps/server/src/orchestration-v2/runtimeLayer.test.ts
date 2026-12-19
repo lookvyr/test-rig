@@ -6383,7 +6383,33 @@ it.layer(TestLayer)("manual thread groups", (it) => {
         });
         assert.deepEqual((yield* read(third)).group, renamed);
         assert.isNotNull((yield* read(third)).archivedAt);
+
+        const draft = {
+          type: "thread.create",
+          initialGroupId: next.id,
+          threadId: ThreadId.make("from-draft"),
+          commandId: CommandId.make("from-draft"),
+          projectId: initial.projectId,
+          title: "Draft started before the rename",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        } as const;
+        const launched = yield* orchestrator.dispatch(draft);
+        assert.deepEqual((yield* read(draft.threadId)).group, renamed);
+        assert.equal(launched.storedEvents.length, 1);
         yield* settings.updateSettings({ threadGroupsEnabled: false });
+        assert.equal((yield* orchestrator.dispatch(draft)).sequence, launched.sequence);
+        const staleDraft = {
+          ...draft,
+          threadId: ThreadId.make("stale-draft"),
+          commandId: CommandId.make("stale-draft"),
+        };
+        yield* orchestrator.dispatch(staleDraft).pipe(Effect.flip);
         yield* maintenance.compactEventStore;
         assert.isTrue((yield* maintenance.rebuild).valid);
         assert.deepEqual((yield* read(second)).group, renamed);
@@ -6399,6 +6425,11 @@ it.layer(TestLayer)("manual thread groups", (it) => {
           .dispatch({ ...dissolve, commandId: CommandId.make("old-name"), expectedGroup: next })
           .pipe(Effect.flip);
         yield* orchestrator.dispatch(dissolve);
+        assert.isNull((yield* read(draft.threadId)).group);
+        yield* orchestrator
+          .dispatch({ ...staleDraft, commandId: CommandId.make("dissolved-draft") })
+          .pipe(Effect.flip);
+        assert.isNull((yield* orchestrator.getThreadShell(staleDraft.threadId)) ?? null);
         yield* orchestrator.dispatch({
           type: "thread.unarchive",
           threadId: third,

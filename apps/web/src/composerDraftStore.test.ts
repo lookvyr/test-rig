@@ -1050,6 +1050,20 @@ describe("composerDraftStore project draft thread mapping", () => {
     });
   });
 
+  it("drops a group when changing the target machine without discarding the draft", () => {
+    const store = useComposerDraftStore.getState();
+    const group = { id: "alpha", name: "Alpha" };
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId, initialGroup: group });
+    store.setPrompt(draftId, "Keep this text");
+    store.setDraftThreadContext(draftId, { branch: "fix" });
+    expect(store.getDraftThread(draftId)?.initialGroup).toEqual(group);
+    store.setDraftThreadContext(draftId, {
+      projectRef: scopeProjectRef(EnvironmentId.make("peer"), projectId),
+    });
+    expect(store.getDraftThread(draftId)?.initialGroup).toBeUndefined();
+    expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this text");
+  });
+
   it("stores the start-from-origin choice with the draft thread", () => {
     const store = useComposerDraftStore.getState();
     store.setProjectDraftThreadId(projectRef, draftId, {

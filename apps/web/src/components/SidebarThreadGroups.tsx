@@ -18,6 +18,7 @@ import { ChevronRightIcon, EllipsisIcon, FolderIcon, ShieldQuestionIcon } from "
 import { useCallback, useMemo, useState } from "react";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { readThreadActionState, resolveSnoozeChoice } from "../hooks/useThreadActionMenu";
+import type { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import type { useThreadActions } from "../hooks/useThreadActions";
 import { cn, randomUUID } from "../lib/utils";
 import { readLocalApi } from "../localApi";
@@ -169,12 +170,14 @@ const actionLabels = {
 
 export function useSidebarGroups({
   environmentId,
+  handleNewThread,
   scopedProjectKeys,
   threads,
   actions,
   timestampFormat,
 }: {
   environmentId: EnvironmentId | null;
+  handleNewThread: ReturnType<typeof useNewThreadHandler>;
   scopedProjectKeys: ReadonlySet<string> | null;
   threads: readonly Thread[];
   actions: ReturnType<typeof useThreadActions>;
@@ -291,6 +294,26 @@ export function useSidebarGroups({
       const presets = resolveSnoozePresets(now, timestampFormat);
       const targets = new Map<GroupAction, Thread[]>();
       const items: ContextMenuItem[] = [];
+      const projects = new Map(
+        members.map((thread) => {
+          const ref = scopeProjectRef(thread.environmentId, thread.projectId);
+          return [thread.projectId, { ref, title: readProject(ref)?.title }] as const;
+        }),
+      );
+      const destinations = [...projects.values()]
+        .filter((project) => project.title !== undefined)
+        .toSorted((a, b) => a.title!.localeCompare(b.title!));
+      if (destinations.length) {
+        items.push({
+          id: "draft",
+          label: "New draft in group",
+          icon: "plus",
+          children: destinations.map((project, index) => ({
+            id: `draft:${index}`,
+            label: project.title!,
+          })),
+        });
+      }
       for (const action of ["pin", "unpin", "snooze", "wake", "settle", "unsettle"] as const) {
         const eligible = members.filter((_, index) =>
           eligibleForGroupAction(action, states[index]!),
@@ -300,6 +323,7 @@ export function useSidebarGroups({
         items.push({
           id: action,
           label: actionLabels[action] + " (" + eligible.length + ")",
+          separatorBefore: items.length === 1 && items[0]?.id === "draft",
           ...(action === "snooze" ? { children: snoozeChildren(presets) } : {}),
         });
       }
@@ -310,6 +334,20 @@ export function useSidebarGroups({
       const result = await settlePromise(() => api.contextMenu.show(items, position));
       if (result._tag === "Failure" || !result.value) return;
       const choice = result.value;
+      if (choice.startsWith("draft:")) {
+        const project = destinations[Number(choice.slice("draft:".length))];
+        if (!project) return;
+        const opened = await settlePromise(() =>
+          handleNewThread(project.ref, { initialGroup: group }),
+        );
+        if (opened._tag === "Failure")
+          toastManager.add({
+            type: "error",
+            title: "Could not open the group draft",
+            description: "Check that the project is available and try again.",
+          });
+        return;
+      }
       if (choice === "rename" || choice === "dissolve") {
         const rename = choice === "rename";
         setPrompt({
@@ -402,7 +440,7 @@ export function useSidebarGroups({
         },
       });
     },
-    [actions, changeMembership, environmentId, roster, timestampFormat],
+    [actions, changeMembership, environmentId, handleNewThread, roster, timestampFormat],
   );
 
   return {

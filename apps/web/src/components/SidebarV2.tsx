@@ -2022,6 +2022,7 @@ export default function SidebarV2() {
       : null;
   const groups = useSidebarGroups({
     environmentId: groupEnvironmentId,
+    handleNewThread: newThreadContext.handleNewThread,
     scopedProjectKeys,
     threads,
     actions,

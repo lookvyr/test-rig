@@ -81,6 +81,34 @@ can recreate it.
 
 Repository grouping keeps each fork separate from its upstream repository and from other forks. Checkouts of the same fork can still group together, using that fork's repository name.
 
+## Thread groups in Labs
+
+Turn on **Settings → Labs → Thread groups** for this machine. Right-click a
+thread, choose **Add to group → New group**, and enter a name. You can select
+several threads first, including threads in different projects on this server.
+Each thread belongs to one manual group. Adding one does not move its files,
+change its project, or include its side chats or delegated tasks.
+
+A heading appears in each section with members of the group. Select the heading
+to collapse or expand it. Threads awaiting approval, an answer or a decision
+on a plan stay visible in the group. You can reorder members within their group
+in Active and Pinned. Use **Move to group** to move a member or take it out.
+
+Open the heading's **…** menu to take an action on eligible members across
+sections. Review the list before confirming. It shows the loaded threads the
+action will change and marks projects outside your filter. **Rename group**
+and **Ungroup** also apply to archived and older members. Ungrouping keeps
+the threads, their pins and their worktrees.
+
+Choose **New draft in group** and a project from the menu to write a separate
+draft. Return through the same menu to resume it. Your regular project draft
+stays separate. The new thread joins the group when sent. Use **Remove group**
+in the draft to send it without a group.
+
+Turning off Thread groups hides the headings and keeps membership. Turn it
+back on to restore the groups. Membership changes are limited to the primary
+server and cannot move threads between machines.
+
 ## Generated titles
 
 In **Settings → Threads → Text generation → Advanced**, use **Thread title instructions**

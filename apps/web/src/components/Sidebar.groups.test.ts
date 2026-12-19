@@ -1,15 +1,16 @@
 import { RunId, EnvironmentId, ThreadId, ProjectId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { makeTestThread } from "../test/threadFixtures";
+import { presentThreadShell } from "@t3tools/client-runtime/state/models";
+import { v2ThreadShell } from "../test/threadFixtures";
 import { eligibleForGroupAction, groupRoster, groupShelf, membershipMenu } from "./Sidebar.groups";
 import type { ThreadActionState } from "./threadActionMenu.logic";
 
 const local = EnvironmentId.make("local");
 const group = { id: "launch", name: "Launch checklist" };
 const thread = (id: string) =>
-  makeTestThread({
+  presentThreadShell(local, {
+    ...v2ThreadShell,
     id: ThreadId.make(id),
-    environmentId: local,
     projectId: ProjectId.make("p-" + id),
     group,
   });

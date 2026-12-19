@@ -400,8 +400,12 @@ export const ThreadGroupName = TrimmedNonEmptyString.check(
   Schema.isMaxLength(80),
   Schema.isPattern(/^[^\p{Cc}]+$/u),
 );
+const ThreadGroupId = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(64),
+  Schema.isPattern(/^[a-zA-Z0-9_-]+$/),
+);
 export const ThreadGroup = Schema.Struct({
-  id: TrimmedNonEmptyString.check(Schema.isMaxLength(64), Schema.isPattern(/^[a-zA-Z0-9_-]+$/)),
+  id: ThreadGroupId,
   name: ThreadGroupName,
 });
 export type ThreadGroup = typeof ThreadGroup.Type;
@@ -2952,6 +2956,7 @@ export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("thread.create"),
     ...OrchestrationV2CreationFields,
+    initialGroupId: Schema.optional(ThreadGroupId),
     commandId: CommandId,
     threadId: ThreadId,
     projectId: ProjectId,
@@ -3580,6 +3585,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   creationSource: Schema.optional(OrchestrationV2CreationSource),
   threadId: Schema.optional(ThreadId),
   reuseExistingThread: Schema.optional(Schema.Boolean),
+  initialGroupId: Schema.optional(ThreadGroupId),
   projectId: ProjectId,
   title: TrimmedNonEmptyString,
   generateTitle: Schema.optional(Schema.Boolean),

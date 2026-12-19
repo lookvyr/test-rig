@@ -297,3 +297,33 @@ it.each([false, true])(
       ]);
   },
 );
+
+it("separates group drafts from the ordinary project draft and preserves text across a rename", async () => {
+  const store = useComposerDraftStore.getState();
+  const ordinary = DraftId.make("existing");
+  store.setPrompt(ordinary, "Ordinary project work");
+  const open = useNewThreadHandler();
+  const first = { id: "one", name: "One" };
+  const other = { id: "two", name: "Two" };
+  const openGrouped = async (initialGroup: typeof first) => {
+    await open(projectRef, { initialGroup });
+    return mocks.navigate.mock.lastCall?.[0].params.draftId as DraftId;
+  };
+  const grouped = await openGrouped(first);
+  expect(grouped).not.toBe(ordinary);
+  expect(store.getDraftSession(grouped)?.initialGroup).toEqual(first);
+  store.setPrompt(grouped, "Prepare a checkout test");
+  const second = await openGrouped(other);
+  expect(second).not.toBe(grouped);
+  expect(second).not.toBe(ordinary);
+  const renamed = { ...first, name: "First launch" };
+  expect(await openGrouped(renamed)).toBe(grouped);
+  expect(store.getDraftSession(grouped)?.initialGroup).toEqual(renamed);
+  expect(store.getComposerDraft(grouped)?.prompt).toBe("Prepare a checkout test");
+  store.setDraftThreadContext(grouped, { initialGroup: null });
+  expect(store.getDraftSession(grouped)?.initialGroup).toBeUndefined();
+  expect(store.getComposerDraft(grouped)?.prompt).toBe("Prepare a checkout test");
+  await open(projectRef);
+  expect(mocks.navigate.mock.lastCall?.[0].params.draftId).toBe(ordinary);
+  expect(store.getComposerDraft(ordinary)?.prompt).toBe("Ordinary project work");
+});

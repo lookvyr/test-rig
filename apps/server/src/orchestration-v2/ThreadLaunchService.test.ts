@@ -137,7 +137,11 @@ function makeHarness(options: HarnessOptions = {}) {
   const orchestrator = makeOrchestratorV2ReplayLayerWithRegistry(
     { name: "thread-launch" },
     registry,
-    { databaseLayer: database, runEffectWorker: false },
+    {
+      databaseLayer: database,
+      runEffectWorker: false,
+      threadGroupsEnabled: options.serverSettings?.threadGroupsEnabled ?? false,
+    },
   );
   const threadManagement = ThreadManagement.layer.pipe(
     Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
@@ -332,6 +336,41 @@ function launchInput(input: {
     creationSource: "web" as const,
   };
 }
+
+it.effect(
+  "launches a grouped draft in one creation event and rejects group assignment on reuse",
+  () => {
+    const harness = makeHarness({ serverSettings: { threadGroupsEnabled: true } });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const owner = launchInput({ command: "group-owner", thread: "group-owner" });
+      yield* launches.launch(owner);
+      const group = { id: "delivery", name: "Delivery" };
+      yield* threads.dispatch({
+        type: "thread.group.set",
+        threadId: owner.threadId,
+        commandId: CommandId.make("group-members"),
+        expectedGroup: null,
+        change: { kind: "create", group },
+      });
+      const draft = {
+        ...launchInput({ command: "group-draft", thread: "group-draft" }),
+        initialGroupId: group.id,
+      };
+      const result = yield* launches.launch(draft);
+      assert.deepEqual(result.projection.thread.group, group);
+      assert.deepEqual((yield* threads.getThreadProjection(draft.threadId)).thread.group, group);
+      yield* launches
+        .launch({
+          ...draft,
+          commandId: CommandId.make("group-reuse"),
+          reuseExistingThread: true,
+        })
+        .pipe(Effect.flip);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
 
 it.effect("rejects a new launch of an existing conversation without resetting its context", () => {
   const harness = makeHarness();
