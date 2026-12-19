@@ -1008,6 +1008,26 @@ export function scoreThreadSearch(
   };
 }
 
+/** Preserve short title substrings in the sidebar filter, below palette word matches. */
+export function scoreSidebarThreadSearch(
+  normalizedQuery: string,
+  thread: ThreadSearchSubject,
+  now: number,
+  options: { readonly typos: boolean },
+): ThreadSearchMatch | null {
+  const match = scoreThreadSearch(normalizedQuery, thread, now, { ...options, picks: false });
+  if (match || !normalizedQuery || normalizedQuery.length >= 4) return match;
+  const start = prepareSearchField(thread.title).text.indexOf(normalizedQuery);
+  if (start === -1) return null;
+  return {
+    quality: MID_WORD,
+    score: MID_WORD * threadUsageBoost(thread, now),
+    groupQuality: MID_WORD,
+    strong: false,
+    ranges: [{ start, end: start + normalizedQuery.length }],
+  };
+}
+
 /** When the user last used a thread: their last message or their last open. */
 export function threadRecentUse(thread: ThreadSearchSubject): number {
   return Math.max(thread.activityAt ?? 0, thread.opens?.openedAt ?? 0);

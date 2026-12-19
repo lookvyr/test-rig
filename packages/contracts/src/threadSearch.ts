@@ -26,6 +26,9 @@ export const OrchestrationThreadSearchMatch = Schema.Struct({
   source: OrchestrationThreadSearchSource,
   snippet: Schema.String.check(Schema.isMaxLength(240)),
   messageCreatedAt: Schema.NullOr(IsoDateTime),
+  /** Quality of the best hit and matching messages in the bounded scan. Older servers omit both. */
+  quality: Schema.optionalKey(Schema.Finite),
+  hits: Schema.optionalKey(Schema.Int),
   /** Message to reveal when opening a search hit; omitted by older servers. */
   messageId: Schema.optionalKey(MessageId),
 });

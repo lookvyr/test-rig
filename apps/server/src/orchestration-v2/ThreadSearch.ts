@@ -8,10 +8,20 @@ import {
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationSearchThreadsInput,
   type OrchestrationSearchThreadsResult,
+  OrchestrationV2ThreadOpens,
   ProjectId,
   ThreadId,
+  ThreadLinkedPullRequest,
+  ThreadPullRequestLink,
 } from "@t3tools/contracts";
+import {
+  foldSearchQuery,
+  rankSearchItems,
+  scoreSidebarThreadSearch,
+} from "@t3tools/shared/paletteSearch";
+import { threadSearchPullRequests } from "@t3tools/shared/threadPullRequests";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -53,7 +63,12 @@ const OlderSettledTitleRow = Schema.Struct({
   title: Schema.String,
   branch: Schema.NullOr(Schema.String),
   projectTitle: Schema.String,
-  pullRequests: Schema.String,
+  pullRequests: Schema.NullOr(Schema.fromJsonString(Schema.Array(ThreadPullRequestLink))),
+  linkedPullRequest: Schema.NullOr(Schema.fromJsonString(ThreadLinkedPullRequest)),
+  branchPullRequest: Schema.NullOr(Schema.fromJsonString(ThreadLinkedPullRequest)),
+  opens: Schema.NullOr(Schema.fromJsonString(OrchestrationV2ThreadOpens)).pipe(
+    Schema.catchDecoding(() => Effect.succeedSome(null)),
+  ),
   updatedAt: IsoDateTime,
 });
 
@@ -94,19 +109,10 @@ export const make = Effect.gen(function* () {
         json_extract(threads.payload_json, '$.title') AS title,
         json_extract(threads.payload_json, '$.branch') AS branch,
         projects.title AS "projectTitle", threads.updated_at AS "updatedAt",
-        (SELECT coalesce(group_concat(
-          json_extract(link.value, '$.repository') || '#' || json_extract(link.value, '$.number')
-          || ' ' || coalesce(json_extract(link.value, '$.url'), '') || ' ' ||
-          coalesce(json_extract(link.value, '$.snapshot.title'), '')
-        , ' '), '') FROM json_each(
-          coalesce(json_extract(threads.payload_json, '$.pullRequests'), '[]')
-        ) AS link) || ' ' ||
-        coalesce(json_extract(threads.payload_json, '$.linkedPullRequest.repository'), '') || '#' ||
-        coalesce(json_extract(threads.payload_json, '$.linkedPullRequest.number'), '') || ' ' ||
-        coalesce(json_extract(threads.payload_json, '$.linkedPullRequest.url'), '') || ' ' ||
-        coalesce(json_extract(threads.payload_json, '$.branchPullRequest.repository'), '') || '#' ||
-        coalesce(json_extract(threads.payload_json, '$.branchPullRequest.number'), '') || ' ' ||
-        coalesce(json_extract(threads.payload_json, '$.branchPullRequest.url'), '') AS "pullRequests"
+        json_extract(threads.payload_json, '$.pullRequests') AS "pullRequests",
+        json_extract(threads.payload_json, '$.linkedPullRequest') AS "linkedPullRequest",
+        json_extract(threads.payload_json, '$.branchPullRequest') AS "branchPullRequest",
+        json_extract(threads.payload_json, '$.opens') AS opens
       FROM orchestration_v2_projection_threads AS threads
       INNER JOIN projection_projects AS projects ON projects.project_id = threads.project_id
       WHERE threads.deleted_at IS NULL AND threads.archived_at IS NULL
@@ -199,6 +205,10 @@ export const make = Effect.gen(function* () {
             (right.messageCreatedAt ?? "").localeCompare(left.messageCreatedAt ?? "") ||
             left.messageId.localeCompare(right.messageId),
         );
+      const hitCounts = new Map<ThreadId, number>();
+      for (const { threadId } of candidates) {
+        hitCounts.set(threadId, (hitCounts.get(threadId) ?? 0) + 1);
+      }
       const seen = new Set<string>();
       return {
         matches: candidates
@@ -213,6 +223,8 @@ export const make = Effect.gen(function* () {
             projectId: row.projectId,
             messageId: row.messageId,
             source: row.source,
+            quality: row.quality,
+            hits: hitCounts.get(row.threadId)!,
             snippet: buildSearchSnippet(row.matchText, row.offset),
             messageCreatedAt: row.messageCreatedAt,
           })),
@@ -232,35 +244,33 @@ export const make = Effect.gen(function* () {
           }),
       ),
     );
-    const normalize = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " ");
-    const normalizedQuery = normalize(query);
-    const titleIds = rows
-      .flatMap((row) => {
-        const haystack = normalize(
-          [row.title, row.branch, row.projectTitle, environmentLabel, row.pullRequests]
-            .filter(Boolean)
-            .join(" "),
-        );
-        if (!haystack.includes(normalizedQuery)) return [];
-        const title = normalize(row.title);
-        const quality =
-          title === normalizedQuery
-            ? 3
-            : title.startsWith(normalizedQuery)
-              ? 2
-              : title.includes(normalizedQuery)
-                ? 1
-                : 0;
-        return [{ row, quality }];
-      })
-      .toSorted(
-        (a, b) =>
-          b.quality - a.quality ||
-          b.row.updatedAt.localeCompare(a.row.updatedAt) ||
-          a.row.id.localeCompare(b.row.id),
-      )
+    // Rank the omitted tail with the same fields and typo fallback as mounted rows. A
+    // substring pre-filter here would lose branch + project queries, PR links and typos.
+    const normalizedQuery = foldSearchQuery(query);
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const titleIds = rankSearchItems(rows, (row, options) =>
+      scoreSidebarThreadSearch(
+        normalizedQuery,
+        {
+          id: row.id,
+          title: row.title,
+          branch: row.branch,
+          projectTitle: row.projectTitle,
+          environmentLabel: environmentLabel ?? null,
+          pullRequests: threadSearchPullRequests({
+            pullRequests: row.pullRequests ?? undefined,
+            linkedPullRequest: row.linkedPullRequest,
+            branchPullRequest: row.branchPullRequest,
+          }),
+          activityAt: DateTime.toEpochMillis(DateTime.makeUnsafe(row.updatedAt)),
+          opens: row.opens,
+        },
+        now,
+        options,
+      ),
+    )
       .slice(0, 15)
-      .map(({ row }) => row.id);
+      .map(({ item }) => item.id);
     const shown = new Set(titleIds);
     const older = new Set(rows.map((row) => row.id));
     return [

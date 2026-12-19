@@ -192,6 +192,8 @@ it.layer(TestLayer)("ThreadSearch", (it) => {
         ],
       );
       assert.lengthOf((yield* search.search({ query: "needle", limit: 1 })).matches, 1);
+      assert.equal(result.matches[0]?.hits, 3);
+      assert.equal(result.matches[0]?.quality, 1);
       // LIKE wildcards in the query match literally.
       assert.deepEqual((yield* search.search({ query: "ne%le" })).matches, []);
     }),
@@ -461,6 +463,8 @@ it.layer(TestLayer)("ThreadSearch.searchOlderSettled", (it) => {
           messageThreadIds: [],
         });
       assert.deepEqual(yield* find("kingfisher-fix"), [branchName]);
+      assert.deepEqual(yield* find("heron kingfisher"), [branchName]);
+      assert.deepEqual(yield* find("PR 4303"), [modern]);
       assert.deepEqual(yield* find("acme/heron#4303"), [modern]);
       assert.deepEqual(yield* find("#4101"), [branch]);
       assert.deepEqual(yield* find("acme/heron#4202"), [linked]);
