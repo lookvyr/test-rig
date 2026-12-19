@@ -85,9 +85,13 @@ export const AttachmentHandlersLive = AttachmentToolkit.toLayer(
         }),
       t3_thread_send_attachments: (input) =>
         Effect.gen(function* () {
-          const { threads, projection, scope, caller } = yield* readWritableThread(input.threadId, [
-            "messages",
-          ]);
+          // Fresh uploads are checked against their owner. Only a reference to a
+          // previously sent attachment needs the destination's message history.
+          const pendingOnly = input.attachments.every(Claims.attachmentIsPendingUpload);
+          const { threads, projection, scope } = yield* readWritableThread(
+            input.threadId,
+            pendingOnly ? [] : ["messages"],
+          );
           if (projection.thread.archivedAt !== null)
             return yield* new OrchestratorMcpFailure({
               code: "invalid_request",
@@ -149,20 +153,22 @@ export const AttachmentHandlersLive = AttachmentToolkit.toLayer(
                   );
                 if (Option.isSome(previous)) {
                   const records = yield* threads
-                    .getProjectThreadRecords(target, ["messages", "runs"], {
-                      messageIds: [messageId],
-                    })
+                    .getProjectThreadRecords(target, ["messages"], { messageIds: [messageId] })
                     .pipe(Effect.mapError(unavailable));
                   const message = records.messages.find((candidate) => candidate.id === messageId);
                   if (message === undefined) return yield* changedRequest();
-                  const accepted = records.runs.find((candidate) => candidate.id === message.runId);
+                  if (message.runId === null) return yield* unavailable();
+                  const { runs } = yield* threads
+                    .getProjectThreadRecords(target, ["runs"], { runIds: [message.runId] })
+                    .pipe(Effect.mapError(unavailable));
+                  const accepted = runs.find((candidate) => candidate.id === message.runId);
                   if (accepted === undefined) return yield* unavailable();
                   return accepted;
                 }
               }
               const attachments = yield* resolveAttachmentReferences(
                 input.attachments,
-                projection.messages.flatMap((message) => message.attachments),
+                pendingOnly ? [] : projection.messages.flatMap((message) => message.attachments),
               );
               yield* assertPendingUploadOwnership(attachments, scope.threadId);
               const result = yield* ThreadMessageIntake.sendToThread({

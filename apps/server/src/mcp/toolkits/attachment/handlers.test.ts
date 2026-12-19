@@ -55,6 +55,7 @@ it.effect(
           deletedAt: null,
         }) as OrchestrationV2ThreadShell;
       const sent: ThreadManagement.ThreadManagementSendInput[] = [];
+      const unbounded: string[] = [];
       const launched: ThreadLaunch.ThreadLaunchInput[] = [];
       const dependencies = Layer.mergeAll(
         NodeServices.layer,
@@ -70,8 +71,14 @@ it.effect(
                 ? Option.some({ sequence: 1, storedEvents: [] })
                 : Option.none(),
             ),
-          getProjectThreadRecords: ((input: { threadId: ThreadId }) =>
-            Effect.succeed({
+          getProjectThreadRecords: ((
+            input: { threadId: ThreadId },
+            fields: readonly string[],
+            filter?: { messageIds?: readonly string[]; runIds?: readonly string[] },
+          ) => {
+            if (fields.includes("messages") && !filter?.messageIds) unbounded.push("messages");
+            if (fields.includes("runs") && !filter?.runIds) unbounded.push("runs");
+            return Effect.succeed({
               thread: shell(input.threadId),
               messages: sent
                 .filter((s) => s.threadId === input.threadId)
@@ -86,7 +93,8 @@ it.effect(
               providerTurns: [],
               runtimeRequests: [],
               sessions: [],
-            })) as unknown as ThreadManagement.ThreadManagementServiceShape["getProjectThreadRecords"],
+            });
+          }) as unknown as ThreadManagement.ThreadManagementServiceShape["getProjectThreadRecords"],
           sendToThread: (input) => {
             sent.push(input);
             return Effect.succeed({
@@ -214,6 +222,7 @@ it.effect(
         });
         expect((yield* send(owner)).at(-1)?.result).toMatchObject({ code: "orchestration_error" });
         expect(sent).toHaveLength(2);
+        expect(unbounded).toEqual([]);
       }).pipe(Effect.provide(dependencies));
     }),
 );
