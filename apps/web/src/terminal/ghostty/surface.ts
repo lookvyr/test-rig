@@ -3,11 +3,12 @@ import { collectWrappedTerminalLinkLine, extractTerminalLinks } from "../../term
 import {
   GHOSTTY_CELL_WIDE,
   GhosttyTerminalCore,
+  terminalCellText,
   type GhosttyScrollbar,
   type GhosttySnapshot,
   type GhosttyTheme,
 } from "./core";
-import { TerminalFind, terminalCellText, type TerminalFindStatus } from "./find";
+import { TerminalFind, type TerminalFindStatus } from "./find";
 import {
   measureGhosttyCell,
   renderGhosttySnapshot,
@@ -232,11 +233,6 @@ export function terminalGridCellAt(options: {
   };
 }
 
-function terminalRowText(row: GhosttySnapshot["rowData"][number], trimRight: boolean): string {
-  const text = row.cells.map(terminalCellText).join("");
-  return trimRight ? text.trimEnd() : text;
-}
-
 function terminalColumnOffset(row: GhosttySnapshot["rowData"][number], column: number): number {
   let offset = 0;
   for (let cellIndex = 0; cellIndex < column; cellIndex += 1) {
@@ -279,7 +275,7 @@ export function terminalLinkAtPositionWithRange(
     if (!row) return null;
     return {
       isWrapped: row.isWrapContinuation,
-      translateToString: (trimRight = false) => terminalRowText(row, trimRight),
+      translateToString: () => row.text,
     };
   });
   if (!wrappedLine) return null;
@@ -297,9 +293,11 @@ export function terminalLinkAtPositionWithRange(
   // Ghostty's soft-wrap flag is authoritative: when the last collected row
   // still wraps onward, its continuation is outside the viewport.
   const continuesBelowViewport = lastRow !== undefined && lastRow.wrapsToNext;
+  const matches = extractTerminalLinks(wrappedLine.text);
+  if (!matches.length) return null;
   const hitColumn = row.cells[column]?.wide === GHOSTTY_CELL_WIDE.spacerTail ? column - 1 : column;
   const offset = segment.startIndex + terminalColumnOffset(row, hitColumn);
-  for (const match of extractTerminalLinks(wrappedLine.text)) {
+  for (const match of matches) {
     if (offset >= match.start && offset < match.end) {
       // A truncated tail must not activate as a complete link.
       if (match.end === wrappedLine.text.length && continuesBelowViewport) return null;

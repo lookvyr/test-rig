@@ -85,8 +85,17 @@ export interface GhosttyCell {
   readonly selected: boolean;
 }
 
+/** Wide-character tails and wrap spacers occupy grid cells without adding text. */
+export function terminalCellText(cell: GhosttyCell): string {
+  if (cell.wide === GHOSTTY_CELL_WIDE.spacerTail || cell.wide === GHOSTTY_CELL_WIDE.spacerHead) {
+    return "";
+  }
+  return cell.text || " ";
+}
+
 export interface GhosttyRow {
   readonly cells: readonly GhosttyCell[];
+  /** Cached when this row changes. Preserve trailing spaces in soft wraps. */
   readonly text: string;
   readonly isWrapContinuation: boolean;
   /** Whether this row soft-wraps onto the next row. */
@@ -1035,12 +1044,10 @@ export class GhosttyTerminalCore {
       });
     }
     while (cells.length < cols) cells.push(this.emptyCell(defaultForeground, defaultBackground));
+    const text = cells.map(terminalCellText).join("");
     return {
       cells,
-      text: cells
-        .map((cell) => cell.text || " ")
-        .join("")
-        .trimEnd(),
+      text: wrapsToNext ? text : text.trimEnd(),
       isWrapContinuation,
       wrapsToNext,
     };

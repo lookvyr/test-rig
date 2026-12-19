@@ -1,11 +1,9 @@
-import { GHOSTTY_CELL_WIDE, type GhosttyCell, type GhosttyTerminalCore } from "./core";
-
-export function terminalCellText(cell: GhosttyCell): string {
-  if (cell.wide === GHOSTTY_CELL_WIDE.spacerTail || cell.wide === GHOSTTY_CELL_WIDE.spacerHead) {
-    return "";
-  }
-  return cell.text || " ";
-}
+import {
+  GHOSTTY_CELL_WIDE,
+  terminalCellText,
+  type GhosttyCell,
+  type GhosttyTerminalCore,
+} from "./core";
 
 export interface TerminalFindStatus {
   readonly count: number;

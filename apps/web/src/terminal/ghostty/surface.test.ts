@@ -117,20 +117,24 @@ describe("shouldBlinkTerminalCursor", () => {
   });
 });
 
+function createCore(cols: number) {
+  return GhosttyTerminalCore.create(
+    cols,
+    3,
+    8,
+    16,
+    {
+      foreground: { r: 255, g: 255, b: 255 },
+      background: { r: 0, g: 0, b: 0 },
+      cursor: { r: 255, g: 255, b: 255 },
+    },
+    () => {},
+  );
+}
+
 describe("terminal Find", () => {
   it("includes scrollback, preserves selection, and maps wide characters across a soft wrap", async () => {
-    const core = await GhosttyTerminalCore.create(
-      8,
-      3,
-      8,
-      16,
-      {
-        foreground: { r: 255, g: 255, b: 255 },
-        background: { r: 0, g: 0, b: 0 },
-        cursor: { r: 255, g: 255, b: 255 },
-      },
-      () => {},
-    );
+    const core = await createCore(8);
     try {
       core.write("  first\r\n12 日本語z\r\n\r\nx\r\n1234567 next foo\r\nend");
       core.setSelection({ x: 0, y: 2 }, { x: 2, y: 2 });
@@ -181,24 +185,27 @@ describe("terminal Find", () => {
 });
 
 describe("terminalLinkAtColumn", () => {
+  it("preserves spaces at a soft wrap when hovering a stack frame", async () => {
+    const prefix = "    at fn (";
+    const text = "/tmp/a b/main.ts:12:3";
+    const core = await createCore((prefix + "/tmp/a ").length);
+    try {
+      core.write(prefix + text + ")");
+      const rows = core.snapshot().rowData;
+      expect(rows[0]?.text).toBe(prefix + "/tmp/a ");
+      expect(terminalLinkAtPosition(rows, 1, 0)).toBe(text);
+    } finally {
+      core.dispose();
+    }
+  });
+
   it.each([
     { text: "https://example.com/日本", cols: 80, end: { x: 23, y: 0 } },
     { text: "src/日本/main.ts:3:1", cols: 80, end: { x: 19, y: 0 } },
     { text: "https://example.com/🙂", cols: 80, end: { x: 21, y: 0 } },
     { text: "https://example.com/日本", cols: 23, end: { x: 1, y: 1 } },
   ])("maps all cells of $text at $cols columns", async ({ text, cols, end }) => {
-    const core = await GhosttyTerminalCore.create(
-      cols,
-      3,
-      8,
-      16,
-      {
-        foreground: { r: 255, g: 255, b: 255 },
-        background: { r: 0, g: 0, b: 0 },
-        cursor: { r: 255, g: 255, b: 255 },
-      },
-      () => {},
-    );
+    const core = await createCore(cols);
     try {
       core.write(text + " next");
       const rows = core.snapshot().rowData;
