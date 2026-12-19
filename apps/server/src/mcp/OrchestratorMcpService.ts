@@ -2573,35 +2573,43 @@ const make = Effect.gen(function* () {
             );
           if (Option.isNone(project))
             return yield* failure("invalid_request", "The parent project was not found.");
-          // Across several repositories no one commit names them all: each starts from the
-          // parent's branch where it has one, so the child sees the parent's committed work.
-          if (
-            yield* taskFolders.covers({
-              workspaceRoot: project.value.workspaceRoot,
-              addedFolders: project.value.addedFolders ?? [],
-            })
-          ) {
-            // A parent in its own task folder hands down the repositories it works in.
-            const parentTaskFolder =
-              parent.thread.worktreePath === null
-                ? Option.none()
-                : yield* taskFolders.find(parent.thread.worktreePath);
-            workspaceStrategy = {
-              type: "worktree",
-              baseRef: parent.thread.branch ?? "HEAD",
-              startFromOrigin: false,
-              ...(Option.isSome(parentTaskFolder)
-                ? {
-                    repositories: parentTaskFolder.value.repositories.map((repository) => ({
-                      path: repository.repositoryPath,
-                    })),
-                  }
-                : {}),
-            };
-          } else {
+          const cwd = project.value.workspaceRoot;
+          const hasOtherRepositories = yield* taskFolders.covers({
+            workspaceRoot: cwd,
+            addedFolders: project.value.addedFolders ?? [],
+          });
+          const parentTaskFolder =
+            hasOtherRepositories && parent.thread.worktreePath !== null
+              ? Option.getOrUndefined(yield* taskFolders.find(parent.thread.worktreePath))
+              : undefined;
+          if (parentTaskFolder !== undefined && parentTaskFolder.projectId !== project.value.id)
+            return yield* failure(
+              "invalid_request",
+              "The parent task folder belongs to another project. Use shared isolation.",
+            );
+          const plan = hasOtherRepositories
+            ? yield* taskFolders
+                .plan({
+                  projectId: project.value.id,
+                  repositories: parentTaskFolder?.repositories.map((repository) => ({
+                    path: repository.repositoryPath,
+                  })),
+                  includeAllRepositories: parent.thread.worktreePath === null,
+                })
+                .pipe(Effect.mapError((error) => failure("invalid_request", error.detail)))
+            : undefined;
+          if (plan !== undefined && plan.chosen.length > 128)
+            return yield* failure(
+              "invalid_request",
+              "This project has more than 128 repositories. Use shared isolation or launch a thread with a smaller selection.",
+            );
+          // A plain project folder has no HEAD of its own. Each selected repository
+          // uses the parent's branch when available and its own default otherwise.
+          let baseRef = parent.thread.branch ?? "HEAD";
+          if (plan?.projectIsWorktree !== false) {
             const base = yield* gitDriver
               .resolveCommit({
-                cwd: parent.thread.worktreePath ?? project.value.workspaceRoot,
+                cwd: parent.thread.worktreePath ?? cwd,
                 revision: "HEAD",
               })
               .pipe(
@@ -2612,12 +2620,35 @@ const make = Effect.gen(function* () {
                   ),
                 ),
               );
-            workspaceStrategy = {
-              type: "worktree",
-              baseRef: base.commitSha,
-              startFromOrigin: false,
-            };
+            if (parent.thread.worktreePath !== null)
+              yield* gitDriver
+                .resolveCommit({ cwd, revision: base.commitSha })
+                .pipe(
+                  Effect.mapError(() =>
+                    failure(
+                      "invalid_request",
+                      "The parent's commit does not exist in the project repository. Use shared isolation to work in the parent checkout.",
+                    ),
+                  ),
+                );
+            const branch = parent.thread.branch;
+            const branchMatches =
+              plan !== undefined &&
+              branch !== null &&
+              (yield* gitDriver.resolveCommit({ cwd, revision: `refs/heads/${branch}` }).pipe(
+                Effect.map((ref) => ref.commitSha === base.commitSha),
+                Effect.orElseSucceed(() => false),
+              ));
+            baseRef = branchMatches ? branch : base.commitSha;
           }
+          workspaceStrategy = {
+            type: "worktree",
+            baseRef,
+            startFromOrigin: false,
+            ...(plan === undefined
+              ? {}
+              : { repositories: plan.chosen.map(({ path }) => ({ path })) }),
+          };
         }
         // This call owns workspace preparation. An interrupted caller must not
         // strand a child between committing its request and preparing its run.
@@ -2629,9 +2660,14 @@ const make = Effect.gen(function* () {
                   .dispatch({
                     ...command,
                     ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
-                    ...(input.runSetupScript === undefined
+                    ...(workspaceStrategy === undefined
                       ? {}
-                      : { runSetupScript: input.runSetupScript }),
+                      : {
+                          runSetupScript:
+                            interactionMode === "default" &&
+                            isOfferedRuntimeMode(runtimeMode) &&
+                            input.runSetupScript !== false,
+                        }),
                   })
                   .pipe(
                     Effect.mapError((error) =>

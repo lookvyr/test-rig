@@ -2954,7 +2954,8 @@ it.effect(
       const threadId = first.threadId;
       const original = yield* threads.getThreadProjection(threadId);
       assert.equal(original.thread.title, "Review code");
-      const review = original.thread.pullRequests?.[0]!;
+      const review = original.thread.pullRequests?.[0];
+      if (review === undefined) throw new Error("The review thread has no review link.");
       assert.include(review, {
         source: "agent",
         reviewTarget: true,
@@ -3026,6 +3027,7 @@ it.effect.each([
   "worktree",
   "skip-setup",
   "fail-resolve",
+  "foreign-checkout",
   "fail-setup",
   "cancel-setup",
   "cancel-checkout",
@@ -3042,7 +3044,7 @@ it.effect.each([
     const removalAttempted = yield* Deferred.make<void>();
     const parentWorktree = scenario === "root" ? null : "/repo-worktrees/parent";
     const resolveCommit = vi.fn((input: { readonly cwd: string; readonly revision: string }) =>
-      scenario === "fail-resolve"
+      scenario === "fail-resolve" || (scenario === "foreign-checkout" && input.cwd === "/repo")
         ? Effect.fail(
             new GitCommandError({
               operation: "resolveCommit",
@@ -3148,7 +3150,7 @@ it.effect.each([
         ...(scenario === "shared" ? {} : { isolation: "worktree" as const }),
         ...(scenario === "skip-setup" ? { runSetupScript: false } : {}),
       };
-      if (scenario === "fail-resolve") {
+      if (scenario === "fail-resolve" || scenario === "foreign-checkout") {
         const error = yield* service.delegateTask(scope, input).pipe(Effect.flip);
         assert.equal(error.code, "invalid_request");
         assert.isEmpty((yield* threads.getThreadProjection(parentThreadId)).subagents);
@@ -3204,6 +3206,7 @@ it.effect.each([
       assert.equal(harness.createWorktree.mock.calls.length, 1);
       assert.deepEqual(resolveCommit.mock.calls, [
         [{ cwd: parentWorktree ?? "/repo", revision: "HEAD" }],
+        ...(parentWorktree === null ? [] : [[{ cwd: "/repo", revision: "parent-local-commit" }]]),
       ]);
       assert.equal(harness.createWorktree.mock.calls[0]?.[0].refName, "parent-local-commit");
       assert.equal(

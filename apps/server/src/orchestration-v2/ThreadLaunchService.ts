@@ -87,6 +87,8 @@ export interface ThreadLaunchInput {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
+  /** When the requested base exists only in a secondary repository. */
+  readonly projectBaseRef?: string;
   readonly runSetupScript?: boolean | undefined;
   readonly initialMessage?: ThreadLaunchInitialMessage | undefined;
   readonly importedNativeThread?: {
@@ -363,7 +365,8 @@ const make = Effect.gen(function* () {
             })
             .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
         }
-        let startRef = input.workspaceStrategy.baseRef;
+        const projectBase = input.projectBaseRef ?? input.workspaceStrategy.baseRef;
+        let startRef = projectBase;
         // A project covering other repositories gets a task folder: a worktree of each of them
         // beside the project folder's own, which a plain project folder does not have.
         const coversRepositories = yield* taskFolders.covers({
@@ -381,6 +384,7 @@ const make = Effect.gen(function* () {
         // remote branch fall back to the local base branch.
         const startFromOrigin =
           projectIsRepository &&
+          input.projectBaseRef === undefined &&
           input.workspaceStrategy.startFromOrigin === true &&
           (yield* git
             .remoteExists({ cwd: project.workspaceRoot, remoteName: "origin" })
@@ -397,7 +401,7 @@ const make = Effect.gen(function* () {
           const remoteBaseExists = yield* git
             .remoteBranchExists({
               cwd: project.workspaceRoot,
-              refName: input.workspaceStrategy.baseRef,
+              refName: input.workspaceStrategy.baseRef.replace(/^origin\//, ""),
               remoteName: "origin",
             })
             .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));

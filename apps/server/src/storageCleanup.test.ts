@@ -853,6 +853,7 @@ describe("task folder cleanup", () => {
       TaskFolders.TaskFolders.of({
         checkoutOwners: (root) => Effect.succeed({ root, threads: [], projectUsesPath: false }),
         covers: () => Effect.succeed(true),
+        plan: () => Effect.die("unused"),
         find: (target) =>
           Effect.succeed(
             state.taskFolder !== undefined && target === state.taskFolder.projectPath

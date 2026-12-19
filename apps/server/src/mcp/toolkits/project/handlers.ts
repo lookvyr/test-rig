@@ -30,6 +30,7 @@ import {
 } from "../../threadAccess.ts";
 import { groupSpawnedThread } from "../../spawnGroup.ts";
 import { ProjectToolkit } from "./tools.ts";
+import { resolveLaunchWorkspace } from "./workspace.ts";
 import { notifyWhenLaunchEnds } from "./launchNotice.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import { requestCommandId } from "../../McpRequestId.ts";
@@ -167,7 +168,9 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
         });
       const projects = yield* Project.ProjectService;
       const project =
-        replaying && input.reviewPullRequest === undefined
+        replaying &&
+        input.reviewPullRequest === undefined &&
+        input.workspaceStrategy?.type !== "existing_worktree"
           ? undefined
           : yield* projects.getById(projectId).pipe(
               Effect.mapError(unavailable),
@@ -219,6 +222,10 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
           : undefined;
       if (previous === undefined) yield* assertPendingUploadOwnership(requested, scope.threadId);
       const attachments = previous?.attachments ?? requested;
+      const workspace = yield* resolveLaunchWorkspace(
+        replaying && input.workspaceStrategy?.type !== "existing_worktree" ? undefined : project,
+        input.workspaceStrategy,
+      );
       const modelSelection =
         launched?.modelSelection ?? input.modelSelection ?? caller.modelSelection;
       const result = yield* ThreadMessageIntake.launchThread({
@@ -236,7 +243,7 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
           caller.interactionMode === "default" &&
           runsUnattended(runtimeMode) &&
           interactionMode === "default",
-        workspaceStrategy: input.workspaceStrategy ?? { type: "root" },
+        ...workspace,
         ...(!input.message?.trim() && attachments.length === 0
           ? {}
           : {

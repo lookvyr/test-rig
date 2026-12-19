@@ -20,6 +20,9 @@ import {
   WorkspaceFolder,
 } from "@t3tools/contracts";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import * as TaskFolders from "../../../workspace/TaskFolders.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as Crypto from "effect/Crypto";
@@ -111,6 +114,15 @@ const ProjectCloneTool = Tool.make("t3_project_clone", {
 })
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
+// Only the tool can omit a base. Resolve it before a launch enters the queue.
+const [rootWorkspace, existingWorktree, newWorktree] =
+  OrchestrationV2ThreadLaunchWorkspaceStrategy.members;
+export const LaunchWorkspace = Schema.Union([
+  rootWorkspace,
+  existingWorktree,
+  Schema.Struct({ ...newWorktree.fields, baseRef: Schema.optional(TrimmedNonEmptyString) }),
+]);
+
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
@@ -147,9 +159,9 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     runtimeMode: Schema.optional(OfferedRuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
     workspaceStrategy: Schema.optional(
-      OrchestrationV2ThreadLaunchWorkspaceStrategy.annotate({
+      LaunchWorkspace.annotate({
         description:
-          "Choose where this thread runs before starting its agent: worktree creates and binds a new checkout from baseRef; existing_worktree binds worktreePath; root uses the project checkout. Omitted means root, not the caller's worktree. For a PR stack use the parent branch as baseRef and startFromOrigin:false. Uncommitted changes are not copied.",
+          "Choose where this thread runs before starting its agent: worktree creates a checkout from baseRef (default remote default branch, then local HEAD). Omit startFromOrigin to follow project settings. existing_worktree requires a registered absolute Git worktree path. root uses the project checkout. Omitted means root, not the caller's worktree. For a PR stack use the parent branch as baseRef and startFromOrigin:false. Uncommitted changes are not copied.",
       }),
     ),
     outputSchema: Schema.optional(
@@ -177,6 +189,9 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     ThreadLaunchService.ThreadLaunchService,
     ManagedProjectFolders.ManagedProjectFolders,
     FileSystem.FileSystem,
+    Path.Path,
+    TaskFolders.TaskFolders,
+    GitVcsDriver.GitVcsDriver,
     ServerConfig.ServerConfig,
   ],
 })

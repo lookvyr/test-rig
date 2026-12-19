@@ -385,6 +385,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
           TaskFolders.TaskFolders.of({
             checkoutOwners: (root) => Effect.succeed({ root, threads: [], projectUsesPath: false }),
             covers: () => Effect.succeed(true),
+            plan: () => Effect.die("unused"),
             find: () => Effect.succeed(Option.none()),
             create: createTaskFolder,
             addRepository: () => Effect.die("unused"),

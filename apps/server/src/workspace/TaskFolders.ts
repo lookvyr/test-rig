@@ -16,6 +16,7 @@ import {
   type ThreadId,
   type GitCommandError,
   type ProjectId,
+  type ProjectAddedFolder,
   TASK_FOLDER_DEFAULT_REPOSITORIES_MAX,
   type TaskFolder,
   TaskFolderError,
@@ -89,6 +90,21 @@ export class TaskFolders extends Context.Service<
       readonly workspaceRoot: string;
       readonly addedFolders: ReadonlyArray<{ readonly path: string }>;
     }) => Effect.Effect<boolean>;
+    /** Validate the same repository selection creation will use without changing any checkout. */
+    readonly plan: (input: {
+      readonly projectId: ProjectId;
+      /** A delegate at the project root cannot choose a subset. */
+      readonly includeAllRepositories?: boolean;
+      readonly repositories: ReadonlyArray<TaskFolderRepositoryChoice> | undefined;
+    }) => Effect.Effect<
+      {
+        readonly projectRoot: string;
+        readonly projectIsWorktree: boolean;
+        readonly covered: ReadonlyArray<ProjectAddedFolder>;
+        readonly chosen: ReadonlyArray<ProjectAddedFolder>;
+      },
+      TaskFolderError
+    >;
     /** The task folder a path belongs to, read from its record; none for a single worktree. */
     readonly find: (
       worktreePath: string,
@@ -696,39 +712,42 @@ const make = Effect.gen(function* () {
       Effect.withSpan("TaskFolders.remove"),
     );
 
+  const plan: TaskFolders["Service"]["plan"] = Effect.fn("TaskFolders.plan")(function* (input) {
+    const project = Option.getOrUndefined(
+      yield* projects.get(input.projectId).pipe(Effect.orElseSucceed(() => Option.none())),
+    );
+    if (project === undefined) return yield* failure("create", "The project no longer exists.");
+    // Every repository stays out of the links, but one with no commit yet has nothing to
+    // branch from, so it gets no worktree either.
+    const covered = yield* projectRepositories(project);
+    const all = yield* Effect.filter(covered, (repository) =>
+      git
+        .hasCommit({ cwd: repository.path, refName: "HEAD" })
+        .pipe(Effect.orElseSucceed(() => false)),
+    );
+    const unknown = (input.repositories ?? []).find(
+      (choice) => !covered.some((repository) => repository.path === path.resolve(choice.path)),
+    );
+    if (unknown !== undefined) {
+      return yield* failure("create", `${unknown.path} is not one of the project's repositories.`);
+    }
+    const chosen =
+      input.repositories === undefined
+        ? input.includeAllRepositories === true ||
+          all.length <= TASK_FOLDER_DEFAULT_REPOSITORIES_MAX
+          ? all
+          : []
+        : all.filter((repository) =>
+            input.repositories!.some((choice) => path.resolve(choice.path) === repository.path),
+          );
+    const projectRoot = path.resolve(project.workspaceRoot);
+    const projectIsWorktree = yield* isGitRepository(projectRoot);
+    return { projectRoot, projectIsWorktree, covered, chosen };
+  });
+
   const create: TaskFolders["Service"]["create"] = Effect.fn("TaskFolders.create")(
     function* (input) {
-      const project = Option.getOrUndefined(
-        yield* projects.get(input.projectId).pipe(Effect.orElseSucceed(() => Option.none())),
-      );
-      if (project === undefined) return yield* failure("create", "The project no longer exists.");
-      // Every repository stays out of the links, but one with no commit yet has nothing to
-      // branch from, so it gets no worktree either.
-      const covered = yield* projectRepositories(project);
-      const all = yield* Effect.filter(covered, (repository) =>
-        git
-          .hasCommit({ cwd: repository.path, refName: "HEAD" })
-          .pipe(Effect.orElseSucceed(() => false)),
-      );
-      const unknown = (input.repositories ?? []).find(
-        (choice) => !covered.some((repository) => repository.path === path.resolve(choice.path)),
-      );
-      if (unknown !== undefined) {
-        return yield* failure(
-          "create",
-          `${unknown.path} is not one of the project's repositories.`,
-        );
-      }
-      const chosen =
-        input.repositories === undefined
-          ? all.length <= TASK_FOLDER_DEFAULT_REPOSITORIES_MAX
-            ? all
-            : []
-          : all.filter((repository) =>
-              input.repositories!.some((choice) => path.resolve(choice.path) === repository.path),
-            );
-      const projectRoot = path.resolve(project.workspaceRoot);
-      const projectIsWorktree = yield* isGitRepository(projectRoot);
+      const { projectRoot, projectIsWorktree, covered, chosen } = yield* plan(input);
       // A new thread's branch is new everywhere: an existing one would carry someone else's work,
       // so the name is one no checkout of the folder has yet.
       const branchNames = yield* Effect.forEach(
@@ -773,7 +792,7 @@ const make = Effect.gen(function* () {
       );
       const taskFolder: TaskFolder = {
         root,
-        projectId: project.projectId,
+        projectId: input.projectId,
         projectRoot,
         anchor,
         projectPath: placeOf({ root, anchor }, projectRoot),
@@ -1037,7 +1056,16 @@ const make = Effect.gen(function* () {
       Effect.withSpan("TaskFolders.restore"),
     );
 
-  return TaskFolders.of({ covers, find, checkoutOwners, create, addRepository, remove, restore });
+  return TaskFolders.of({
+    covers,
+    plan,
+    find,
+    checkoutOwners,
+    create,
+    addRepository,
+    remove,
+    restore,
+  });
 });
 
 export const layer = Layer.effect(TaskFolders, make);
@@ -1082,6 +1110,7 @@ export const layerTest = Layer.succeed(
   TaskFolders,
   TaskFolders.of({
     covers: () => Effect.succeed(false),
+    plan: () => Effect.die("TaskFolders.plan is not available in single-repository tests."),
     find: () => Effect.succeed(Option.none()),
     checkoutOwners: (root) => Effect.succeed({ root, threads: [], projectUsesPath: false }),
     create: () => Effect.die("TaskFolders.create is not available in tests."),
