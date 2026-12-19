@@ -469,6 +469,8 @@ export function SidebarThreadGroup({
   onMenu: (group: ThreadGroup, position: { x: number; y: number }) => void;
 }) {
   const { heading, collapsed, count, attention } = item;
+  const attentionLabel =
+    attention === 1 ? "1 thread needs attention" : `${attention} threads need attention`;
   return (
     <li
       className="group/folder flex list-none items-center gap-0.5 rounded-md hover:bg-sidebar-row-hover"
@@ -481,11 +483,11 @@ export function SidebarThreadGroup({
     >
       <button
         type="button"
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-2 pl-2 pr-1 text-left text-[13px] font-medium text-sidebar-foreground"
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md py-2 pl-2 pr-1 text-left text-[13px] font-medium text-sidebar-foreground"
         onClick={() => onToggle(heading.id)}
         aria-expanded={!collapsed}
         aria-label={heading.name}
-        aria-description={`${count} ${count === 1 ? "thread" : "threads"}, ${attention} need attention`}
+        aria-description={`${count} ${count === 1 ? "thread" : "threads"}, ${attentionLabel}`}
       >
         <ChevronRightIcon
           aria-hidden
@@ -495,15 +497,16 @@ export function SidebarThreadGroup({
           )}
         />
         <FolderIcon className="size-4 shrink-0 text-sidebar-muted-foreground" aria-hidden />
-        <span className="min-w-0 flex-1 truncate" title={heading.name}>
+        <span
+          className="line-clamp-2 min-w-0 flex-1 leading-tight wrap-anywhere"
+          title={heading.name}
+        >
           {heading.name}
         </span>
         {attention ? (
           <span
-            aria-label={attention + " need attention"}
-            title={
-              attention === 1 ? "1 thread needs attention" : `${attention} threads need attention`
-            }
+            aria-label={attentionLabel}
+            title={attentionLabel}
             className="flex items-center gap-1 rounded-md bg-amber-500/10 px-1 py-0.5 text-xs text-amber-700 dark:text-amber-400"
           >
             <ShieldQuestionIcon className="size-3.5" />
