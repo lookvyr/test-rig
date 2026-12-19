@@ -24,6 +24,13 @@ available.
 
 ## Sections
 
+Drag one thread above or below another in Active or Pinned. A line shows
+where it will land. You can also focus a thread and press **Alt+↑** or
+**Alt+↓** (**Option** on Mac). Your order is saved. Move within the same
+section to keep pins unchanged. Dragging into the composer still adds a thread
+reference. With Working enabled, a thread that finishes or needs your
+attention comes back to the top. You can move it again once it returns.
+
 Below the active cards, the **Working**, **Snoozed**, and **Settled** sections
 each show their thread count. Select a section heading to expand or collapse it.
 Every section starts collapsed, and the sidebar remembers which ones you opened

@@ -10,6 +10,8 @@ import { useThreadSearch } from "../state/queries";
 import { useLocation } from "@tanstack/react-router";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { isAppModalPage } from "./sidebar/mainAppLocation";
+import { sidebarOrder, type OrderedSection } from "./Sidebar.order";
+import { useSidebarReorder } from "../hooks/useSidebarReorder";
 import { THREAD_CONTEXT_DRAG_TYPE } from "./chat/threadContextDrag";
 import { useUnlinkPullRequest } from "../hooks/useUnlinkPullRequest";
 import { openLinkThreadPullRequest } from "./LinkThreadPullRequestDialog";
@@ -143,7 +145,6 @@ import { buildThreadActionMenuItems } from "./threadActionMenu.logic";
 import {
   buildBulkTitleRegenerationContextMenuItem,
   createInboxReturnTracker,
-  sortInboxThreadsByReturn,
   formatWorkingDurationLabel,
   firstValidTimestampMs,
   hasUnseenCompletion,
@@ -484,6 +485,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
   // shows while pinned; it only becomes a clickable unpin quick-action once
   // the pinning capability is confirmed, and stays a passive marker while
   // the descriptor is not loaded. Pinning itself lives in the context menu.
+  orderSection: OrderedSection | null;
   pinningSupported: boolean;
   isPinned: boolean;
   // Compact wake countdown ("2h") for rows in the snoozed shelf.
@@ -734,7 +736,8 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
       return ref ? [ref] : [];
     });
     event.dataTransfer.setData(THREAD_CONTEXT_DRAG_TYPE, JSON.stringify(refs));
-    event.dataTransfer.effectAllowed = "copy";
+    event.dataTransfer.effectAllowed =
+      props.orderSection && refs.length === 1 ? "copyMove" : "copy";
   };
 
   const handleContextMenu = useCallback(
@@ -1113,7 +1116,10 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
   return (
     <li
       data-thread-item
+      data-order-key={props.orderSection ? threadKey : undefined}
+      data-order-section={props.orderSection ?? undefined}
       className={cn(
+        "data-[placement=before]:shadow-[inset_0_2px_var(--primary)] data-[placement=after]:shadow-[inset_0_-2px_var(--primary)]",
         "list-none py-0.5 [content-visibility:auto] [contain-intrinsic-size:auto_96px]",
         metaLineEmpty && "redesign:[contain-intrinsic-size:auto_58px]",
       )}
@@ -1126,6 +1132,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
               tabIndex={0}
               draggable={!isRenaming}
               onDragStart={handleThreadDragStart}
+              aria-keyshortcuts={props.orderSection ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
               data-testid="sidebar-v2-row-card"
               aria-busy={isRegeneratingTitle || undefined}
               className={rowSurfaceClassName}
@@ -1885,83 +1892,83 @@ export default function SidebarV2() {
       ),
     [projects, serverConfigs],
   );
-  const {
-    pinnedThreads,
-    activeThreads,
-    workingThreads,
-    snoozedThreads,
-    settledThreads,
-    snoozeNow,
-  } = useMemo(() => {
-    const workingKeys = inboxReturns.observe(workingShelfEnabled ? threads : null);
-    // Snooze classification uses a REAL clock, not the quantized minute:
-    // wake times are second-precise and a woken thread must not linger on
-    // the shelf for the rest of the minute. snoozeWakeTick re-runs this
-    // memo exactly at the next wake boundary.
-    void snoozeWakeTick;
-    const preciseNow = new Date().toISOString();
-    const visible = threads.filter(
-      (thread) =>
-        thread.archivedAt === null &&
-        thread.lineage.relationshipToParent !== "subagent" &&
-        !thread.sideOfThreadId &&
-        (scopedProjectKeys === null ||
-          scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)),
-    );
-    const pinned: EnvironmentThreadShell[] = [];
-    const active: EnvironmentThreadShell[] = [];
-    const working: EnvironmentThreadShell[] = [];
-    const snoozed: EnvironmentThreadShell[] = [];
-    const settled: EnvironmentThreadShell[] = [];
-    for (const thread of visible) {
-      // Threads on servers without the settlement capability (old server,
-      // or descriptor not loaded yet) never classify as settled: the user
-      // could neither un-settle nor pin them, so auto-settling them would
-      // strand rows in a tail with no working affordances.
-      const supportsSettlement =
-        serverConfigs.get(thread.environmentId)?.environment.capabilities.threadSettlement === true;
-      const supportsSnooze =
-        serverConfigs.get(thread.environmentId)?.environment.capabilities.threadSnooze === true;
-      const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-      // Snooze outranks everything, including a pin: "hide until Tuesday"
-      // temporarily suspends "keep on top". The pin survives underneath —
-      // pinned cards are creation-ordered, so on wake the thread reappears
-      // at its original spot in the pinned block. (For unpinned threads
-      // this is also the snooze-beats-auto-settle rule: the wake time is a
-      // stronger statement about when the thread matters again.)
-      if (supportsSnooze && effectiveSnoozed(thread, { now: preciseNow })) {
-        snoozed.push(thread);
-        // A pin otherwise overrides the lifecycle: pinned threads never
-        // auto-settle out of sight. (The decider clears settled state on
-        // pin and the pin on settle, so pin-vs-settled conflicts only
-        // arise from stale or raced writes.)
-      } else if (thread.pinnedAt != null) {
-        pinned.push(thread);
-      } else if (supportsSettlement && thread.settledAt !== null) {
-        settled.push(thread);
-      } else if (workingKeys.has(threadKey)) {
-        working.push(thread);
-      } else {
-        active.push(thread);
+  const { pinnedOrder, activeOrder, workingThreads, snoozedThreads, settledThreads, snoozeNow } =
+    useMemo(() => {
+      const workingKeys = inboxReturns.observe(workingShelfEnabled ? threads : null);
+      // Snooze classification uses a REAL clock, not the quantized minute:
+      // wake times are second-precise and a woken thread must not linger on
+      // the shelf for the rest of the minute. snoozeWakeTick re-runs this
+      // memo exactly at the next wake boundary.
+      void snoozeWakeTick;
+      const preciseNow = new Date().toISOString();
+      const visible = threads.filter(
+        (thread) =>
+          thread.archivedAt === null &&
+          thread.lineage.relationshipToParent !== "subagent" &&
+          !thread.sideOfThreadId &&
+          (scopedProjectKeys === null ||
+            scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)),
+      );
+      const pinned: EnvironmentThreadShell[] = [];
+      const active: EnvironmentThreadShell[] = [];
+      const working: EnvironmentThreadShell[] = [];
+      const snoozed: EnvironmentThreadShell[] = [];
+      const settled: EnvironmentThreadShell[] = [];
+      for (const thread of visible) {
+        // Threads on servers without the settlement capability (old server,
+        // or descriptor not loaded yet) never classify as settled: the user
+        // could neither un-settle nor pin them, so auto-settling them would
+        // strand rows in a tail with no working affordances.
+        const supportsSettlement =
+          serverConfigs.get(thread.environmentId)?.environment.capabilities.threadSettlement ===
+          true;
+        const supportsSnooze =
+          serverConfigs.get(thread.environmentId)?.environment.capabilities.threadSnooze === true;
+        const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+        // Snooze outranks everything, including a pin: "hide until Tuesday"
+        // temporarily suspends "keep on top". The pin and its slot survive,
+        // so on wake the thread reappears
+        // at its original spot in the pinned block. (For unpinned threads
+        // this is also the snooze-beats-auto-settle rule: the wake time is a
+        // stronger statement about when the thread matters again.)
+        if (supportsSnooze && effectiveSnoozed(thread, { now: preciseNow })) {
+          snoozed.push(thread);
+          // A pin otherwise overrides the lifecycle: pinned threads never
+          // auto-settle out of sight. (The decider clears settled state on
+          // pin and the pin on settle, so pin-vs-settled conflicts only
+          // arise from stale or raced writes.)
+        } else if (thread.pinnedAt != null) {
+          pinned.push(thread);
+        } else if (supportsSettlement && thread.settledAt !== null) {
+          settled.push(thread);
+        } else if (workingKeys.has(threadKey)) {
+          working.push(thread);
+        } else {
+          active.push(thread);
+        }
       }
-    }
-    return {
-      // Pinned and working cards retain the usual static creation order.
-      pinnedThreads: sortThreadsForSidebarV2(pinned),
-      activeThreads: workingShelfEnabled
-        ? sortInboxThreadsByReturn(active, inboxReturns.returnedAt)
-        : sortThreadsForSidebarV2(active),
-      workingThreads: sortThreadsForSidebarV2(working),
-      // Soonest wake first: "what comes back next" is the shelf's question.
-      snoozedThreads: snoozed.toSorted(
-        (left, right) =>
-          firstValidTimestampMs(left.snoozedUntil ?? null) -
-          firstValidTimestampMs(right.snoozedUntil ?? null),
-      ),
-      settledThreads: sortSettledThreadsForSidebarV2(settled),
-      snoozeNow: preciseNow,
-    };
-  }, [scopedProjectKeys, serverConfigs, snoozeWakeTick, threads, workingShelfEnabled]);
+      return {
+        pinnedOrder: sidebarOrder("pinned", pinned),
+        activeOrder: sidebarOrder(
+          "active",
+          active,
+          workingShelfEnabled ? inboxReturns.returnedAt : undefined,
+        ),
+        workingThreads: sortThreadsForSidebarV2(working),
+        // Soonest wake first: "what comes back next" is the shelf's question.
+        snoozedThreads: snoozed.toSorted(
+          (left, right) =>
+            firstValidTimestampMs(left.snoozedUntil ?? null) -
+            firstValidTimestampMs(right.snoozedUntil ?? null),
+        ),
+        settledThreads: sortSettledThreadsForSidebarV2(settled),
+        snoozeNow: preciseNow,
+      };
+    }, [scopedProjectKeys, serverConfigs, snoozeWakeTick, threads, workingShelfEnabled]);
+
+  const pinnedThreads = pinnedOrder.rows;
+  const activeThreads = activeOrder.rows;
+  const reorderHandlers = useSidebarReorder({ pinned: pinnedOrder, active: activeOrder });
 
   const threadSearchInputRef = useRef<HTMLInputElement>(null);
   const [threadSearchQuery, setThreadSearchQuery] = useState("");
@@ -3400,6 +3407,7 @@ export default function SidebarV2() {
             >
               <ul
                 ref={attachListAutoAnimateRef}
+                {...reorderHandlers}
                 role="list"
                 className={cn("flex flex-col gap-px", sidebarListItemCount > 0 && "flex-1")}
               >
@@ -3450,6 +3458,13 @@ export default function SidebarV2() {
                         pinningSupported={
                           serverConfigs.get(thread.environmentId)?.environment.capabilities
                             .threadPinning === true
+                        }
+                        orderSection={
+                          (section === "active" || section === "pinned") &&
+                          serverConfigs.get(thread.environmentId)?.environment.capabilities
+                            .threadOrdering === true
+                            ? section
+                            : null
                         }
                         isPinned={section === "pinned"}
                         snoozeWakeLabelText={

@@ -1,3 +1,4 @@
+import { sidebarOrder } from "./Sidebar.order";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as React from "react";
@@ -515,24 +516,7 @@ export function sortInboxThreadsByReturn<T extends InboxThreadInput>(
   threads: readonly T[],
   observedReturnAt: (thread: T) => number | undefined,
 ): T[] {
-  const timestamps = new Map(
-    threads.map((thread) => [
-      thread,
-      Math.max(
-        firstValidTimestampMs(thread.createdAt),
-        firstValidTimestampMs(thread.unsettledAt),
-        firstValidTimestampMs(thread.latestRun?.requestedAt),
-        firstValidTimestampMs(thread.latestRun?.completedAt),
-        observedReturnAt(thread) ?? 0,
-      ),
-    ]),
-  );
-  return threads.toSorted(
-    (left, right) =>
-      timestamps.get(right)! - timestamps.get(left)! ||
-      left.id.localeCompare(right.id) ||
-      left.environmentId.localeCompare(right.environmentId),
-  );
+  return sidebarOrder("active", threads, observedReturnAt).rows;
 }
 
 /** Observe all shells, before project filtering, so navigation preserves return order. */

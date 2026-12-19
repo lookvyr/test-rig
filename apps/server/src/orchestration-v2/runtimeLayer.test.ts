@@ -2084,7 +2084,13 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
         threadId,
         orderKey: "a0",
       });
-      assert.equal((yield* orchestrator.getThreadProjection(threadId)).thread.activeOrderKey, "a0");
+      const reordered = (yield* orchestrator.getThreadProjection(threadId)).thread;
+      assert.equal(reordered.activeOrderKey, "a0");
+      assert.isDefined(reordered.activeOrderAt);
+      assert.deepEqual(
+        (yield* orchestrator.getThreadShell(threadId))?.activeOrderAt,
+        reordered.activeOrderAt,
+      );
 
       // Automatic settlement (#8600): a stale snapshot loses to any change
       // made after it, and a fresh one settles like a user settle would.
