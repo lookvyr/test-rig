@@ -105,8 +105,9 @@ describe("environment commands", () => {
         Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
       );
       expect(dispatched).toEqual([{ type: "thread.tool-overrides.set", ...update }]);
-    }),
+    }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),
   );
+
   it.effect.each([undefined, "start", "queue", "auto"] as const)(
     "preserves the intended delivery policy for mode %s",
     (mode) =>
