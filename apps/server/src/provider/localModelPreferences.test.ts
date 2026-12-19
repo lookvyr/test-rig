@@ -29,8 +29,10 @@ it.effect(
       for (const settings of [prefs, `{"settings": ${prefs}}`]) {
         yield* fs.writeFileString(file, settings);
         assert.deepEqual(yield* read, {
-          favorites: [{ provider: "codex", model: "best" }],
-          providerModelPreferences: { codex: { hiddenModels: ["old"], modelOrder: ["new"] } },
+          favorites: [{ provider: ProviderInstanceId.make("codex"), model: "best" }],
+          providerModelPreferences: {
+            [ProviderInstanceId.make("codex")]: { hiddenModels: ["old"], modelOrder: ["new"] },
+          },
         });
       }
       yield* fs.writeFileString(file, "{}");

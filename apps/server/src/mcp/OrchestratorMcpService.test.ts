@@ -977,7 +977,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         );
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          const expected = [{ id: "first" }, { id: "starred", favorite: true }];
+          const expected = [{ id: "first" }, { id: "starred", favorite: true as const }];
           const cached = yield* service.capabilities(scope);
           assert.deepEqual(cached.providers[0]?.models, expected);
           assert.deepEqual(probes, []);
