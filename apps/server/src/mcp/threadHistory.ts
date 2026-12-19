@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import { fileChangeOperation } from "@t3tools/shared/toolActivity";
 import * as DateTime from "effect/DateTime";
+import { hasPrivateToolDetails } from "../orchestration-v2/privateToolActivity.ts";
 import { graphemePrefix, graphemeSegmenter } from "../utils/graphemePrefix.ts";
 
 const COMMAND_PREFIX = "$ ";
@@ -126,8 +127,7 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
       return item.result ?? item.progress ?? item.prompt;
     case "dynamic_tool":
       // A supplied value or single-use handle for a secret must not be recoverable via history.
-      if (/(?:request_secret|preview_type_secret)$/u.test(item.toolName ?? ""))
-        return jsonText({ toolName: item.toolName });
+      if (hasPrivateToolDetails(item.toolName)) return jsonText({ toolName: item.toolName });
       return jsonText({ toolName: item.toolName, input: item.input, output: item.output }, true);
   }
 }

@@ -1,3 +1,4 @@
+import { protectPrivateToolActivity } from "../privateToolActivity.ts";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
 import {
   CLAUDE_WORKFLOW_TASK_TYPE,
@@ -4805,7 +4806,7 @@ export function makeClaudeAdapterV2(
                       input: claudeNativeToolInputValue(input.toolInput),
                       ...(outputValue === undefined ? {} : { output: outputValue }),
                     };
-          return { node, turnItem };
+          return { node, turnItem: protectPrivateToolActivity(turnItem) };
         };
 
         const emitToolCallArtifacts = Effect.fnUntraced(function* (artifacts: {

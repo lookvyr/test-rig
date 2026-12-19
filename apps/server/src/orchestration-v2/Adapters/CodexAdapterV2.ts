@@ -71,6 +71,7 @@ import * as CodexSchema from "effect-codex-app-server/schema";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import { protectPrivateToolActivity } from "../privateToolActivity.ts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -3694,7 +3695,7 @@ export function makeCodexAdapterV2(adapterOptions: CodexAdapterV2Options): Provi
               type: "dynamic_tool",
               ...projection,
             };
-            return { node, turnItem };
+            return { node, turnItem: protectPrivateToolActivity(turnItem) };
           });
 
         const buildProposedPlanArtifacts = (input: {

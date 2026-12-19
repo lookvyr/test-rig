@@ -51,6 +51,28 @@ const base = {
 };
 
 describe("orchestration V2 wire projection", () => {
+  it.each([
+    "mcp__test_rig__request_secret",
+    "test_rig.preview_type_secret",
+    "t3_mcp_server_update",
+  ])("withholds private %s arguments and one-use results even in expanded activity", (toolName) => {
+    const item = {
+      ...base,
+      toolName,
+      title: "private title",
+      input: { value: "private", attachments: ["internal"], headers: { access: "secret" } },
+      output: { secretRef: "handle", files: { api: "/tmp/private" } },
+    };
+    for (const project of [projectTurnItemForWire, projectTurnItemForDetail]) {
+      const result = project(item);
+      expect(result).toEqual({ ...base, toolName, title: null, input: { withheld: true } });
+      expect(project({ ...item, output: { isError: true, error: "private" } })).toEqual({
+        ...result,
+        output: { isError: true },
+      });
+    }
+  });
+
   it("keeps copied handoff transcripts out of activity items and live events", () => {
     const item = {
       ...base,

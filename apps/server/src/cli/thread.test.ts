@@ -12,6 +12,7 @@ import {
 import * as NetService from "@t3tools/shared/Net";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import { Command } from "effect/unstable/cli";
@@ -215,5 +216,5 @@ it.effect("rejects invalid combinations before trying to reach an app", () =>
       const failure = yield* invoke(args).pipe(Effect.flip);
       expect(failure.message).toContain(message);
     }
-  }).pipe(Effect.provide(NodeServices.layer), Effect.provide(NetService.layer)),
+  }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NetService.layer))),
 );

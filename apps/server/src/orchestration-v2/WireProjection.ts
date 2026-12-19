@@ -1,3 +1,4 @@
+import { protectPrivateToolActivity, hasPrivateToolDetails } from "./privateToolActivity.ts";
 import type {
   OrchestrationV2Checkpoint,
   OrchestrationV2DomainEvent,
@@ -141,6 +142,7 @@ export function projectTurnItemForWire(item: OrchestrationV2TurnItem): Orchestra
         result: item.result === null ? null : (truncateDetail(item.result) ?? null),
       };
     case "dynamic_tool": {
+      if (hasPrivateToolDetails(item.toolName)) return protectPrivateToolActivity(item);
       const { output: rawOutput, ...projected } = item;
       const compactOutput = compactDynamicToolOutput(rawOutput);
       const images = toolOutputImages(rawOutput);
@@ -217,6 +219,7 @@ export function projectTurnItemForDetail(item: OrchestrationV2TurnItem): Orchest
         output: truncateDetail(item.output, MAX_ON_DEMAND_BYTES),
       };
     case "dynamic_tool":
+      if (hasPrivateToolDetails(item.toolName)) return protectPrivateToolActivity(item);
       return {
         ...item,
         input: boundDynamicValue(item.input),
