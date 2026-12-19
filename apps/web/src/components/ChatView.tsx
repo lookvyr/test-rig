@@ -4174,6 +4174,14 @@ function ChatViewContent(props: ChatViewProps) {
       useTerminalFocusStore.getState().completeRequest(terminalFocusRequest);
     }
     const frame = window.requestAnimationFrame(() => {
+      // Opening a search result keeps keyboard navigation in the sidebar or its Find bar.
+      // The scoped target leaves unrelated navigation (including New) free to focus the composer.
+      if (
+        document.activeElement
+          ?.closest("[data-thread-search-target]")
+          ?.getAttribute("data-thread-search-target") === activeThreadKey
+      )
+        return;
       focusComposer();
     });
     return () => {
