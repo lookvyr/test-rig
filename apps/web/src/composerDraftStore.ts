@@ -58,6 +58,7 @@ import { UnifiedSettings } from "@t3tools/contracts/settings";
 import { ReviewCommentContextSchema, type ReviewCommentContext } from "./reviewCommentContext";
 const isThreadContextRecord = Schema.is(ThreadContextRecord);
 
+const isThreadGroup = Schema.is(ThreadGroup);
 const isRuntimeMode = Schema.is(RuntimeMode);
 const isProviderDriverKind = Schema.is(ProviderDriverKind);
 const isReviewCommentContext = Schema.is(ReviewCommentContextSchema);
@@ -1763,7 +1764,7 @@ function normalizePersistedDraftThreads(
         worktreePath: normalizedWorktreePath,
         envMode: normalizeDraftThreadEnvMode(candidateDraftThread.envMode, normalizedWorktreePath),
         startFromOrigin,
-        ...(Schema.is(ThreadGroup)(candidateDraftThread.initialGroup)
+        ...(isThreadGroup(candidateDraftThread.initialGroup)
           ? { initialGroup: candidateDraftThread.initialGroup }
           : {}),
         pullRequestReference:

@@ -2105,8 +2105,6 @@ export default function SidebarV2() {
   // soonest-first, so entry 0 is the boundary.
   const nextWake = snoozedThreads[0]?.snoozedUntil;
   useEffect(() => {
-    // Re-arm after a clamped timeout, even when the next wake didn't change.
-    void snoozeWakeTick;
     if (nextWake == null || isIndefiniteSnooze(nextWake)) return;
     const nextWakeAtMs = Date.parse(nextWake);
     if (Number.isNaN(nextWakeAtMs)) return;
@@ -2114,10 +2112,20 @@ export default function SidebarV2() {
     // fires immediately, turning a far-future wake (event-condition snoozes
     // synced from elsewhere) into a tight re-arm loop. Clamped, the timer
     // just re-arms every ~24.8 days until the wake is in range.
-    const delayMs = Math.min(Math.max(0, nextWakeAtMs - Date.now()) + 50, 2_147_483_647);
-    const id = window.setTimeout(() => bumpSnoozeWakeTick((tick) => tick + 1), delayMs);
+    let id: number;
+    const arm = () => {
+      const remaining = nextWakeAtMs - Date.now();
+      id = window.setTimeout(
+        () => {
+          if (Date.now() < nextWakeAtMs) arm();
+          else bumpSnoozeWakeTick((tick) => tick + 1);
+        },
+        Math.min(Math.max(0, remaining) + 50, 2_147_483_647),
+      );
+    };
+    arm();
     return () => window.clearTimeout(id);
-  }, [nextWake, snoozeWakeTick]);
+  }, [nextWake]);
 
   // The settled tail renders in pages: history shouldn't dominate the
   // sidebar, and the common lookups are recent. Expansion resets when the
