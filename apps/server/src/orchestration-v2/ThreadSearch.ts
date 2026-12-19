@@ -143,6 +143,8 @@ export class ThreadSearch extends Context.Service<
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
+  // A nullable OR on project_id makes SQLite scan every project's thread JSON.
+  // Omit the predicate only for unscoped searches so the project index can be used.
   const titleCandidates = SqlSchema.findAll({
     Request: Schema.Struct({
       before: Schema.NullOr(Schema.String),
@@ -162,11 +164,12 @@ export const make = Effect.gen(function* () {
       INNER JOIN projection_projects AS projects ON projects.project_id = threads.project_id
       WHERE threads.deleted_at IS NULL AND threads.archived_at IS NULL
         AND projects.deleted_at IS NULL
+        ${projectIds === null ? sql`` : sql`AND threads.project_id IN (SELECT value FROM json_each(${projectIds}))`}
         AND json_extract(threads.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
         AND json_extract(threads.payload_json, '$.lineage.sideChat') IS NOT 1
+        AND json_extract(threads.payload_json, '$.sideOfThreadId') IS NULL
         AND (${before} IS NULL OR (json_extract(threads.payload_json, '$.settledOverride') = 'settled'
           AND json_extract(threads.payload_json, '$.settledAt') < ${before}))
-        AND (${projectIds} IS NULL OR threads.project_id IN (SELECT value FROM json_each(${projectIds})))
     `,
   });
 

@@ -63,6 +63,7 @@ const thread = (
     readonly title?: string;
     readonly branch?: string;
     readonly subagentOf?: ThreadId;
+    readonly sideOfThreadId?: ThreadId;
     readonly linkedPullRequest?: ThreadLinkedPullRequest;
     readonly branchPullRequest?: ThreadLinkedPullRequest;
     readonly pullRequests?: ReadonlyArray<ThreadPullRequestLink>;
@@ -84,6 +85,7 @@ const thread = (
     runtimeMode: "full-access",
     interactionMode: "default",
     branch: overrides.branch ?? null,
+    sideOfThreadId: overrides.sideOfThreadId ?? null,
     linkedPullRequest: overrides.linkedPullRequest ?? null,
     branchPullRequest: overrides.branchPullRequest ?? null,
     pullRequests: overrides.pullRequests ?? [],
@@ -152,6 +154,11 @@ it.layer(TestLayer)("ThreadSearch", (it) => {
         thread(first, projectId, { title: "Aubergine", branch: "fix/zucchini" }),
         thread(second, projectId, { title: "Sample" }),
         thread(external, other, { title: "Sample" }),
+        // Old side chats can have only the parent link, without lineage.sideChat.
+        thread(ThreadId.make("thread:side-by-parent"), projectId, {
+          title: "Aubergine",
+          sideOfThreadId: first,
+        }),
         thread(ThreadId.make("thread:archived-aubergine"), projectId, {
           title: "Aubergine",
           archivedAt: at(2),
