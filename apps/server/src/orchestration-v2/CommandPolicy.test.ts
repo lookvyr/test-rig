@@ -614,7 +614,7 @@ it("lets a scheduled prompt steer only when it can join the current turn unchang
       ...ready,
       runtimeRequests: [
         { status: "pending" },
-      ] as OrchestrationV2ThreadProjection["runtimeRequests"],
+      ] as unknown as OrchestrationV2ThreadProjection["runtimeRequests"],
     }),
   );
   assert.isFalse(
