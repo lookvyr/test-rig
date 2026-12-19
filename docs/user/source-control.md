@@ -220,10 +220,19 @@ run alongside the agent. Editing a script preserves that choice.
 ## Actions when a thread settles
 
 An action marked **Run when a thread settles** runs in the thread's own
-worktree each time the thread settles, for example to delete build output.
-Threads working in the project checkout skip it, and a subagent that shares its
-parent's worktree leaves it to the parent. Only one action per project can hold
-this role, just as only one runs on worktree creation.
+worktree, for example to delete build output. Test Rig skips the project
+checkout. Only one action per project can hold this role.
+
+If threads share a worktree or task folder, the action waits for the last
+active thread and runs once for the shared checkout. Forks, side chats and
+subagents sharing a parent's worktree leave the action to the parent. Idle
+side chats follow the parent's settlement. Running commands, turns and
+pending approvals keep the checkout in use.
+
+Test Rig keeps the checkout while the action waits or runs. If you restart
+Test Rig before the command starts, it checks the owners again. Resuming
+the original thread or moving it to a different worktree cancels its queued
+action.
 
 An action marked **Stop when the thread settles** has its terminal and the
 processes it started closed when the thread settles, which suits a dev server
@@ -287,6 +296,15 @@ The branch and conversation stay available. Sending a new prompt recreates the c
 Deleted files are not restored from the branch when the checkout is recreated; use the project's setup script to recreate any needed local configuration and generated files.
 
 Running agents, checkpoints, terminal jobs, pins, snoozes, and other threads sharing the checkout prevent removal. Idle sessions and terminals close during cleanup.
+
+When you choose to delete a thread's worktree, Test Rig checks again after
+confirmation. It keeps the checkout if another thread, including an archived
+thread, or a project uses it or a folder inside it. This also covers linked
+folders and other repositories in the same task folder. Cancelling setup
+keeps a checkout that another thread has started using.
+
+With **Edited tracked files**, untracked files stay in place if Git refuses
+removal, for example when the worktree is locked.
 
 When cleanup is waiting or keeps a checkout, a small worktree icon in the sidebar shows the reason on hover. The same explanation appears above that thread's composer. Cleanup retries automatically. Turn every rule off to keep worktrees until you remove them yourself.
 

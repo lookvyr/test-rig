@@ -88,7 +88,7 @@ const TERMINAL_ENV_BLOCKLIST = new Set(["PORT", "ELECTRON_RENDERER_PORT", "ELECT
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 const MAX_TERMINAL_LABEL_LENGTH = 128;
 
-class TerminalSubprocessCheckError extends Schema.TaggedError<TerminalSubprocessCheckError>()(
+export class TerminalSubprocessCheckError extends Schema.TaggedError<TerminalSubprocessCheckError>()(
   "TerminalSubprocessCheckError",
   {
     cause: Schema.optional(Schema.Defect()),
@@ -179,6 +179,8 @@ export class TerminalManager extends Context.Service<
      * `stopOnSettle`, along with their processes, then every idle shell.
      */
     readonly closeOnSettle: (input: { readonly threadId: string }) => Effect.Effect<void>;
+    /** Check now, treating unavailable process information as busy. */
+    readonly hasActiveSubprocess: (input: { readonly threadId: string }) => Effect.Effect<boolean>;
 
     /**
      * Subscribe to terminal runtime events with a direct callback.
@@ -635,6 +637,10 @@ function parseFirstChildPidFromPgrep(stdout: string): number | null {
   return null;
 }
 
+function completeProcessList(result: ProcessRunner.ProcessRunOutput): boolean {
+  return !result.timedOut && !result.stdoutTruncated && !result.stdoutInvalidUtf8;
+}
+
 function windowsInspectSubprocess(
   terminalPid: number,
   platform: NodeJS.Platform,
@@ -654,15 +660,19 @@ function windowsInspectSubprocess(
       command: "powershell.exe",
       args: ["-NoProfile", "-NonInteractive", "-Command", command],
       timeout: "1500 millis",
-      maxOutputBytes: 32_768,
+      maxOutputBytes: 262_144,
       outputMode: "truncate",
       timeoutBehavior: "timedOutResult",
     });
   }).pipe(
+    Effect.filterOrFail(
+      (result) =>
+        result.code === 0 &&
+        completeProcessList(result) &&
+        result.stdout.split(/\r?\n/g).some((line) => line.trim().startsWith(`${terminalPid}|`)),
+      () => new Error("Incomplete PowerShell process list"),
+    ),
     Effect.map((result) => {
-      if (result.code !== 0) {
-        return { hasRunningSubprocess: false, childCommand: null, processIds: [] } as const;
-      }
       const processNameById = new Map<number, string>();
       const childrenByParent = new Map<number, number[]>();
       for (const line of result.stdout.split(/\r?\n/g)) {
@@ -761,29 +771,33 @@ const posixInspectSubprocess = Effect.fn("terminal.posixInspectSubprocess")(func
   let childPid: number | null = null;
 
   const pgrepResult = yield* Effect.exit(runPgrep);
-  if (pgrepResult._tag === "Success") {
+  if (pgrepResult._tag === "Success" && completeProcessList(pgrepResult.value)) {
     if (pgrepResult.value.code === 0) {
       childPid = parseFirstChildPidFromPgrep(pgrepResult.value.stdout);
-    } else if (pgrepResult.value.code === 1) {
+    } else if (pgrepResult.value.code === 1 && pgrepResult.value.stderr.trim() === "") {
       return { hasRunningSubprocess: false, childCommand: null, processIds: [] };
     }
   }
 
   if (childPid === null) {
-    const psResult = yield* Effect.exit(runPs);
-    if (psResult._tag === "Failure" || psResult.value.code !== 0) {
-      return { hasRunningSubprocess: false, childCommand: null, processIds: [] };
+    const psResult = yield* runPs;
+    if (psResult.code !== 0 || !completeProcessList(psResult)) {
+      return yield* new TerminalSubprocessCheckError({ terminalPid, command: "ps" });
     }
-    for (const line of psResult.value.stdout.split(/\r?\n/g)) {
+    let sawShell = false;
+    for (const line of psResult.stdout.split(/\r?\n/g)) {
       const [pidRaw, ppidRaw] = line.trim().split(/\s+/g);
       const pid = Number(pidRaw);
       const ppid = Number(ppidRaw);
       if (!Number.isInteger(pid) || !Number.isInteger(ppid)) continue;
+      if (pid === terminalPid) sawShell = true;
       if (ppid === terminalPid) {
         childPid = pid;
         break;
       }
     }
+    if (childPid === null && !sawShell)
+      return yield* new TerminalSubprocessCheckError({ terminalPid, command: "ps" });
   }
 
   if (childPid === null) {
@@ -2768,6 +2782,36 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       }),
     );
 
+  // A command started during inspection may miss the process snapshot, but
+  // its input or echo still lands. Both counters only grow.
+  const activityMark = (session: TerminalSessionState) =>
+    session.eventSequence + session.inputCount;
+
+  const hasActiveSubprocess: TerminalManager["Service"]["hasActiveSubprocess"] = ({ threadId }) =>
+    withThreadLock(
+      threadId,
+      Effect.gen(function* () {
+        const sessions = yield* sessionsForThread(threadId);
+        const marks = sessions.map(activityMark);
+        for (const session of sessions) {
+          if (session.status === "starting") return true;
+          if (session.status !== "running") continue;
+          if (session.pid === null || !Number.isInteger(session.pid) || session.pid <= 0)
+            return true;
+          const result = yield* subprocessInspector(session.pid);
+          if (result.hasRunningSubprocess) return true;
+        }
+        return sessions.some((session, index) => activityMark(session) !== marks[index]);
+      }),
+    ).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Skipping settlement because terminal activity is unknown", {
+          threadId,
+          error: error.message,
+        }).pipe(Effect.as(true)),
+      ),
+    );
+
   const closeIdle: TerminalManager["Service"]["closeIdle"] = (input) =>
     withThreadLock(
       input.threadId,
@@ -2779,11 +2823,6 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             (input.terminalId === undefined || session.terminalId === input.terminalId),
         );
         if (running.length === 0) return;
-        // A command started during the process check can miss the snapshot,
-        // but its input or echo still lands. Both counters only grow, so the
-        // sum changes when either one does.
-        const activityMark = (session: TerminalSessionState) =>
-          session.eventSequence + session.inputCount;
         const marks = new Map(
           running.map((session) => [session.terminalId, activityMark(session)]),
         );
@@ -2836,6 +2875,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     close,
     closeIdle,
     closeOnSettle,
+    hasActiveSubprocess,
     subscribe,
     subscribeMetadata,
   });

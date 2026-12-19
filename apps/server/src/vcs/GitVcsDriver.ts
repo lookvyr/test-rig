@@ -403,7 +403,7 @@ export class GitVcsDriver extends Context.Service<
       input: GitSetBranchUpstreamInput,
     ) => Effect.Effect<void, GitCommandError>;
     readonly removeWorktree: (
-      input: VcsRemoveWorktreeInput,
+      input: VcsRemoveWorktreeInput & { readonly allowUntracked?: boolean },
     ) => Effect.Effect<void, GitCommandError>;
     /** Drops worktree admin entries whose directory is already gone (`git worktree prune`). */
     readonly pruneWorktrees: (input: {

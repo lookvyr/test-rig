@@ -2,6 +2,7 @@ import { loadShellSnapshotParts, loadOlderSettledThreadsPage } from "./ShellStre
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as ServerConfig from "../config.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
   type EnvironmentAuthorizationError,
   ORCHESTRATION_V2_WS_METHODS,
@@ -73,6 +74,7 @@ export const makeHandlers = Effect.fn("orchestrationV2.makeRpcHandlers")(functio
   >();
   const commandOutput = yield* CommandOutputHub.CommandOutputHub;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const taskFolders = yield* TaskFolders.TaskFolders;
   const projects = yield* ProjectService.ProjectService;
   const search = yield* ThreadSearch.ThreadSearch;
   const diffs = yield* CheckpointDiffQuery.CheckpointDiffQuery;
@@ -83,25 +85,25 @@ export const makeHandlers = Effect.fn("orchestrationV2.makeRpcHandlers")(functio
   >();
   const sql = yield* SqlClient.SqlClient;
   const applicationEvents = yield* ApplicationEvents.OrchestrationEventStore;
-  const readOmittableShellRows = Effect.fn("orchestrationV2.readOmittableShellRows")(function* (
-    options: { readonly familyOf: ThreadId } | { readonly worktreePath: string },
-  ) {
-    const result = yield* loadShellSnapshotParts({
-      sql,
-      readThreads: threads.readShellSnapshot({ location: "active", ...options }),
-      listProjects: Effect.succeed([]),
-      latestSequence: applicationEvents.latestApplicationSequence,
-    }).pipe(
-      Effect.mapError(
-        (cause) =>
-          new OrchestrationV2GetShellSnapshotError({
-            message: "Failed to load thread rows",
-            cause,
-          }),
-      ),
-    );
-    return { snapshotSequence: result.snapshotSequence, threads: result.threads.threads };
-  });
+  const readOmittableShellRows = Effect.fn("orchestrationV2.readOmittableShellRows")(
+    function* (options: { readonly familyOf: ThreadId }) {
+      const result = yield* loadShellSnapshotParts({
+        sql,
+        readThreads: threads.readShellSnapshot({ location: "active", ...options }),
+        listProjects: Effect.succeed([]),
+        latestSequence: applicationEvents.latestApplicationSequence,
+      }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new OrchestrationV2GetShellSnapshotError({
+              message: "Failed to load thread rows",
+              cause,
+            }),
+        ),
+      );
+      return { snapshotSequence: result.snapshotSequence, threads: result.threads.threads };
+    },
+  );
   return OrchestrationV2RpcGroup.of({
     [ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput]: (input) =>
       observe.streamEffect(
@@ -207,8 +209,18 @@ export const makeHandlers = Effect.fn("orchestrationV2.makeRpcHandlers")(functio
     [ORCHESTRATION_V2_WS_METHODS.getWorktreeThreadIds]: (input) =>
       observe.effect(
         ORCHESTRATION_V2_WS_METHODS.getWorktreeThreadIds,
-        readOmittableShellRows({ worktreePath: input.worktreePath }).pipe(
-          Effect.map(({ threads }) => ({ threadIds: threads.map((thread) => thread.id) })),
+        taskFolders.checkoutOwners(input.worktreePath).pipe(
+          Effect.map(({ threads, projectUsesPath }) => ({
+            threadIds: threads.map((thread) => thread.id),
+            projectUsesPath,
+          })),
+          Effect.mapError(
+            (cause) =>
+              new OrchestrationV2GetShellSnapshotError({
+                message: "Could not verify checkout ownership",
+                cause,
+              }),
+          ),
         ),
       ),
     [ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads]: (input) =>

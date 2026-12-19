@@ -4109,8 +4109,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const removeWorktree: GitVcsDriver.GitVcsDriver["Service"]["removeWorktree"] = Effect.fn(
     "removeWorktree",
   )(function* (input) {
-    // Removal must see nonignored untracked work even when normal status hides it.
-    const args = ["-c", "status.showUntrackedFiles=normal", "worktree", "remove"];
+    // Keep untracked files in place until Git accepts removal. Only the
+    // explicit tracked-changes cleanup rule opts out of Git's default check.
+    const args = [
+      "-c",
+      input.allowUntracked ? "status.showUntrackedFiles=no" : "status.showUntrackedFiles=normal",
+      "worktree",
+      "remove",
+    ];
     if (input.force) {
       args.push("--force");
     }

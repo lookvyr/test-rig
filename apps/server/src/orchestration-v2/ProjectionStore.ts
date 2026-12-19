@@ -183,6 +183,14 @@ export type ProjectionThreadPullRequests = Pick<
   | "pullRequestAutoLink"
 >;
 
+/** Every bound, nondeleted thread, including archived and omitted shell rows. */
+export interface WorktreeOwner {
+  readonly id: ThreadId;
+  readonly projectId: ProjectId;
+  readonly worktreePath: string;
+  readonly active: boolean;
+}
+
 /** Thread activity needed by settlement, without transcript or fork history. */
 export type ProjectionSettlementCandidate = Pick<
   OrchestrationV2ThreadShell,
@@ -522,6 +530,10 @@ export interface ProjectionStoreV2Shape {
     readonly autoResume: boolean;
     readonly snooze: boolean;
   }) => Effect.Effect<ReadonlyArray<ProjectionLimitRecoveryCandidate>, ProjectionStoreV2Error>;
+  readonly listWorktreeOwners: () => Effect.Effect<
+    ReadonlyArray<WorktreeOwner>,
+    ProjectionStoreV2Error
+  >;
   /** Every candidate, or only `threadId` when a sweep checks one thread. */
   readonly getSettlementCandidates: (
     threadId?: ThreadId,
@@ -5791,6 +5803,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         return { providerThreadsByThreadId, pendingTurnItemsByThreadId };
       });
 
+    // Every path can be an alias, so select only the binding and liveness.
+    // No history, fork ancestry, shell joins, or provider state is needed.
+    const listWorktreeOwners: ProjectionStoreV2Shape["listWorktreeOwners"] = () =>
+      sql<{ thread_id: string; project_id: string; worktree_path: string; active: number }>`
+        SELECT thread_id, project_id,
+          json_extract(payload_json, '$.worktreePath') AS worktree_path,
+          (json_extract(payload_json, '$.archivedAt') IS NULL
+            AND json_extract(payload_json, '$.settledOverride') IS NOT 'settled') AS active
+        FROM orchestration_v2_projection_threads
+        WHERE deleted_at IS NULL AND json_extract(payload_json, '$.worktreePath') IS NOT NULL
+      `.pipe(
+        Effect.map((rows) =>
+          rows.map((row) => ({
+            id: ThreadId.make(row.thread_id),
+            projectId: ProjectId.make(row.project_id),
+            worktreePath: row.worktree_path,
+            active: row.active === 1,
+          })),
+        ),
+        Effect.mapError(
+          (cause) =>
+            new ProjectionStoreReadError({ threadId: ThreadId.make("thread:owners"), cause }),
+        ),
+      );
+
     const getSettlementCandidates: ProjectionStoreV2Shape["getSettlementCandidates"] = (threadId) =>
       sql
         .withTransaction(
@@ -6420,6 +6457,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getThreadShell,
       getThreadGroupMembers,
       getThread,
+      listWorktreeOwners,
       getSettlementCandidates,
       getThreadsWithPullRequests,
       getThreadProjection,
@@ -6636,6 +6674,23 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
           }
           return projection.thread;
         }),
+      listWorktreeOwners: () =>
+        Ref.get(replayState).pipe(
+          Effect.map(({ projections }) =>
+            [...projections.values()].flatMap(({ thread }) =>
+              thread.deletedAt !== null || thread.worktreePath === null
+                ? []
+                : [
+                    {
+                      id: thread.id,
+                      projectId: thread.projectId,
+                      worktreePath: thread.worktreePath,
+                      active: thread.archivedAt === null && thread.settledOverride !== "settled",
+                    },
+                  ],
+            ),
+          ),
+        ),
       getSettlementCandidates: (threadId) =>
         Effect.gen(function* () {
           const projections = (yield* Ref.get(replayState)).projections;

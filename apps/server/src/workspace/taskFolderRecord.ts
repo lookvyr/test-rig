@@ -30,7 +30,10 @@ export const forgetTaskFolder = (root: string) => {
  * worktree. A record only names places inside its own folder, so it can never widen what agents
  * are granted.
  */
-export const findTaskFolder = Effect.fn("findTaskFolder")(function* (worktreePath: string) {
+export const findTaskFolder = Effect.fn("findTaskFolder")(function* (
+  worktreePath: string,
+  options?: { readonly includeNested?: boolean },
+) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const target = path.resolve(worktreePath);
@@ -38,7 +41,9 @@ export const findTaskFolder = Effect.fn("findTaskFolder")(function* (worktreePat
   for (let depth = 0; depth < RECORD_SEARCH_DEPTH; depth++) {
     const cached = cache.get(current);
     if (cached !== undefined) {
-      return cached.projectPath === target ? Option.some(cached) : Option.none<TaskFolder>();
+      return cached.projectPath === target || options?.includeNested
+        ? Option.some(cached)
+        : Option.none<TaskFolder>();
     }
     const record = yield* fileSystem
       .readFileString(path.join(current, TASK_FOLDER_RECORD_NAME))
@@ -50,7 +55,7 @@ export const findTaskFolder = Effect.fn("findTaskFolder")(function* (worktreePat
       const valid =
         taskFolder.root === current &&
         isWithin(path, current, taskFolder.projectPath) &&
-        taskFolder.projectPath === target &&
+        (taskFolder.projectPath === target || options?.includeNested === true) &&
         taskFolder.repositories.every((repository) =>
           isWithin(path, current, repository.worktreePath),
         );

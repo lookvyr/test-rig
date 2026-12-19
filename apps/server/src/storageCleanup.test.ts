@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import { EffectOutboxV2 } from "./orchestration-v2/EffectOutbox.ts";
+import { PendingSettleScripts } from "./orchestration-v2/PendingSettleScripts.ts";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -111,6 +112,7 @@ const fixtureWith = (taskFoldersLayer: Layer.Layer<TaskFolders.TaskFolders>) =>
     let afterStop = () => {};
     let sessions: Effect.Success<ProviderSessionManagerV2["Service"]["residencies"]> = [];
     let pendingWorkspaceEffects = false;
+    let pendingScript = false;
     const project = {
       id: ProjectId.make("project-1"),
       title: "Fixture",
@@ -120,8 +122,14 @@ const fixtureWith = (taskFoldersLayer: Layer.Layer<TaskFolders.TaskFolders>) =>
       createdAt: now,
       updatedAt: now,
     };
+    let projects = [project];
     const layer = Cleanup.layer.pipe(
       Layer.provide(taskFoldersLayer),
+      Layer.provide(
+        Layer.mock(PendingSettleScripts, {
+          hasWork: (ids) => Effect.sync(() => pendingScript && ids.includes(thread.id)),
+        }),
+      ),
       Layer.provide(
         Layer.mock(EffectOutboxV2, {
           hasPendingWorkspaceEffects: () => Effect.sync(() => pendingWorkspaceEffects),
@@ -134,7 +142,7 @@ const fixtureWith = (taskFoldersLayer: Layer.Layer<TaskFolders.TaskFolders>) =>
           subscribeChanges: Effect.succeed(Stream.empty),
         }),
       ),
-      Layer.provide(Layer.mock(ProjectStoreV2, { listShells: () => Effect.succeed([project]) })),
+      Layer.provide(Layer.mock(ProjectStoreV2, { listShells: () => Effect.sync(() => projects) })),
       Layer.provide(
         Layer.mock(ThreadManagementService, {
           getShellSnapshot: () =>
@@ -217,7 +225,16 @@ const fixtureWith = (taskFoldersLayer: Layer.Layer<TaskFolders.TaskFolders>) =>
           removeWorktree: (input) =>
             Effect.sync(() => {
               expect(input.force).toBe(false);
-              git(input.cwd, "worktree", "remove", input.path);
+              git(
+                input.cwd,
+                "-c",
+                input.allowUntracked
+                  ? "status.showUntrackedFiles=no"
+                  : "status.showUntrackedFiles=normal",
+                "worktree",
+                "remove",
+                input.path,
+              );
             }),
         }),
       ),
@@ -256,11 +273,17 @@ const fixtureWith = (taskFoldersLayer: Layer.Layer<TaskFolders.TaskFolders>) =>
       checkout,
       thread,
       state,
+      addProject: (workspaceRoot: string) => {
+        projects = [...projects, { ...project, id: ProjectId.make("project-2"), workspaceRoot }];
+      },
       sweep: (mode: Cleanup.StorageCleanupMode = "quick") =>
         service.sweep(mode).pipe(Effect.provide(context)),
       start: () => service.start().pipe(Effect.provide(context)),
       pendingEffects: (value: boolean) => {
         pendingWorkspaceEffects = value;
+      },
+      setPendingScript: (value: boolean) => {
+        pendingScript = value;
       },
       residencies: (value: typeof sessions) => {
         sessions = value;
@@ -408,6 +431,48 @@ describe("settled worktree cleanup", () => {
       expect(NodeFS.existsSync(f.checkout)).toBe(true);
     }),
   );
+  it.effect.each(["nested thread", "aliased thread", "project", "aliased project"])(
+    "keeps a checkout claimed during shutdown by a %s",
+    (kind) =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const alias = NodePath.join(f.repo, "linked-checkout");
+        NodeFS.symlinkSync(f.checkout, alias, "junction");
+        const owner = NodePath.join(
+          kind.startsWith("aliased") ? alias : f.checkout,
+          "src",
+          "new-package",
+        );
+        f.onStop(() => {
+          if (kind.endsWith("project")) f.addProject(owner);
+          else
+            f.setThreads([
+              f.thread,
+              {
+                ...f.thread,
+                id: decodeThreadId("thread-2"),
+                branch: null,
+                worktreePath: owner,
+                settledOverride: null,
+                settledAt: null,
+              },
+            ]);
+        });
+        yield* f.sweep();
+        expect(NodeFS.existsSync(f.checkout)).toBe(true);
+      }),
+  );
+  it.effect("keeps local files when Git refuses to remove a locked checkout", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      f.rules({ worktreeKeepWhen: "tracked-changes" });
+      const file = NodePath.join(f.checkout, "notes.txt");
+      NodeFS.writeFileSync(file, "keep me");
+      git(f.repo, "worktree", "lock", f.checkout);
+      yield* f.sweep().pipe(Effect.exit);
+      expect(NodeFS.readFileSync(file, "utf8")).toBe("keep me");
+    }),
+  );
   it.effect("keeps a checkout shared with an active thread", () =>
     Effect.gen(function* () {
       const f = yield* fixture;
@@ -486,6 +551,21 @@ describe("settled worktree cleanup", () => {
         yield* f.sweep();
         expect(NodeFS.existsSync(f.checkout)).toBe(true);
       }),
+  );
+  it.effect("waits for durable and running settle work before removing the checkout", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      f.setPendingScript(true);
+      yield* f.sweep();
+      expect(NodeFS.existsSync(f.checkout)).toBe(true);
+      f.setPendingScript(false);
+      f.onStop(() => f.setPendingScript(true));
+      yield* f.sweep();
+      expect(NodeFS.existsSync(f.checkout)).toBe(true);
+      f.setPendingScript(false);
+      yield* f.sweep();
+      expect(NodeFS.existsSync(f.checkout)).toBe(false);
+    }),
   );
   it.effect("waits for a running terminal job", () =>
     Effect.gen(function* () {
@@ -770,6 +850,7 @@ describe("task folder cleanup", () => {
     Layer.succeed(
       TaskFolders.TaskFolders,
       TaskFolders.TaskFolders.of({
+        checkoutOwners: (root) => Effect.succeed({ root, threads: [], projectUsesPath: false }),
         covers: () => Effect.succeed(true),
         find: (target) =>
           Effect.succeed(

@@ -22,7 +22,6 @@ import {
   GitCommandError,
   type GitManagerServiceError,
   type TaskFolder,
-  type TaskFolderError,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -753,16 +752,24 @@ const make = Effect.gen(function* () {
             createdWorktreePath &&
             ((cancelled && !runReleased) || !workspaceRecorded)
           ) {
-            const removal: Effect.Effect<void, GitCommandError | TaskFolderError> =
-              createdTaskFolder === null
-                ? git.removeWorktree({
-                    cwd: project.workspaceRoot,
-                    path: createdWorktreePath,
-                    force: true,
-                  })
-                : taskFolders.remove({ taskFolder: createdTaskFolder, force: true });
-            const removed = yield* removal.pipe(Effect.result);
+            const removed = yield* TaskFolders.removeUnsharedCheckout(taskFolders, git, {
+              cwd: project.workspaceRoot,
+              path: createdWorktreePath,
+              force: true,
+              allowedThreadId: threadId,
+              taskFolder: createdTaskFolder,
+            }).pipe(Effect.result);
+            // A concurrent workspace change wins even when removal succeeded.
+            const current = yield* threads
+              .getThreadShell(threadId)
+              .pipe(Effect.orElseSucceed(() => null));
+            if (
+              current === null ||
+              (current.worktreePath !== null && current.worktreePath !== createdWorktreePath)
+            )
+              return;
             if (removed._tag === "Success") {
+              if (workspaceRecorded && current.worktreePath !== createdWorktreePath) return;
               yield* threads
                 .dispatch({
                   type: "thread.metadata.update",

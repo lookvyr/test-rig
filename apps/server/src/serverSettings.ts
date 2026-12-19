@@ -25,7 +25,6 @@ import {
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
-import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -306,22 +305,38 @@ const make = Effect.gen(function* () {
     const raw = yield* readRawConfig;
     const decoded = decodeServerSettingsJsonExit(raw);
     if (decoded._tag === "Failure") {
-      yield* Effect.logWarning("failed to parse settings.json, using defaults", {
+      // Decoding errors can contain settings values, including credentials.
+      yield* Effect.logWarning("Repair settings.json to resume auto-settle and worktree cleanup", {
         path: settingsPath,
-        issues: Cause.pretty(decoded.cause),
-        cause: decoded.cause,
       });
-      return DEFAULT_SERVER_SETTINGS;
+      return null;
     }
     return migrateLegacyWorktreeCleanup(decoded.value);
   });
 
-  const settingsCache = yield* Cache.make<typeof cacheKey, ServerSettings, ServerSettingsError>({
+  // A missing file is normal on first run. A damaged file must never opt
+  // existing threads into the default settlement and immediate removal rules.
+  const invalidSettingsFallback: ServerSettings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    sidebarAutoSettleOnMerge: false,
+    sidebarAutoSettleAfterDays: null,
+    storageCleanup: {
+      ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+      worktreeSettledAfterDays: null,
+    },
+  };
+  const settingsCache = yield* Cache.make<
+    typeof cacheKey,
+    ServerSettings | null,
+    ServerSettingsError
+  >({
     capacity: 1,
     lookup: () => loadSettingsFromDisk,
   });
 
-  const getSettingsFromCache = Cache.get(settingsCache, cacheKey);
+  const getSettingsFromCache = Cache.get(settingsCache, cacheKey).pipe(
+    Effect.map((settings) => settings ?? invalidSettingsFallback),
+  );
 
   const materializeProviderEnvironmentSecrets = (
     settings: ServerSettings,
@@ -705,7 +720,18 @@ const make = Effect.gen(function* () {
     updateSettings: (patch) =>
       writeSemaphore.withPermits(1)(
         Effect.gen(function* () {
-          const current = yield* getSettingsFromCache;
+          // The file watcher may not have caught an external edit yet. Never
+          // overwrite an unreadable file with a patch applied to defaults.
+          const current = yield* loadSettingsFromDisk;
+          if (current === null) {
+            yield* Cache.set(settingsCache, cacheKey, null);
+            yield* emitChange(invalidSettingsFallback);
+            return yield* new ServerSettingsError({
+              settingsPath,
+              operation: "read-file",
+              cause: new Error("Repair settings.json before saving settings."),
+            });
+          }
           const validated = yield* normalizeServerSettings(
             applyServerSettingsPatch(current, patch),
           );

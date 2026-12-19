@@ -52,6 +52,7 @@ import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "./IdAllocator.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
+import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
@@ -130,6 +131,71 @@ function threadCreatedEvent(input: {
     payload: input.thread,
   };
 }
+
+it.effect("commits settle jobs with live projections and never queues them from history", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const sink = yield* EventSink.EventSinkV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const queue = yield* PendingSettleScripts.make;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:settlement");
+    const thread = { ...makeThread(threadId, now), worktreePath: "/tmp/test-rig/synthetic-tree" };
+    const settled = { ...thread, settledAt: now, settledOverride: "settled" as const };
+    const settlement = (id: string) => ({
+      type: "thread.settled" as const,
+      id: EventId.make(id),
+      threadId,
+      occurredAt: now,
+      payload: settled,
+    });
+    yield* sink.write({ events: [threadCreatedEvent({ id: "created", thread, now })] });
+    assert.isFalse(yield* queue.hasWork([threadId]));
+    // An unrecordable job rolls back the entire settlement, including the projection.
+    yield* sql`
+      CREATE TRIGGER reject_settle_job BEFORE INSERT ON pending_settle_scripts
+      BEGIN SELECT RAISE(ABORT, 'synthetic queue failure'); END
+    `;
+    yield* sink.write({ events: [settlement("rolled-back")] }).pipe(Effect.flip);
+    assert.isNull((yield* projections.getThread(threadId)).settledOverride);
+    assert.isFalse(yield* queue.hasWork([threadId]));
+    yield* sql`DROP TRIGGER reject_settle_job`;
+    yield* sink.write({ events: [settlement("first")] });
+    const first = yield* queue.list;
+    assert.lengthOf(first, 1);
+    assert.equal(first[0]!.worktreePath, thread.worktreePath);
+    // Reconstructing the service against the same database finds unstarted commands.
+    const restarted = yield* PendingSettleScripts.make;
+    assert.deepEqual(yield* restarted.list, first);
+    assert.isTrue(yield* restarted.hasWork([threadId]));
+    yield* sink.write({
+      events: [
+        {
+          type: "thread.metadata-updated",
+          id: EventId.make("moved"),
+          threadId,
+          occurredAt: now,
+          payload: { ...settled, worktreePath: "/tmp/test-rig/new-tree" },
+        },
+      ],
+    });
+    assert.isFalse(yield* restarted.hasWork([threadId]));
+    // A newer settlement can have the same activity timestamp. Finishing an
+    // older command must never clear its newer replacement.
+    yield* sink.write({ events: [settlement("second")] });
+    yield* restarted.acknowledge(first);
+    const second = yield* restarted.list;
+    assert.equal(second[0]!.eventId, "second");
+    const release = restarted.begin([threadId]);
+    yield* restarted.acknowledge(second);
+    assert.isTrue(yield* restarted.hasWork([threadId]));
+    release();
+    assert.isFalse(yield* restarted.hasWork([threadId]));
+    assert.isTrue((yield* maintenance.rebuild).valid);
+    assert.isFalse(yield* restarted.hasWork([threadId]));
+  }).pipe(Effect.provide(TestLayer)),
+);
 
 it.effect("rebuilds event history one bounded page at a time", () =>
   Effect.gen(function* () {
