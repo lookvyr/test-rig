@@ -7,9 +7,11 @@ import {
   type OrchestrationV2ThreadDetailSnapshot,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadStreamItem,
+  type OrchestrationV2ThreadWireItem,
   type ThreadId as ThreadIdType,
 } from "@t3tools/contracts";
 import { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { makeThreadWireDecoder } from "@t3tools/shared/orchestrationV2ThreadWire";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -962,6 +964,30 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       service.changes.pipe(Stream.filter(ConnectionWakeups.shouldResubscribeAfterWakeup)),
   });
 
+  // Never apply a suffix or advance the resume cursor across a missing base.
+  // A replacement subscription must start with an authoritative snapshot.
+  // The server's normal history pagination still applies.
+  const recover = yield* Queue.sliding<void>(1);
+  let needsSnapshot = false;
+  let decode: ReturnType<typeof makeThreadWireDecoder> | undefined;
+  const receive = Effect.fnUntraced(function* (
+    frames: ReadonlyArray<OrchestrationV2ThreadWireItem>,
+  ) {
+    const items: OrchestrationV2ThreadStreamItem[] = [];
+    for (const frame of frames) {
+      if (needsSnapshot && frame.kind !== "snapshot") continue;
+      const item = decode ? decode(frame) : frame.kind === "text-delta" ? null : frame;
+      if (item === null) {
+        needsSnapshot = true;
+        yield* Queue.offer(recover, undefined);
+        return;
+      }
+      needsSnapshot = false;
+      items.push(item);
+    }
+    if (items.length > 0) yield* applyItems(items);
+  });
+
   // Only the first subscription after a warm live resume keeps the retained
   // status. A replacement session or foreground resubscribe on the same scope
   // may have missed events, so those show sync progress until confirmed.
@@ -990,10 +1016,12 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           return yield* Effect.never;
         }
 
-        const supportsCompletionMarker = yield* session.initialConfig.pipe(
-          Effect.map((config) => config.threadResumeCompletionMarker === true),
-          Effect.orElseSucceed(() => false),
-        );
+        const config = yield* session.initialConfig.pipe(Effect.orElseSucceed(() => undefined));
+        const supportsCompletionMarker = config?.threadResumeCompletionMarker === true;
+        decode =
+          config?.threadTextDeltasV1 === true && !needsSnapshot
+            ? makeThreadWireDecoder()
+            : undefined;
         yield* Ref.set(awaitingCompletion, supportsCompletionMarker);
         yield* markSynchronizing;
         yield* Ref.set(resumingLive, false);
@@ -1058,7 +1086,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         }
 
         const sequence = yield* SubscriptionRef.get(lastSequence);
-        const canResume = Option.isSome(current.data);
+        const canResume = !needsSnapshot && Option.isSome(current.data);
         const acceptBoundedSnapshot = yield* Ref.get(acceptsBoundedSocketSnapshots);
         if (!supportsCompletionMarker && canResume) {
           yield* SubscriptionRef.update(state, (value) => ({
@@ -1073,15 +1101,16 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           ...(canResume ? { afterSequence: sequence } : {}),
           ...(supportsCompletionMarker ? { requestCompletionMarker: true as const } : {}),
           ...(acceptBoundedSnapshot ? { acceptBoundedSnapshot: true as const } : {}),
+          ...(decode ? { acceptTextDeltasV1: true as const } : {}),
         };
       }),
       {
         onDefect: () => setStreamError("Could not synchronize the thread."),
         onExpectedFailure: (cause) => setStreamError(formatThreadError(cause)),
         retryExpectedFailureAfter: "250 millis",
-        resubscribe: foregroundResubscriptions,
+        resubscribe: Stream.merge(foregroundResubscriptions, Stream.fromQueue(recover)),
       },
-    ).pipe(Stream.runForEachArray(applyItems)),
+    ).pipe(Stream.runForEachArray(receive)),
   );
 
   return state;

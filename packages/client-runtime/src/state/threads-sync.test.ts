@@ -22,6 +22,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/unstable/http";
 import { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { makeThreadWireEncoder } from "@t3tools/shared/orchestrationV2ThreadWire";
 import { EMPTY_THREAD_HISTORY_META } from "./threadHistoryMerge.ts";
 import * as Persistence from "../platform/persistence.ts";
 import type { EnvironmentThreadState } from "./threadState.ts";
@@ -40,6 +41,83 @@ import {
 } from "./threadStateTestHarness.ts";
 
 describe("EnvironmentThreads", () => {
+  it.effect("reassembles deltas and requests a canonical snapshot on a dropped base", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ cached: BASE_PROJECTION, textDeltas: true });
+      const encode = makeThreadWireEncoder();
+      const at = BASE_PROJECTION.thread.updatedAt;
+      const prefix = "Reviewing the changes. ".repeat(8);
+      const message = (sequence: number, suffix: string) =>
+        encode({
+          kind: "event",
+          sequence,
+          event: {
+            id: EventId.make("message-" + sequence),
+            type: "message.updated",
+            threadId: THREAD_ID,
+            occurredAt: at,
+            payload: {
+              id: MessageId.make("streaming"),
+              threadId: THREAD_ID,
+              runId: null,
+              nodeId: null,
+              role: "assistant",
+              text: prefix + suffix,
+              streaming: true,
+              attachments: [],
+              createdBy: "agent",
+              creationSource: "provider",
+              createdAt: at,
+              updatedAt: at,
+            },
+          },
+        });
+      const first = message(8, "");
+      const second = message(9, "a");
+      expect(second.kind).toBe("text-delta");
+      yield* Queue.offerAll(h.inputs, [first, second]);
+      yield* awaitThreadState(
+        h.observed,
+        (state) => Option.isSome(state.data) && state.data.value.messages[0]?.text === prefix + "a",
+      );
+      expect(yield* Ref.get(h.lastAcceptTextDeltas)).toBe(true);
+      // Lose the intermediate frame. Neither its successor nor a subsequent
+      // event may make the broken batch look current.
+      message(10, "ab");
+      yield* Queue.offerAll(h.inputs, [message(11, "abc"), titleUpdated("stale tail", 12)]);
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        if ((yield* Ref.get(h.subscriptionCount)) >= 2) break;
+        yield* Effect.yieldNow;
+      }
+      expect(yield* Ref.get(h.subscriptionCount)).toBe(2);
+      expect(yield* Ref.get(h.lastSubscribeAfterSequence)).toBeUndefined();
+      expect(yield* Ref.get(h.lastAcceptTextDeltas)).toBeUndefined();
+      const pending = Option.getOrThrow((yield* Ref.get(h.latest)).data);
+      expect(pending.messages[0]?.text).toBe(prefix + "a");
+      expect(pending.thread.title).toBe(BASE_PROJECTION.thread.title);
+      yield* Queue.offer(
+        h.inputs,
+        snapshot(
+          {
+            ...BASE_PROJECTION,
+            thread: { ...BASE_PROJECTION.thread, title: "Recovered" },
+          },
+          13,
+        ),
+      );
+      const recovered = yield* awaitThreadState(
+        h.observed,
+        (state) =>
+          state.status === "live" &&
+          Option.isSome(state.data) &&
+          state.data.value.thread.title === "Recovered",
+      );
+      expect(Option.getOrThrow(recovered.data).messages).toEqual([]);
+      yield* TestClock.adjust("500 millis");
+      expect((yield* Ref.get(h.savedThreads)).at(-1)?.snapshotSequence).toBe(13);
+    }),
+  );
+
   it.effect("keeps the warm cursor current without rewriting open-only visits", () =>
     Effect.gen(function* () {
       const resumeCache: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]> = {
@@ -468,6 +546,7 @@ describe("EnvironmentThreads", () => {
       // The subscription resumed from the cached sequence and never fetched the
       // full snapshot over HTTP.
       expect(yield* Ref.get(harness.lastSubscribeAfterSequence)).toBe(CACHED_SNAPSHOT_SEQUENCE);
+      expect(yield* Ref.get(harness.lastAcceptTextDeltas)).toBeUndefined();
       expect(yield* Ref.get(harness.loaderCalls)).toBe(0);
     }),
   );

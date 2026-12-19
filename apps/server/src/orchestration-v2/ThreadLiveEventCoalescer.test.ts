@@ -1,19 +1,26 @@
 import {
   EventId,
   MessageId,
+  PlanId,
+  OrchestrationV2ThreadWireItem,
+  OrchestrationV2ThreadStreamItem,
   ProjectId,
   ProviderInstanceId,
   type OrchestrationV2ThreadProjection,
   ThreadId,
   RunId,
   TurnItemId,
-  type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
+import {
+  makeThreadWireDecoder,
+  makeThreadWireEncoder,
+} from "@t3tools/shared/orchestrationV2ThreadWire";
 import { it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { describe, expect } from "vite-plus/test";
@@ -155,6 +162,87 @@ function makeTextItem(
     },
   };
 }
+
+describe("Thread stream text deltas", () => {
+  const wire = Schema.toCodecJson(OrchestrationV2ThreadWireItem);
+  const encode = Schema.encodeSync(wire);
+  const decode = Schema.decodeUnknownSync(wire);
+  const prefix = "Working through the current request 📚. ".repeat(4);
+  function plan(sequence: number, markdown: string): ThreadEvent {
+    const item = makeTextItem(sequence);
+    if (
+      item.event.type !== "turn-item.updated" ||
+      item.event.payload.type !== "assistant_message"
+    ) {
+      throw new Error("Expected assistant item");
+    }
+    const { messageId: _messageId, text: _text, ...payload } = item.event.payload;
+    return {
+      ...item,
+      event: {
+        ...item.event,
+        payload: { ...payload, type: "proposed_plan", planId: PlanId.make("plan"), markdown },
+      },
+    };
+  }
+
+  it("round-trips interleaved appends, corrections, metadata and cancellation through RPC JSON", () => {
+    const events = [
+      makeStreamingMessage(1, { text: prefix }),
+      makeTextItem(2, { text: prefix }),
+      makeTextItem(3, { type: "reasoning", text: prefix }),
+      plan(4, prefix),
+      makeStreamingMessage(6, { text: prefix + "a" }),
+      makeTextItem(8, { text: prefix + "b" }),
+      makeTextItem(9, { type: "reasoning", text: prefix + "c" }),
+      plan(10, prefix + "d"),
+      makeStreamingMessage(11, { text: "revised " + prefix }),
+      makeStreamingMessage(12, { text: "revised " + prefix + "e" }),
+      makeTextItem(13, { text: prefix + "b!", status: "cancelled" }),
+      makeStreamingMessage(15, { text: "done", streaming: false }),
+      makeToolActivity(16),
+    ];
+    const frames = events.map(makeThreadWireEncoder());
+    expect(
+      frames.filter((item) => item.kind === "text-delta").map((item) => item.sequence),
+    ).toEqual([6, 8, 9, 10, 12]);
+    const canonical = events.map((item) => decode(encode(item)));
+    const restored = frames
+      .map((item) => decode(JSON.parse(JSON.stringify(encode(item)))))
+      .map(makeThreadWireDecoder());
+    expect(restored).toEqual(canonical);
+    const legacy = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ThreadStreamItem));
+    expect(events.map((event) => legacy(event))).toEqual(events.map((event) => encode(event)));
+  });
+
+  it("rejects a mismatched, missing or stale base, and resets at subscription boundaries", () => {
+    const send = makeThreadWireEncoder();
+    const receive = makeThreadWireDecoder();
+    const first = send(makeStreamingMessage(1, { text: prefix }));
+    const next = send(makeStreamingMessage(2, { text: prefix + "2" }));
+    if (next.kind !== "text-delta") throw new Error("Expected append");
+    expect(receive(next)).toBeNull();
+    expect(receive(first)).toEqual(first);
+    expect(receive({ ...next, baseLength: 1 })).toBeNull();
+    expect(receive({ ...next, baseSequence: 0 })).toBeNull();
+    expect(receive(next)).toEqual(makeStreamingMessage(2, { text: prefix + "2" }));
+    expect(receive(next)).toBeNull();
+    const boundary = { kind: "synchronized" } as const;
+    receive(boundary);
+    send(boundary);
+    expect(receive(next)).toBeNull();
+    expect(send(makeStreamingMessage(3, { text: prefix + "23" })).kind).toBe("event");
+  });
+
+  it("sends full frames after base eviction or oversized text", () => {
+    const send = makeThreadWireEncoder();
+    for (let i = 0; i < 12; i++) send(makeStreamingMessage(i, { id: String(i), text: prefix }));
+    expect(send(makeStreamingMessage(13, { id: "0", text: prefix + "!" })).kind).toBe("event");
+    const huge = "x".repeat(200_000);
+    send(makeStreamingMessage(14, { text: huge }));
+    expect(send(makeStreamingMessage(15, { text: huge + "!" })).kind).toBe("event");
+  });
+});
 
 describe("ThreadLiveEventCoalescer", () => {
   it.effect.each(["items", "bytes"] as const)(
