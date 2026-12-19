@@ -1,4 +1,7 @@
-import type { PreviewAutomationSnapshot } from "@t3tools/contracts";
+import type {
+  PreviewAutomationSnapshot,
+  PreviewAutomationSnapshotMetadata,
+} from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
@@ -62,7 +65,10 @@ export const savedScreenshotMetadata = (url: string, screenshotPath: string) => 
  * Bounded snapshot metadata for both the text and structured MCP results. Successful requests,
  * routine console output, and finished actions repeat on every snapshot, so logs list problems only.
  */
-export function snapshotMetadata(snapshot: PreviewAutomationSnapshot, screenshotPath?: string) {
+export function snapshotMetadata(
+  snapshot: PreviewAutomationSnapshot | PreviewAutomationSnapshotMetadata,
+  screenshotPath?: string,
+) {
   const omitted: string[] = [];
   const tree =
     typeof snapshot.accessibilityTree === "string" ? snapshot.accessibilityTree : undefined;
@@ -79,7 +85,7 @@ export function snapshotMetadata(snapshot: PreviewAutomationSnapshot, screenshot
   const bounded = {
     loading: snapshot.loading,
     screenshot: {
-      mimeType: snapshot.screenshot.mimeType,
+      mimeType: "image/png" as const,
       width: snapshot.screenshot.width,
       height: snapshot.screenshot.height,
     },

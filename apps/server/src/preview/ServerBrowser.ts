@@ -526,6 +526,7 @@ const make = Effect.gen(function* () {
 
   const contexts = new ServerBrowserContexts({
     profilesDir: NodePath.join(config.stateDir, "server-browser", "profiles"),
+    idleBrowserMs: 5 * 60_000,
     executable: () => runPromise(previewBrowser.executable),
     // Playwright's launch error drops Chrome's own output; its sandbox note survives.
     diagnose: (executable, cause) =>
@@ -2237,8 +2238,12 @@ const make = Effect.gen(function* () {
         const consoleEntries = unreported(tab.consoleEntries);
         const networkEntries = unreported(tab.networkEntries);
         const actionTimeline = unreported(tab.actionTimeline);
+        const capture =
+          snapshotInput?.pixelsRequired === false && !snapshotInput.fullScreenshot
+            ? ServerBrowserPage.snapshotMetadata
+            : ServerBrowserPage.snapshot;
         const snapshot = await withScreencastsPaused(tab, () =>
-          ServerBrowserPage.snapshot({
+          capture({
             ...tab,
             consoleEntries,
             networkEntries,

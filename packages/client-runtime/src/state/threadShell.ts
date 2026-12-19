@@ -3,7 +3,9 @@ import {
   OrchestrationV2ThreadShell,
   sideChatParentThreadId,
 } from "@t3tools/contracts";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import type {
   EnvironmentId,
   OrchestrationV2ShellSnapshot,
@@ -34,34 +36,31 @@ const EMPTY_THREAD_REFS_BY_PROJECT: ReadonlyMap<
   ReadonlyArray<ScopedThreadRef>
 > = new Map();
 
-const sameWireThreadShell = Schema.toEquivalence(OrchestrationV2ThreadShell);
+const quietFields = OrchestrationV2ThreadShell.mapFields(Struct.omit(["opens"]));
+const sameIdleShell = Schema.toEquivalence(quietFields);
+const sameStreamingShell = Schema.toEquivalence(
+  quietFields.mapFields(
+    Struct.omit(["updatedAt", "itemCount", "visibleItemCount", "latestVisibleMessage"]),
+  ),
+);
 
-// While a run streams, the server bumps the shell's timestamps, item counts and
-// latest message several times a second. Only the zero crossing of the counts
-// says anything (whether the thread has started). Once the run stops every
-// field counts again, so snooze wakes and failure times read the current value.
-function sameApartFromStreaming(
+// Search reads live opens. Lists can hold through recorded opens and, while a run
+// streams, through changes to counts, timestamps and latest message. First content,
+// visit marks, requests, snooze wakes and completion still reach the list immediately.
+function sameQuietThreadShell(
   previous: EnvironmentThreadShell,
   next: EnvironmentThreadShell,
 ): boolean {
-  if (previous.environmentId !== next.environmentId || !threadRuntimeIsActive(next.runtime)) {
-    return false;
-  }
+  if (previous.environmentId !== next.environmentId || previous.id !== next.id) return false;
   const before = previous.source;
   const after = next.source;
+  if (!threadRuntimeIsActive(next.runtime)) {
+    return sameIdleShell(before, after);
+  }
   return (
     before.itemCount > 0 === after.itemCount > 0 &&
     before.visibleItemCount > 0 === after.visibleItemCount > 0 &&
-    sameWireThreadShell(
-      {
-        ...before,
-        updatedAt: after.updatedAt,
-        itemCount: after.itemCount,
-        visibleItemCount: after.visibleItemCount,
-        latestVisibleMessage: after.latestVisibleMessage,
-      },
-      after,
-    )
+    sameStreamingShell(before, after)
   );
 }
 
@@ -178,7 +177,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     let previous: EnvironmentThreadShell | null = null;
     return Atom.make((get) => {
       const next = get(threadShellAtomFamily(key));
-      if (previous !== null && next !== null && sameApartFromStreaming(previous, next)) {
+      if (previous !== null && next !== null && sameQuietThreadShell(previous, next)) {
         return previous;
       }
       previous = next;
@@ -232,20 +231,37 @@ export function createEnvironmentThreadShellAtoms(input: {
     return refs;
   }).pipe(Atom.withLabel("environment-thread-refs"));
 
-  let previousThreadShells: ReadonlyArray<EnvironmentThreadShell> = [];
-  const threadShellsAtom = Atom.make((get) => {
+  const threadShellsAtom = Atom.make((get): ReadonlyArray<EnvironmentThreadShell> => {
     const next: EnvironmentThreadShell[] = [];
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       for (const thread of get(environmentThreadsAtom(environmentId))) {
         next.push(scopedThread(environmentId, thread));
       }
     }
-    if (arrayElementsEqual(previousThreadShells, next)) {
-      return previousThreadShells;
-    }
-    previousThreadShells = next;
-    return previousThreadShells;
-  }).pipe(Atom.withLabel("environment-thread-shell-list"));
+    return next;
+  }).pipe(
+    Atom.withEquality(arrayElementsEqual<EnvironmentThreadShell>),
+    Atom.withLabel("environment-thread-shell-list"),
+  );
+
+  // Keep both lists so a streaming row is compared only on its own ticks. Using
+  // get.self ties the previous values to this subscription, even across registries.
+  const quietRows = Atom.make((get) => {
+    const live = get(threadShellsAtom);
+    const previous = Option.getOrNull(get.self<{ live: typeof live; quiet: typeof live }>());
+    if (!previous?.live.length) return { live, quiet: live };
+    const quiet = live.map((row, index) => {
+      const held = previous.quiet[index];
+      if (held === undefined) return row;
+      if (previous.live[index] === row) return held;
+      return sameQuietThreadShell(held, row) ? held : row;
+    });
+    return { live, quiet };
+  });
+  const quietThreadShellsAtom = Atom.make((get) => get(quietRows).quiet).pipe(
+    Atom.withEquality(arrayElementsEqual<EnvironmentThreadShell>),
+    Atom.withLabel("environment-quiet-thread-shell-list"),
+  );
 
   let previousNavigationShells: ReadonlyArray<EnvironmentThreadShell> = [];
   const navigationThreadShellsAtom = Atom.make((get) => {
@@ -260,6 +276,34 @@ export function createEnvironmentThreadShellAtoms(input: {
     previousNavigationShells = next;
     return next;
   }).pipe(Atom.withLabel("environment-navigation-thread-shells"));
+
+  // Sidebar badges reflect direct side chats only. Compute their status once per
+  // environment so a tick never walks the descendant tree for every mounted row.
+  type SideChatInput = "approval" | "input";
+  const sideChatInputsAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      const statuses = new Map<ThreadId, SideChatInput>();
+      for (const child of get(environmentThreadsAtom(environmentId))) {
+        if (child.pendingRuntimeRequest === null) continue;
+        const parent = sideChatParentThreadId(child.lineage);
+        if (parent === null || parent === child.id) continue;
+        const shell = scopedThread(environmentId, child);
+        if (shell.hasPendingApprovals) statuses.set(parent, "approval");
+        else if (shell.hasPendingUserInput && !statuses.has(parent)) statuses.set(parent, "input");
+      }
+      return statuses;
+    }).pipe(
+      Atom.withEquality<Map<ThreadId, SideChatInput>>(
+        (before, after) =>
+          before.size === after.size &&
+          [...after].every(([parent, status]) => before.get(parent) === status),
+      ),
+    ),
+  );
+  const sideChatInputAtomFamily = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    return Atom.make((get) => get(sideChatInputsAtom(ref.environmentId)).get(ref.threadId) ?? null);
+  });
 
   const ownedChildrenAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
@@ -301,12 +345,14 @@ export function createEnvironmentThreadShellAtoms(input: {
 
   return {
     environmentThreadsAtom,
+    sideChatInputAtom: (ref: ScopedThreadRef) => sideChatInputAtomFamily(threadKey(ref)),
     childThreadInputsAtom: (ref: ScopedThreadRef) => childThreadInputsAtomFamily(threadKey(ref)),
     environmentThreadIndexAtom,
     environmentThreadRefsAtom,
     environmentThreadRefsByProjectAtom,
     threadRefsAtom,
     threadShellsAtom,
+    quietThreadShellsAtom,
     navigationThreadShellsAtom,
     threadShellsForProjectRefsAtom: (refs: ReadonlyArray<ScopedProjectRef>) =>
       threadShellsForProjectRefsAtomFamily(projectRefCollectionKey(refs)),

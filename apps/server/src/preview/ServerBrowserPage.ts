@@ -14,6 +14,7 @@ import {
   type PreviewAutomationSelectInput,
   type PreviewAutomationSelectResult,
   type PreviewAutomationSnapshot,
+  type PreviewAutomationSnapshotMetadata,
   type PreviewAutomationTypeInput,
   type PreviewAutomationUploadInput,
   type PreviewAutomationWaitForInput,
@@ -405,7 +406,33 @@ const maskTree = (tree: string, dotted: RegExp) =>
     })
     .join("\n");
 
-/** Chromium sizes the capture, so the reported size is read from the PNG header. */
+/** Chromium sizes the capture. Walk JPEG segments to its start-of-frame dimensions. */
+export const jpegSize = (base64: string) => {
+  const bytes = Buffer.from(base64, "base64");
+  if (bytes.length < 4 || bytes.readUInt16BE(0) !== 0xffd8)
+    throw new Error("Invalid JPEG screenshot.");
+  let offset = 2;
+  while (offset < bytes.length) {
+    if (bytes[offset++] !== 0xff) throw new Error("Invalid JPEG screenshot.");
+    while (bytes[offset] === 0xff) offset++;
+    const marker = bytes[offset++];
+    if (marker === undefined || marker === 0xd9 || marker === 0xda) break;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (offset + 2 > bytes.length) break;
+    const length = bytes.readUInt16BE(offset);
+    if (length < 2 || offset + length > bytes.length) break;
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+      if (length < 7) break;
+      const height = bytes.readUInt16BE(offset + 3);
+      const width = bytes.readUInt16BE(offset + 5);
+      if (width && height) return { width, height };
+      break;
+    }
+    offset += length;
+  }
+  throw new Error("Invalid JPEG screenshot.");
+};
+
 const pngSize = (base64: string) => {
   const header = Buffer.from(base64.slice(0, 32), "base64");
   return { width: header.readUInt32BE(16), height: header.readUInt32BE(20) };
@@ -525,10 +552,33 @@ const renderingOf = async (input: SnapshotInput) => {
   };
 };
 
-const capture = async (
+const pngCapture = async (input: SnapshotInput, scale: number) => {
+  const full = await captureViewport(input.cdp, { format: "png" });
+  const data = scale < 1 ? await shrinkPng(input.cdp, full, scale) : full;
+  return {
+    screenshot: { mimeType: "image/png" as const, data, ...pngSize(data) },
+    ...(scale < 1 && input.fullScreenshot
+      ? { fullScreenshot: { data: full, ...pngSize(full) } }
+      : {}),
+  };
+};
+
+// A low-quality frame measures actual device pixels even when zoom or display scale
+// makes the CSS viewport disagree. Report the size after the same cap as the PNG.
+const metadataCapture = async (input: SnapshotInput, scale: number) => {
+  const { width, height } = jpegSize(
+    await captureViewport(input.cdp, { format: "jpeg", quality: 10 }),
+  );
+  return { screenshot: { width: Math.round(width * scale), height: Math.round(height * scale) } };
+};
+
+type ScreenshotCapture<S> = (input: SnapshotInput, scale: number) => Promise<S>;
+
+const capture = async <S>(
   input: SnapshotInput,
   deadline: number,
-): Promise<PreviewAutomationSnapshot> => {
+  screenshot: ScreenshotCapture<S>,
+) => {
   const { renderScale, viewport } = await renderingOf(input);
   // A late metrics reply must not begin a capture after viewers have resumed.
   if (Date.now() >= deadline) throw tooBusy();
@@ -546,14 +596,7 @@ const capture = async (
         "url" | "title" | "loading" | "visibleText" | "interactiveElements"
       >
     >,
-    captureViewport(input.cdp, { format: "png" }).then(async (full) =>
-      scale < 1
-        ? {
-            data: await shrinkPng(input.cdp, full, scale),
-            full: input.fullScreenshot ? full : undefined,
-          }
-        : { data: full, full: undefined },
-    ),
+    screenshot(input, scale),
   ]);
   void pageAndScreenshot.catch(constVoid);
   // Leaves time for the second read; a frame that never loads holds the tree until then.
@@ -576,7 +619,7 @@ const capture = async (
     void iframe.dispose().catch(constVoid);
     if (frame && unread.includes(frame)) throw tooBusy();
   }
-  const [page, { full, data }] = await pageAndScreenshot;
+  const [page, image] = await pageAndScreenshot;
   if (state.generation !== generation) throw pageChanged();
   const mask = (text: string) => (dotted ? text.replace(dotted, MASKED_VALUE) : text);
   // Redacted before the cut, so a payload crossing it can't leave its start showing, and before
@@ -600,19 +643,14 @@ const capture = async (
     consoleEntries: [...input.consoleEntries],
     networkEntries: [...input.networkEntries],
     actionTimeline: [...input.actionTimeline],
-    screenshot: {
-      mimeType: "image/png",
-      data,
-      ...pngSize(data),
-    },
-    ...(full !== undefined ? { fullScreenshot: { data: full, ...pngSize(full) } } : {}),
+    ...image,
   };
 };
 
 /** Snapshots begun per page; observers' snapshots aren't queued, so two can overlap. */
 const snapshotTurns = new WeakMap<Page, number>();
 
-export const snapshot = async (input: SnapshotInput): Promise<PreviewAutomationSnapshot> => {
+const runSnapshot = async <S>(input: SnapshotInput, screenshot: ScreenshotCapture<S>) => {
   const deadline = Date.now() + SNAPSHOT_TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
@@ -621,11 +659,11 @@ export const snapshot = async (input: SnapshotInput): Promise<PreviewAutomationS
   const turn = (snapshotTurns.get(input.page) ?? 0) + 1;
   snapshotTurns.set(input.page, turn);
   // Retry only before the deadline and the next snapshot, whose refs a later retry would revoke.
-  const captured = capture(input, deadline).catch((cause: unknown) =>
+  const captured = capture(input, deadline, screenshot).catch((cause: unknown) =>
     Date.now() < deadline &&
     snapshotTurns.get(input.page) === turn &&
     !(cause instanceof Error && cause.message === VALUE_TOO_LONG)
-      ? capture(input, deadline)
+      ? capture(input, deadline, screenshot)
       : Promise.reject(cause),
   );
   try {
@@ -636,6 +674,13 @@ export const snapshot = async (input: SnapshotInput): Promise<PreviewAutomationS
     clearTimeout(timer);
   }
 };
+
+export const snapshot = (input: SnapshotInput): Promise<PreviewAutomationSnapshot> =>
+  runSnapshot(input, pngCapture);
+
+export const snapshotMetadata = (
+  input: SnapshotInput,
+): Promise<PreviewAutomationSnapshotMetadata> => runSnapshot(input, metadataCapture);
 
 /**
  * Only the screenshot, for a save whose result is just the file path. It reads no tree, so the
@@ -649,8 +694,7 @@ export const screenshotOnly = async (input: SnapshotInput): Promise<PreviewAutom
   const captured = (async (): Promise<PreviewAutomationSnapshot> => {
     const { renderScale, viewport } = await renderingOf(input);
     const scale = Math.min(1, MAX_SCREENSHOT_WIDTH / (viewport.width * renderScale));
-    const full = await captureViewport(input.cdp, { format: "png" });
-    const data = scale < 1 ? await shrinkPng(input.cdp, full, scale) : full;
+    const image = await pngCapture(input, scale);
     return {
       url: withoutDataPayload(input.page.url()),
       title: await input.page.title(),
@@ -661,10 +705,7 @@ export const screenshotOnly = async (input: SnapshotInput): Promise<PreviewAutom
       consoleEntries: [],
       networkEntries: [],
       actionTimeline: [],
-      screenshot: { mimeType: "image/png", data, ...pngSize(data) },
-      ...(scale < 1 && input.fullScreenshot
-        ? { fullScreenshot: { data: full, ...pngSize(full) } }
-        : {}),
+      ...image,
     };
   })();
   void captured.catch(constVoid);

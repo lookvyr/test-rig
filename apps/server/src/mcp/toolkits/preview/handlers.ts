@@ -31,6 +31,7 @@ import type {
   PreviewAutomationResizeResult,
   PreviewAutomationSetColorSchemeResult,
   PreviewAutomationSnapshot,
+  PreviewAutomationSnapshotMetadata,
   PreviewAutomationStatus,
   PreviewTabId,
 } from "@t3tools/contracts";
@@ -224,11 +225,15 @@ const handlers = {
     const { includeImage, save, ...target } = input ?? {};
     // The saved file is for people, so it keeps the resolution the agent's image is capped below.
     // A save without an image returns only the path, so the page state is not read at all.
-    return invokeTargeted<PreviewAutomationSnapshot>("snapshot", {
-      ...target,
-      ...(save === true ? { fullScreenshot: true } : {}),
-      ...(save === true && includeImage !== true ? { screenshotOnly: true } : {}),
-    });
+    return invokeTargeted<PreviewAutomationSnapshot | PreviewAutomationSnapshotMetadata>(
+      "snapshot",
+      {
+        ...target,
+        ...(save !== true && includeImage !== true ? { pixelsRequired: false } : {}),
+        ...(save === true ? { fullScreenshot: true } : {}),
+        ...(save === true && includeImage !== true ? { screenshotOnly: true } : {}),
+      },
+    );
   },
   preview_act: ({ action, ...input }) =>
     decodeActInput[action](input).pipe(

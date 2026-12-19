@@ -571,7 +571,15 @@ export const PreviewAutomationSnapshot = Schema.Struct({
 });
 export type PreviewAutomationSnapshot = typeof PreviewAutomationSnapshot.Type;
 
+export const PreviewAutomationSnapshotMetadata = Schema.Struct({
+  ...PreviewAutomationSnapshot.fields,
+  screenshot: Schema.Struct({ width: Schema.Int, height: Schema.Int }),
+});
+export type PreviewAutomationSnapshotMetadata = typeof PreviewAutomationSnapshotMetadata.Type;
+
 export const PreviewAutomationSnapshotInput = Schema.Struct({
+  /** False for text only. Older hosts ignore this hint and return the full snapshot. */
+  pixelsRequired: Schema.optional(Schema.Boolean),
   fullScreenshot: Schema.optional(Schema.Boolean),
   fullTree: Schema.optional(Schema.Boolean),
   /** Capture only the screenshot: no page state, no ref rotation, no diagnostics consumed. */

@@ -40,6 +40,84 @@ import {
 } from "./threadStateTestHarness.ts";
 
 describe("EnvironmentThreads", () => {
+  it.effect("keeps the warm cursor current without rewriting open-only visits", () =>
+    Effect.gen(function* () {
+      const resumeCache: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]> = {
+        snapshot: undefined,
+        owner: undefined,
+      };
+      const visit = (
+        sequence: number,
+        lastVisitedAt: DateTime.Utc,
+        title = BASE_PROJECTION.thread.title,
+      ): OrchestrationV2ThreadStreamItem => ({
+        kind: "event",
+        sequence,
+        event: {
+          id: EventId.make("open-" + sequence),
+          type: "thread.visited",
+          threadId: THREAD_ID,
+          occurredAt: lastVisitedAt,
+          payload: {
+            ...BASE_PROJECTION.thread,
+            title,
+            lastVisitedAt,
+            opens: { openedAt: sequence, score: 1, picks: [] },
+          },
+        },
+      });
+      const time = BASE_PROJECTION.thread.updatedAt;
+      const open = (sequence: number, lastVisitedAt: DateTime.Utc, title?: string) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const h = yield* makeHarness({ cached: BASE_PROJECTION, resumeCache });
+            yield* Queue.offer(h.inputs, visit(sequence, lastVisitedAt, title));
+            yield* awaitThreadState(
+              h.observed,
+              (state) => Option.getOrNull(state.data)?.thread.opens?.openedAt === sequence,
+            );
+            yield* TestClock.adjust("500 millis");
+            return {
+              saved: h.savedThreads,
+              afterSequence: yield* Ref.get(h.lastSubscribeAfterSequence),
+            };
+          }),
+        );
+
+      const first = yield* open(8, time);
+      const disk = yield* Ref.get(first.saved);
+      expect(disk).toMatchObject([{ snapshotSequence: 8 }]);
+      const resumed = yield* open(9, DateTime.makeUnsafe(time.epochMilliseconds));
+      expect(resumed.afterSequence).toBe(8);
+      expect(yield* Ref.get(resumed.saved)).toHaveLength(0);
+      expect(resumeCache.snapshot?.sequence).toBe(9);
+      expect(Option.getOrThrow(resumeCache.snapshot!.state.data).thread.opens?.openedAt).toBe(9);
+
+      // After a restart the disk cursor still belongs to the older projection. Replaying
+      // the skipped visit must work and a cold cache still receives a fresh snapshot.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const h = yield* makeHarness({ loadCached: Effect.succeedSome(disk[0]!) });
+          yield* Queue.offer(h.inputs, visit(9, time));
+          yield* awaitThreadState(
+            h.observed,
+            (state) => Option.getOrNull(state.data)?.thread.opens?.openedAt === 9,
+          );
+          expect(yield* Ref.get(h.lastSubscribeAfterSequence)).toBe(8);
+          yield* TestClock.adjust("500 millis");
+          expect(yield* Ref.get(h.savedThreads)).toMatchObject([{ snapshotSequence: 9 }]);
+        }),
+      );
+
+      const readAt = DateTime.add(time, { seconds: 1 });
+      const read = yield* open(10, readAt);
+      expect(read.afterSequence).toBe(9);
+      expect(yield* Ref.get(read.saved)).toMatchObject([{ snapshotSequence: 10 }]);
+      const edited = yield* open(11, readAt, "Changed on the server");
+      expect(yield* Ref.get(edited.saved)).toMatchObject([{ snapshotSequence: 11 }]);
+    }),
+  );
+
   for (const source of ["disk", "HTTP"] as const) {
     it.effect(`does not rewrite an unchanged ${source} snapshot on navigation or warm return`, () =>
       Effect.gen(function* () {
