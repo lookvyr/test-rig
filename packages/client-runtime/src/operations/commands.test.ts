@@ -131,6 +131,34 @@ describe("environment commands", () => {
       }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),
   );
 
+  it.effect("starts a fresh conversation without steering or sending the local command", () =>
+    Effect.gen(function* () {
+      const dispatched: unknown[] = [];
+      const supervisor = yield* makeSupervisor(dispatched);
+      yield* startThreadTurn({
+        threadId: ThreadId.make("thread-1"),
+        message: {
+          messageId: MessageId.make("next-message"),
+          role: "user",
+          text: "Start here",
+          attachments: [],
+        },
+        freshContext: true,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      expect(dispatched).toHaveLength(1);
+      expect(dispatched[0]).toMatchObject({
+        type: "message.dispatch",
+        threadId: "thread-1",
+        freshContext: true,
+        text: "Start here",
+        dispatchMode: { type: "start_immediately" },
+      });
+      expect(dispatched[0]).not.toHaveProperty("deliveryIntent");
+    }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),
+  );
+
   it.effect("adds generated command metadata", () =>
     Effect.gen(function* () {
       const dispatched: unknown[] = [];

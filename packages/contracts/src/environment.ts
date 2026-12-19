@@ -31,6 +31,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   orchestrationProtocolVersion: Schema.optionalKey(Schema.Int),
   repositoryIdentity: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   connectionProbe: Schema.optionalKey(Schema.Boolean),
+  /** The server honors interactive fresh sessions, including handoff and resume boundaries. */
+  freshContext: Schema.optionalKey(Schema.Boolean),
   /** Server understands thread.settle / thread.unsettle commands. Absent on
       pre-settlement servers, so clients treat missing as unsupported and
       never send the commands under version skew. */

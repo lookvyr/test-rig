@@ -35,7 +35,17 @@ import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
 import { usageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import type { OrchestrationMessageContext } from "@t3tools/contracts";
-import { canSendThreadFollowUp } from "@t3tools/client-runtime/state/thread-workflows";
+import {
+  canRunIdleThreadCommand,
+  canSendThreadFollowUp,
+  resolveLatestForkTarget,
+} from "@t3tools/client-runtime/state/thread-workflows";
+import {
+  armFreshSession,
+  disarmFreshSession,
+  readFreshSession,
+  useFreshSession,
+} from "./chat/freshSession";
 import { usePullRequestDraftWorkspace } from "../hooks/usePullRequestDraftWorkspace";
 import { useScratchDraftWorkspace } from "../hooks/useScratchDraftWorkspace";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
@@ -123,11 +133,7 @@ import { isElectron } from "../env";
 import { hasOpenContextMenu, readLocalApi } from "../localApi";
 import { useDiffPanelStore } from "../diffPanelStore";
 import { ThreadPullRequestsPanel } from "./pull-requests/ThreadPullRequestsPanel";
-import {
-  collapseExpandedComposerCursor,
-  parseSideChatCommand,
-  parseStandaloneComposerSlashCommand,
-} from "../composer-logic";
+import { parseSideChatCommand, parseStandaloneComposerSlashCommand } from "../composer-logic";
 import {
   derivePendingApprovals,
   derivePendingUserInputs,
@@ -214,6 +220,7 @@ import {
 import { cn } from "~/lib/utils";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 import { stackedThreadToast, toastManager } from "./ui/toast";
+import { recoverFailedSend } from "./chat/draftRecoveryNotice";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { decodeProjectScriptKeybindingRule } from "~/lib/projectScriptKeybindings";
 import { type NewProjectScriptInput } from "./ProjectScriptsControl";
@@ -246,6 +253,7 @@ import {
 import { buildDraftThreadRouteParams, buildThreadRouteParams } from "../threadRoutes";
 import {
   type ComposerImageAttachment,
+  createEmptyThreadDraft,
   type DraftThreadEnvMode,
   useComposerDraftStore,
   type DraftId,
@@ -345,7 +353,6 @@ import {
   LAST_INVOKED_SCRIPT_BY_PROJECT_KEY,
   LastInvokedScriptByProjectSchema,
   PullRequestDialogState,
-  cloneComposerImageForRetry,
   readFileAsDataUrl,
   reconcileMountedTerminalThreadIds,
   resolveComposerRuntimeMode,
@@ -1288,19 +1295,6 @@ function ChatViewContent(props: ChatViewProps) {
   const composerActiveProvider = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.activeProvider ?? null,
   );
-  const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
-  const addComposerDraftImages = useComposerDraftStore((store) => store.addImages);
-  const setComposerDraftTerminalContexts = useComposerDraftStore(
-    (store) => store.setTerminalContexts,
-  );
-  const setComposerDraftElementContexts = useComposerDraftStore(
-    (store) => store.setElementContexts,
-  );
-  const setComposerDraftPreviewAnnotations = useComposerDraftStore(
-    (store) => store.setPreviewAnnotations,
-  );
-  const setComposerDraftThreadContexts = useComposerDraftStore((store) => store.setThreadContexts);
-  const setComposerDraftReviewComments = useComposerDraftStore((store) => store.setReviewComments);
   const setComposerDraftModelSelection = useComposerDraftStore((store) => store.setModelSelection);
   const setComposerDraftRuntimeMode = useComposerDraftStore((store) => store.setRuntimeMode);
   const setComposerDraftInteractionMode = useComposerDraftStore(
@@ -2287,7 +2281,9 @@ function ChatViewContent(props: ChatViewProps) {
   const composerHasAttachments = useComposerDraftStore(
     (store) => (store.getComposerDraft(composerDraftTarget)?.images.length ?? 0) > 0,
   );
+  const freshSession = useFreshSession(routeThreadKey);
   const showPlanFollowUpPrompt =
+    freshSession === undefined &&
     !composerHasAttachments &&
     pendingUserInputs.length === 0 &&
     interactionMode === "plan" &&
@@ -5193,6 +5189,33 @@ function ChatViewContent(props: ChatViewProps) {
     pendingApprovals.length > 0 ||
     pendingUserInputs.length > 0;
 
+  const threadCommandsAvailable =
+    sideChatAvailable && !standaloneCommandBlocked && canRunIdleThreadCommand(threadProjection);
+  const freshSessionAvailable =
+    threadCommandsAvailable &&
+    activeThreadMessages.length > 0 &&
+    serverConfig?.environment.capabilities.freshContext === true;
+  const latestForkTarget = useMemo(
+    () => (threadCommandsAvailable ? resolveLatestForkTarget(threadProjection) : null),
+    [threadCommandsAvailable, threadProjection],
+  );
+  const forkInFlight = useRef(false);
+  const forkLatest = useCallback(() => {
+    if (!latestForkTarget || forkInFlight.current || sendInFlightRef.current) return;
+    forkInFlight.current = true;
+    void onForkFromRun(latestForkTarget).finally(() => {
+      forkInFlight.current = false;
+    });
+  }, [latestForkTarget, onForkFromRun]);
+  const startFreshSession = useCallback(() => {
+    armFreshSession(routeThreadKey);
+  }, [routeThreadKey]);
+  const cancelFreshSession = useCallback(() => {
+    if (freshSession !== undefined && !sendInFlightRef.current) {
+      disarmFreshSession(routeThreadKey, freshSession);
+    }
+  }, [freshSession, routeThreadKey]);
+
   const sendStandaloneCommand = async (text: string, continuationOfRunId?: RunId) => {
     if (!activeThread || standaloneCommandBlocked || sendInFlightRef.current) return;
     const context = composerRef.current?.getSendContext();
@@ -5355,18 +5378,12 @@ function ChatViewContent(props: ChatViewProps) {
         );
         return;
       }
-      const sentPrompt = promptRef.current;
+      const submitted = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
       promptRef.current = "";
       clearComposerDraftContent(composerDraftTarget);
       composerRef.current?.resetCursorState();
       const opened = await addSideChatSurface(sideChatCommand.prompt);
-      // Keep the question when the side chat could not open.
-      if (
-        !opened &&
-        !useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt
-      ) {
-        setComposerDraftPrompt(composerDraftTarget, sentPrompt);
-      }
+      if (!opened) recoverFailedSend(composerDraftTarget, submitted);
       return;
     }
     if (
@@ -5399,6 +5416,15 @@ function ChatViewContent(props: ChatViewProps) {
       }
       if (activePendingUserInput?.responseCapability === "not_resumable") return;
       onAdvanceActivePendingUserInput();
+      return;
+    }
+    const freshArm = readFreshSession(routeThreadKey);
+    if (freshArm !== undefined && !freshSessionAvailable) {
+      toastManager.add({
+        type: "info",
+        title: "A fresh session needs an idle chat",
+        description: "Wait for the chat to finish or cancel the fresh session before sending.",
+      });
       return;
     }
     if (!canSendThreadFollowUp(threadProjection)) {
@@ -5484,6 +5510,7 @@ function ChatViewContent(props: ChatViewProps) {
         draftText: preparedMessage.text.trim(),
         planMarkdown: activeProposedPlan.planMarkdown,
       });
+      const submitted = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
       promptRef.current = "";
       clearComposerDraftContent(composerDraftTarget);
       composerRef.current?.resetCursorState();
@@ -5492,17 +5519,7 @@ function ChatViewContent(props: ChatViewProps) {
         interactionMode: followUp.interactionMode,
         context: messageContext,
       });
-      if (
-        !sent &&
-        !useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt
-      ) {
-        setComposerDraftPrompt(composerDraftTarget, promptForSend);
-        setComposerDraftThreadContexts(composerDraftTarget, composerThreadContextsSnapshot);
-        setComposerDraftTerminalContexts(composerDraftTarget, composerTerminalContexts);
-        setComposerDraftElementContexts(composerDraftTarget, composerElementContexts);
-        setComposerDraftPreviewAnnotations(composerDraftTarget, composerPreviewAnnotations);
-        setComposerDraftReviewComments(composerDraftTarget, composerReviewComments);
-      }
+      if (!sent) recoverFailedSend(composerDraftTarget, submitted);
       return;
     }
     // Legacy plan mode: /plan and /default only act when the beta flag is on;
@@ -5626,6 +5643,7 @@ function ChatViewContent(props: ChatViewProps) {
       }
     }
 
+    const draftAtSend = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
     const messageIdForSend = newMessageId();
     sendInFlightRef.current = true;
     prepareTimelineForSend(messageIdForSend);
@@ -5643,6 +5661,19 @@ function ChatViewContent(props: ChatViewProps) {
       });
       void dockTransition.catch(() => resolveDockStarted?.());
       await dockStarted;
+      const current = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+      if (
+        current?.prompt !== draftAtSend?.prompt ||
+        draftAttachmentListsChanged(
+          draftAttachmentLists(draftAtSend),
+          draftAttachmentLists(current),
+        )
+      ) {
+        sendInFlightRef.current = false;
+        setDockedDraftHeroThreadKey(null);
+        toastManager.add({ type: "info", title: "Your draft changed. Send again when ready." });
+        return;
+      }
     }
     beginLocalDispatch({ preparingWorktree: Boolean(baseBranchForWorktree) });
 
@@ -5657,6 +5688,7 @@ function ChatViewContent(props: ChatViewProps) {
     // whole history uncached. The message queues behind the /compact run; `/compact` with
     // instructions is itself the compaction.
     const compactBeforeSend =
+      freshArm === undefined &&
       sendCtx.compactBeforeSend &&
       isServerThread &&
       !COMPACT_COMMAND_PATTERN.test(messageTextForSend.trim());
@@ -5857,6 +5889,7 @@ function ChatViewContent(props: ChatViewProps) {
           titleSeed: title,
           runtimeMode,
           interactionMode,
+          ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(compactBeforeSend ? { dispatchMode: "queue" as const } : {}),
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,
@@ -5866,6 +5899,7 @@ function ChatViewContent(props: ChatViewProps) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        if (freshArm !== undefined) disarmFreshSession(routeThreadKey, freshArm);
         composerRef.current?.clearKeepFullHistory();
         if (isFirstMessage) setStickyComposerModelSelection(ctxSelectedModelSelection);
         acknowledgeActiveThreadWoke();
@@ -5873,42 +5907,27 @@ function ChatViewContent(props: ChatViewProps) {
     }
 
     if (failure !== null) {
-      if (
-        promptRef.current.length === 0 &&
-        composerImagesRef.current.length === 0 &&
-        composerTerminalContextsRef.current.length === 0 &&
-        composerElementContextsRef.current.length === 0 &&
-        (useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.previewAnnotations
-          .length ?? 0) === 0 &&
-        (useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.reviewComments
-          .length ?? 0) === 0
-      ) {
-        setOptimisticUserMessages((existing) => {
-          const removed = existing.filter((message) => message.id === messageIdForSend);
-          for (const message of removed) {
-            revokeUserMessagePreviewUrls(message);
-          }
-          const next = existing.filter((message) => message.id !== messageIdForSend);
-          return next.length === existing.length ? existing : next;
-        });
-        promptRef.current = promptForSend;
-        const retryComposerImages = composerImagesSnapshot.map(cloneComposerImageForRetry);
-        composerImagesRef.current = retryComposerImages;
-        composerTerminalContextsRef.current = composerTerminalContextsSnapshot;
-        composerElementContextsRef.current = composerElementContextsSnapshot;
-        setComposerDraftPrompt(composerDraftTarget, promptForSend);
-        addComposerDraftImages(composerDraftTarget, retryComposerImages);
-        setComposerDraftTerminalContexts(composerDraftTarget, composerTerminalContextsSnapshot);
-        setComposerDraftElementContexts(composerDraftTarget, composerElementContextsSnapshot);
-        setComposerDraftPreviewAnnotations(composerDraftTarget, composerPreviewAnnotationsSnapshot);
-        setComposerDraftReviewComments(composerDraftTarget, composerReviewCommentsSnapshot);
-        setComposerDraftThreadContexts(composerDraftTarget, composerThreadContextsSnapshot);
-        composerRef.current?.resetCursorState({
-          cursor: collapseExpandedComposerCursor(promptForSend, promptForSend.length),
+      setOptimisticUserMessages((existing) => {
+        const removed = existing.filter((message) => message.id === messageIdForSend);
+        for (const message of removed) revokeUserMessagePreviewUrls(message);
+        return removed.length
+          ? existing.filter((message) => message.id !== messageIdForSend)
+          : existing;
+      });
+      recoverFailedSend(
+        composerDraftTarget,
+        {
+          ...(draftAtSend ?? createEmptyThreadDraft()),
           prompt: promptForSend,
-          detectTrigger: true,
-        });
-      }
+          images: composerImagesSnapshot,
+          terminalContexts: composerTerminalContextsSnapshot,
+          elementContexts: composerElementContextsSnapshot,
+          previewAnnotations: composerPreviewAnnotationsSnapshot,
+          reviewComments: composerReviewCommentsSnapshot,
+          threadContexts: composerThreadContextsSnapshot,
+        },
+        { clonePreviews: true },
+      );
       if (!isAtomCommandInterrupted(failure)) {
         const error = squashAtomCommandFailure(failure);
         setThreadError(
@@ -7082,6 +7101,15 @@ function ChatViewContent(props: ChatViewProps) {
                                 onSend={onSend}
                                 onResume={onResume}
                                 sideChatAvailable={sideChatAvailable}
+                                onForkLatest={latestForkTarget ? forkLatest : undefined}
+                                onFreshSession={
+                                  freshSessionAvailable && freshSession === undefined
+                                    ? startFreshSession
+                                    : undefined
+                                }
+                                onCancelFreshSession={
+                                  freshSession === undefined ? undefined : cancelFreshSession
+                                }
                                 onInterrupt={onInterrupt}
                                 onImplementPlanInNewThread={onImplementPlanInNewThread}
                                 onHeldRequestIdsChange={onHeldRequestIdsChange}

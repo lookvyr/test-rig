@@ -7,7 +7,7 @@ import { splitPromptIntoComposerSegments } from "./composer-editor-mentions";
 import { INLINE_TERMINAL_CONTEXT_PLACEHOLDER } from "./lib/terminalContext";
 
 export type ComposerTriggerKind = "path" | "slash-command" | "skill";
-export type ComposerSlashCommand = "model" | "plan" | "default" | "side";
+export type ComposerSlashCommand = "model" | "plan" | "default" | "side" | "fork" | "clear";
 
 export interface ComposerTrigger {
   kind: ComposerTriggerKind;
@@ -287,6 +287,12 @@ export function detectComposerTrigger(text: string, cursorInput: number): Compos
     rangeStart: tokenStart,
     rangeEnd: cursor,
   };
+}
+
+/** These commands are local. A dismissed menu must not turn them into provider messages. */
+export function parseThreadSlashCommand(text: string): "fork" | "clear" | null {
+  const command = text.trim().toLowerCase();
+  return command === "/fork" ? "fork" : command === "/clear" ? "clear" : null;
 }
 
 export function parseStandaloneComposerSlashCommand(text: string): "plan" | "default" | null {

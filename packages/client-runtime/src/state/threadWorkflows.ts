@@ -237,6 +237,41 @@ export function canForkProjectedAssistantItem(input: {
   return canForkNatively || capabilities.context.supportsFullThreadHandoff;
 }
 
+/** Both local thread commands need an idle conversation, including any held queue. */
+export function canRunIdleThreadCommand(projection: Projection | null): projection is Projection {
+  return (
+    projection !== null &&
+    projection.thread.archivedAt === null &&
+    projection.thread.deletedAt === null &&
+    !projection.runs.some(
+      (run) => ACTIVE_RUN_STATUSES.has(run.status) || run.status === "queued",
+    ) &&
+    !projection.runtimeRequests.some((request) => request.status === "pending")
+  );
+}
+
+/** Mirror the response button, keeping the original source of an inherited response. */
+export function resolveLatestForkTarget(projection: Projection | null) {
+  if (!canRunIdleThreadCommand(projection)) return null;
+  for (let i = projection.visibleTurnItems.length - 1; i >= 0; i--) {
+    const projectedItem = projection.visibleTurnItems[i]!;
+    const { item, sourceThreadId } = projectedItem;
+    if (item.type !== "assistant_message" || item.status !== "completed" || item.runId === null)
+      continue;
+    const run = projection.runs.find((candidate) => candidate.id === item.runId);
+    if (run ? run.status !== "completed" : sourceThreadId === projection.thread.id) continue;
+    const providerThread = projection.providerThreads.find(
+      (candidate) => candidate.id === item.providerThreadId,
+    );
+    const capabilities = projection.providerSessions.find(
+      (candidate) => candidate.id === providerThread?.providerSessionId,
+    )?.capabilities;
+    if (canForkProjectedAssistantItem({ projectedItem, capabilities }))
+      return { sourceThreadId, runId: item.runId };
+  }
+  return null;
+}
+
 export function canDetachThreadProviderSession(projection: Projection): boolean {
   const session = resolveThreadProviderSession(projection);
   return session !== null && session.status !== "stopped" && session.status !== "error";

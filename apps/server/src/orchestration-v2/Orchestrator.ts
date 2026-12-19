@@ -89,6 +89,13 @@ import { CommandPolicyV2, resolveMessageDispatchIntent } from "./CommandPolicy.t
 import { CommandReceiptStoreV2 } from "./CommandReceiptStore.ts";
 import { ContextHandoffServiceV2, visibleConversationItems } from "./ContextHandoffService.ts";
 import { notificationTurnItem } from "./Notification.ts";
+import {
+  contextBoundaryOrdinal,
+  conversationSinceBoundary,
+  isScheduledFreshRun,
+  providerThreadPredatesBoundary,
+  runAfterContextBoundary,
+} from "./contextBoundary.ts";
 import { cancelledBeforeStart, isRestartNoteSource } from "./RestartBackgroundNote.ts";
 import {
   isBufferedProviderNotification,
@@ -786,69 +793,6 @@ export function appendContextHandoffId(
   return handoffId === null ? handoffIds : Array.from(new Set([...handoffIds, handoffId]));
 }
 
-/** A fresh-session schedule run starts a side conversation; the thread's own one continues past it. */
-function isScheduledFreshRun(
-  run: Pick<OrchestrationV2Run, "freshContext" | "userMessageId">,
-  turnItems: OrchestrationV2ThreadProjection["turnItems"],
-): boolean {
-  // Turn items, unlike messages, are not narrowed to the runs since the latest compaction.
-  return (
-    run.freshContext === true &&
-    turnItems.some(
-      (item) =>
-        item.type === "user_message" &&
-        item.messageId === run.userMessageId &&
-        item.scheduledTaskId !== undefined,
-    )
-  );
-}
-
-/** Ordinal of the latest started fresh-context run. Conversations before it never resume. */
-function contextBoundaryOrdinal(
-  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">,
-): number {
-  let boundary = 0;
-  for (const run of projection.runs) {
-    if (
-      run.freshContext === true &&
-      run.status !== "queued" &&
-      !cancelledBeforeStart(run) &&
-      run.ordinal > boundary &&
-      !isScheduledFreshRun(run, projection.turnItems)
-    ) {
-      boundary = run.ordinal;
-    }
-  }
-  return boundary;
-}
-
-/** Threads with no started run (reserved by a queued run) never cross it. */
-function providerThreadPredatesBoundary(
-  providerThread: Pick<OrchestrationV2ProviderThread, "firstRunOrdinal">,
-  boundary: number,
-): boolean {
-  return (
-    boundary > 0 &&
-    (providerThread.firstRunOrdinal === null || providerThread.firstRunOrdinal < boundary)
-  );
-}
-
-/**
- * Whether a run's conversation reaches a provider again after the context boundary. Queued runs
- * keep their queue ordinal, so one that started after the fresh run counts by its provider thread.
- */
-function runAfterContextBoundary(
-  projection: Pick<OrchestrationV2ThreadProjection, "providerThreads">,
-  run: Pick<OrchestrationV2Run, "ordinal" | "providerThreadId">,
-  boundary: number,
-): boolean {
-  if (boundary === 0 || run.ordinal >= boundary) return true;
-  const providerThread = projection.providerThreads.find(
-    (candidate) => candidate.id === run.providerThreadId,
-  );
-  return providerThread !== undefined && !providerThreadPredatesBoundary(providerThread, boundary);
-}
-
 /** The provider thread a message continues: the active one, unless a fresh-session schedule run started it. */
 function conversationProviderThread(
   projection: Pick<
@@ -1168,6 +1112,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         Effect.map((records) => records.turnItems),
         Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
       );
+
+  const readConversationForHandoff = Effect.fn("orchestrationV2.readConversationForHandoff")(
+    function* (
+      source: Pick<OrchestrationV2ThreadProjection, "thread" | "attempts" | "providerThreads">,
+      runs: ReadonlyArray<OrchestrationV2Run>,
+      includeImported = false,
+    ) {
+      const turnItems = yield* readHandoffItems(source.thread.id, [
+        ...runs.map((run) => run.id),
+        ...(includeImported && source.thread.historyOrigin === "v1_import" ? [null] : []),
+      ]);
+      const conversation = conversationSinceBoundary({
+        runs,
+        turnItems,
+        providerThreads: source.providerThreads,
+      });
+      return visibleConversationItems({ runs, attempts: source.attempts }, conversation.turnItems);
+    },
+  );
 
   const getProjectionWithPendingEvents = (
     threadId: ThreadId,
@@ -6320,12 +6283,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const portableForkItems =
         !requiresPortableFork || sourceProjection === null || sourceRun === null
           ? []
-          : yield* readHandoffItems(sourceProjection.thread.id, [
-              ...sourceProjection.runs
-                .filter((run) => run.ordinal <= sourceRun.ordinal)
-                .map((run) => run.id),
-              ...(sourceProjection.thread.historyOrigin === "v1_import" ? [null] : []),
-            ]);
+          : yield* readConversationForHandoff(
+              sourceProjection,
+              sourceProjection.runs.filter((run) => run.ordinal <= sourceRun.ordinal),
+              true,
+            );
       const portableForkHandoff =
         !requiresPortableFork ||
         pendingForkTransfer === undefined ||
@@ -6360,18 +6322,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               );
       // Parent activity after the fork point. Without a source run it covers the parent's whole
       // history. Queued messages have not reached the parent yet.
-      const sideChatParentRunIds = [
-        ...sourceRunsAfterFork.filter((run) => run.status !== "queued").map((run) => run.id),
-        ...(sourceRun === null && sourceProjection?.thread.historyOrigin === "v1_import"
-          ? [null]
-          : []),
-      ];
       const sideChatParentItems =
-        !sideChatFork || sourceProjection === null || sideChatParentRunIds.length === 0
+        !sideChatFork || sourceProjection === null
           ? []
-          : visibleConversationItems(
+          : yield* readConversationForHandoff(
               sourceProjection,
-              yield* readHandoffItems(sourceProjection.thread.id, sideChatParentRunIds),
+              sourceRunsAfterFork.filter((run) => run.status !== "queued"),
+              sourceRun === null,
             );
       // The framing note goes in even when the parent has no activity after the fork point.
       const sideChatContextHandoff =
@@ -6582,11 +6539,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const mergeBackDeltaItems =
         mergeBackSourceProjection === null || mergeBackSourceRun === null
           ? []
-          : yield* readHandoffItems(
-              mergeBackSourceProjection.thread.id,
-              mergeBackSourceProjection.runs
-                .filter((run) => run.ordinal <= mergeBackSourceRun.ordinal)
-                .map((run) => run.id),
+          : yield* readConversationForHandoff(
+              mergeBackSourceProjection,
+              mergeBackSourceProjection.runs.filter(
+                (run) => run.ordinal <= mergeBackSourceRun.ordinal,
+              ),
             );
       const mergeBackHandoff =
         pendingMergeBackTransfer === undefined ||

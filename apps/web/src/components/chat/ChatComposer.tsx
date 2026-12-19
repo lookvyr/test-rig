@@ -65,6 +65,7 @@ import {
   expandCollapsedComposerCursor,
   replaceTextRange,
   parseSideChatCommand,
+  parseThreadSlashCommand,
   prepareComposerChipInsertion,
   shouldSubmitComposerOnEnter,
 } from "../../composer-logic";
@@ -79,7 +80,9 @@ import {
   type ComposerImageAttachment,
   type DraftId,
   type PersistedComposerImageAttachment,
-  hydrateImagesFromPersisted,
+  restoreStashedDraft,
+  saveComposerDraftImages,
+  composerTargetKey,
   useComposerDraftStore,
   useComposerThreadDraft,
   useEffectiveComposerModelState,
@@ -93,6 +96,7 @@ import {
 import { ComposerBanner } from "./ComposerBanner";
 import { ComposerStashBadge } from "./ComposerStashBadge";
 import { ComposerStashMenu } from "./ComposerStashMenu";
+import { offerDeletedStashUndo } from "./draftRecoveryNotice";
 import { compressImageForStash, compressImageToByteLimit } from "../../lib/imageCompression";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { getTerminalFocusOwner } from "../../lib/terminalFocus";
@@ -674,6 +678,9 @@ export interface ChatComposerProps {
   onSend: (e?: { preventDefault: () => void }) => void;
   /** Offers `/side` in the slash menu. */
   sideChatAvailable?: boolean | undefined;
+  onForkLatest?: (() => void) | undefined;
+  onFreshSession?: (() => void) | undefined;
+  onCancelFreshSession?: (() => void) | undefined;
   onInterrupt: () => void;
   onImplementPlanInNewThread: () => void;
   /** Approvals the typing guard holds back; the timeline hides them until typing pauses. */
@@ -766,6 +773,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerElementContextsRef,
     onSend,
     sideChatAvailable,
+    onForkLatest,
+    onFreshSession,
+    onCancelFreshSession,
     onInterrupt,
     onImplementPlanInNewThread,
     onHeldRequestIdsChange,
@@ -861,14 +871,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const removeComposerDraftReviewComment = useComposerDraftStore(
     (store) => store.removeReviewComment,
   );
-  const clearComposerDraftPersistedAttachments = useComposerDraftStore(
-    (store) => store.clearPersistedAttachments,
-  );
   const clearComposerDraftPromptAndImages = useComposerDraftStore(
     (store) => store.clearComposerPromptAndImages,
-  );
-  const syncComposerDraftPersistedAttachments = useComposerDraftStore(
-    (store) => store.syncPersistedAttachments,
   );
   const getComposerDraft = useComposerDraftStore((store) => store.getComposerDraft);
 
@@ -1110,7 +1114,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   }, [nativeResumeCompactionDismissed, resumeCompactionDismissed, setResumeCompactionDismissed]);
   const resumeCompactionTokens = useMemo(
     () =>
-      compactDisabledReason !== null || !compactCommandAvailable
+      onCancelFreshSession || compactDisabledReason !== null || !compactCommandAvailable
         ? null
         : deriveResumeCompactionTokens({
             projection: activeThreadProjection,
@@ -1123,6 +1127,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       activeThreadProjection,
       compactCommandAvailable,
       compactDisabledReason,
+      onCancelFreshSession,
       nowMinute,
       resumeCompactionDismissed,
       selectedModelSelection,
@@ -1220,19 +1225,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const mobileComposerExpandReleaseFrameRef = useRef<number | null>(null);
   const mobileComposerExpandInFlightRef = useRef(false);
   const dragDepthRef = useRef(0);
-  /**
-   * Snapshots currently being encoded, keyed by target+prompt+image ids.
-   * Keyed rather than boolean so a genuinely different prompt (or a different
-   * thread) can still be stashed while an earlier encode is running.
-   */
-  const stashInFlightRef = useRef<Set<string>>(new Set());
+  const stashInFlightRef = useRef(new Set<string>());
+  const mountedDraftKey = useRef<string | null>(null);
+  const draftKey = composerTargetKey(composerDraftTarget);
+  useLayoutEffect(() => {
+    mountedDraftKey.current = draftKey;
+    return () => {
+      mountedDraftKey.current = null;
+    };
+  }, [draftKey]);
   /**
    * Count of pasted images still being compressed, per thread. Reserved
    * against the attachment limit so concurrent pastes can't overshoot it,
    * and checked by `submitComposer` so a send can't race an image into the
    * next draft.
    */
-  const pendingImageCompressionsRef = useRef<Map<ThreadId, number>>(new Map());
+  const pendingImageCompressionsRef = useRef(new Map<string, number>());
 
   // ------------------------------------------------------------------
   // Derived: composer send state
@@ -1296,6 +1304,28 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }
     if (composerTrigger.kind === "slash-command") {
       const builtInSlashCommandItems = [
+        ...(onForkLatest
+          ? ([
+              {
+                id: "slash:fork",
+                type: "slash-command",
+                command: "fork",
+                label: "/fork",
+                description: "Continue from the latest completed reply in a new chat",
+              },
+            ] as const)
+          : []),
+        ...(onFreshSession
+          ? ([
+              {
+                id: "slash:clear",
+                type: "slash-command",
+                command: "clear",
+                label: "/clear",
+                description: "Start a fresh session on the next message and keep chat history",
+              },
+            ] as const)
+          : []),
         ...(sideChatAvailable
           ? ([
               {
@@ -1340,14 +1370,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       const providerSlashCommandItems = getProviderSlashCommandsForSlashMenu(
         selectedProviderStatus?.slashCommands ?? [],
         slashMenuSkills,
-      ).map((command) => ({
-        id: `provider-slash-command:${selectedProvider}:${command.name}`,
-        type: "provider-slash-command" as const,
-        provider: selectedProvider,
-        command,
-        label: `/${command.name}`,
-        description: command.description ?? command.input?.hint ?? "Run provider command",
-      }));
+      )
+        .filter((command) => parseThreadSlashCommand("/" + command.name) === null)
+        .map((command) => ({
+          id: `provider-slash-command:${selectedProvider}:${command.name}`,
+          type: "provider-slash-command" as const,
+          provider: selectedProvider,
+          command,
+          label: `/${command.name}`,
+          description: command.description ?? command.input?.hint ?? "Run provider command",
+        }));
       const skillItems = slashMenuSkills.map((skill) => ({
         id: `skill:${selectedProvider}:${skill.name}`,
         type: "skill" as const,
@@ -1360,6 +1392,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           (skill.scope ? `${skill.scope} skill` : "Run provider skill"),
       }));
       const query = composerTrigger.query.trim().toLowerCase();
+      const exactThreadCommand = parseThreadSlashCommand("/" + query);
+      if (exactThreadCommand)
+        return builtInSlashCommandItems.filter((item) => item.command === exactThreadCommand);
       const slashCommandItems = [
         ...builtInSlashCommandItems,
         ...providerSlashCommandItems,
@@ -1389,6 +1424,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   }, [
     composerTrigger,
     sideChatAvailable,
+    onForkLatest,
+    onFreshSession,
     planModeUiEnabled,
     selectedProvider,
     selectedProviderStatus,
@@ -1773,69 +1810,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // Image persist effect
   // ------------------------------------------------------------------
   useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      if (composerImages.length === 0) {
-        clearComposerDraftPersistedAttachments(composerDraftTarget);
-        return;
-      }
-      const getPersistedAttachmentsForThread = () =>
-        getComposerDraft(composerDraftTarget)?.persistedAttachments ?? [];
-      try {
-        const currentPersistedAttachments = getPersistedAttachmentsForThread();
-        const existingPersistedById = new Map(
-          currentPersistedAttachments.map((attachment) => [attachment.id, attachment]),
-        );
-        const stagedAttachmentById = new Map<string, PersistedComposerImageAttachment>();
-        await Promise.all(
-          composerImages.map(async (image) => {
-            try {
-              const dataUrl = await readFileAsDataUrl(image.file);
-              stagedAttachmentById.set(image.id, {
-                id: image.id,
-                name: image.name,
-                mimeType: image.mimeType,
-                sizeBytes: image.sizeBytes,
-                dataUrl,
-              });
-            } catch {
-              const existingPersisted = existingPersistedById.get(image.id);
-              if (existingPersisted) {
-                stagedAttachmentById.set(image.id, existingPersisted);
-              }
-            }
-          }),
-        );
-        const serialized = Array.from(stagedAttachmentById.values());
-        if (cancelled) return;
-        syncComposerDraftPersistedAttachments(composerDraftTarget, serialized);
-      } catch {
-        const currentImageIds = new Set(composerImages.map((image) => image.id));
-        const fallbackPersistedAttachments = getPersistedAttachmentsForThread();
-        const fallbackPersistedIds: Array<string> = [];
-        for (const attachment of fallbackPersistedAttachments) {
-          if (currentImageIds.has(attachment.id)) {
-            fallbackPersistedIds.push(attachment.id);
-          }
-        }
-        const fallbackPersistedIdSet = new Set(fallbackPersistedIds);
-        const fallbackAttachments = fallbackPersistedAttachments.filter((attachment) =>
-          fallbackPersistedIdSet.has(attachment.id),
-        );
-        if (cancelled) return;
-        syncComposerDraftPersistedAttachments(composerDraftTarget, fallbackAttachments);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    composerDraftTarget,
-    clearComposerDraftPersistedAttachments,
-    composerImages,
-    getComposerDraft,
-    syncComposerDraftPersistedAttachments,
-  ]);
+    if (composerImages.length) void saveComposerDraftImages(composerDraftTarget, readFileAsDataUrl);
+  }, [composerDraftTarget, composerImages]);
 
   // ------------------------------------------------------------------
   // Callbacks: prompt change
@@ -1973,6 +1949,27 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     };
   }, [readComposerSnapshot]);
 
+  const runThreadCommand = useCallback(
+    (command: "fork" | "clear", text: string, start: number, end: number) => {
+      const execute = command === "fork" ? onForkLatest : onFreshSession;
+      if (!execute) {
+        toastManager.add({
+          type: "info",
+          title:
+            command === "fork"
+              ? "Fork needs a completed reply in an idle chat"
+              : "A fresh session needs an idle chat on a supported server",
+        });
+        return;
+      }
+      if (applyPromptReplacement(start, end, "", { expectedText: text.slice(start, end) })) {
+        setComposerHighlightedItemId(null);
+        execute();
+      }
+    },
+    [applyPromptReplacement, onForkLatest, onFreshSession],
+  );
+
   const onSelectComposerItem = useCallback(
     (item: ComposerCommandItem) => {
       if (composerSelectLockRef.current) return;
@@ -2023,6 +2020,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         return;
       }
       if (item.type === "slash-command") {
+        if (item.command === "fork" || item.command === "clear") {
+          if (trigger.kind === "slash-command") {
+            runThreadCommand(item.command, snapshot.value, trigger.rangeStart, trigger.rangeEnd);
+          }
+          return;
+        }
         if (item.command === "side") {
           // The question follows the command; sending `/side` alone opens an empty side chat.
           const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "/side ", {
@@ -2091,6 +2094,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     [
       applyPromptReplacement,
       handleInteractionModeChange,
+      runThreadCommand,
       resolveActiveComposerTrigger,
       getComposerDraft,
       composerDraftTarget,
@@ -2168,6 +2172,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const submitComposer = useCallback(
     (event?: { preventDefault: () => void }) => {
+      // A pasted command, the Send button, or a dismissed menu uses this path.
+      const localCommand = !activePendingProgress
+        ? parseThreadSlashCommand(promptRef.current)
+        : null;
+      if (localCommand) {
+        event?.preventDefault();
+        runThreadCommand(localCommand, promptRef.current, 0, promptRef.current.length);
+        return;
+      }
       if (noProviderAvailable || isSendDisabled) {
         event?.preventDefault();
         return;
@@ -2176,7 +2189,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       // image: the turn snapshot wouldn't include it, and it would surface
       // in the *next* draft instead. Only oversized images hit this — small
       // files clear the pending counter within a microtask.
-      if (activeThreadId && (pendingImageCompressionsRef.current.get(activeThreadId) ?? 0) > 0) {
+      if (activeThreadId && (pendingImageCompressionsRef.current.get(draftKey) ?? 0) > 0) {
         event?.preventDefault();
         toastManager.add({
           type: "info",
@@ -2196,6 +2209,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       activePendingProgress,
       promptRef,
       blurMobileComposerAfterSend,
+      draftKey,
+      runThreadCommand,
       isSendDisabled,
       noProviderAvailable,
       onSend,
@@ -2328,14 +2343,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const stashQueue = usePromptStashStore((state) => state.entries);
   const stashEntryToQueue = usePromptStashStore((state) => state.stashEntry);
   const takeStashEntry = usePromptStashStore((state) => state.takeEntry);
-  const finalizeStashEntryImages = usePromptStashStore((state) => state.finalizeEntryImages);
 
   const pulseStashBadge = useCallback(() => {
     setStashPulseKey((key) => key + 1);
   }, []);
 
   const restoreStashEntry = useCallback(
-    (entry: PromptStashEntry) => {
+    (row: PromptStashEntry) => {
       // A pending question borrows the editor for its answer; restoring now would merge the
       // stashed prompt into that answer (and persist a secret one into the draft).
       if (pendingUserInputs.length > 0 || activePendingProgress !== null) {
@@ -2347,6 +2361,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         });
         return;
       }
+      // Read by identity again. A click and Enter, or another tab, can take the same row.
+      const entries = usePromptStashStore.getState().refresh();
+      const entry = entries?.find((item) => item.id === row.id);
+      if (entries && !entry) return;
+      if (
+        !entry ||
+        entry.pendingImageCount ||
+        (activeThreadId && (pendingImageCompressionsRef.current.get(draftKey) ?? 0) > 0)
+      ) {
+        toastManager.add({
+          type: "info",
+          title: "Wait for images and storage, then restore again.",
+        });
+        return;
+      }
       if (entry.threadContexts?.some((record) => record.environmentId !== environmentId)) {
         toastManager.add({
           type: "error",
@@ -2355,81 +2384,29 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         });
         return;
       }
-      // Remove first so a double activation (click + Enter) can't restore twice.
-      const { entry: taken, durable } = takeStashEntry(entry.id);
-      if (!taken) return;
-      if (!durable) {
+      const restored = restoreStashedDraft(
+        composerDraftTarget,
+        entry,
+        () => takeStashEntry(entry.id).entry !== null,
+      );
+      if (restored.error !== undefined) {
         toastManager.add({
           type: "warning",
-          title: "Restored prompt may reappear in the stash",
-          description:
-            "Browser storage rejected the update, so this entry could still be there after a reload.",
-          data: { hideCopyButton: true },
+          title: "Could not restore this prompt",
+          description: restored.error,
         });
+        return;
       }
       setIsStashMenuOpen(false);
-
-      if (entry.threadContexts?.length) {
-        const current = getComposerDraft(composerDraftTarget)?.threadContexts ?? [];
-        setComposerDraftThreadContexts(composerDraftTarget, [...current, ...entry.threadContexts]);
-      }
-      const currentPrompt = promptRef.current;
-      // An image-only stash must not append blank lines to whatever is
-      // already in the composer.
-      const nextPrompt =
-        entry.prompt.length === 0
-          ? currentPrompt
-          : currentPrompt.trim().length
-            ? `${currentPrompt.replace(/\s+$/, "")}\n\n${entry.prompt}`
-            : entry.prompt;
-      const promptChanged = nextPrompt !== currentPrompt;
+      composerImagesRef.current = restored.images;
+      const promptChanged = restored.prompt !== promptRef.current;
       if (promptChanged) {
-        promptRef.current = nextPrompt;
-        setComposerDraftPrompt(composerDraftTarget, nextPrompt);
-        setComposerCursor(collapseExpandedComposerCursor(nextPrompt, nextPrompt.length));
+        promptRef.current = restored.prompt;
+        setComposerCursor(collapseExpandedComposerCursor(restored.prompt, restored.prompt.length));
         setComposerTrigger(null);
       }
 
-      let unrestoredImageNames: string[] = [];
-      if (entry.attachments.length > 0) {
-        const existingIds = new Set(composerImagesRef.current.map((image) => image.id));
-        // The draft store also dedupes by mimeType+sizeBytes+name, so filter
-        // on the same key here. Counting a duplicate against capacity would
-        // burn a slot the store then refuses to fill, pushing a genuinely
-        // unique image into the overflow list for nothing.
-        const existingDedupKeys = new Set(
-          composerImagesRef.current.map(
-            (image) => `${image.mimeType}\0${image.sizeBytes}\0${image.name}`,
-          ),
-        );
-        const capacity = Math.max(
-          0,
-          PROVIDER_SEND_TURN_MAX_ATTACHMENTS - composerImagesRef.current.length,
-        );
-        const pending = entry.attachments.filter(
-          (attachment) =>
-            !existingIds.has(attachment.id) &&
-            !existingDedupKeys.has(
-              `${attachment.mimeType}\0${attachment.sizeBytes}\0${attachment.name}`,
-            ),
-        );
-        // Anything past the attachment limit cannot be restored. The entry is
-        // already out of the queue, so report the overflow by name instead of
-        // discarding it silently.
-        unrestoredImageNames = pending.slice(capacity).map((attachment) => attachment.name);
-        const restoredImages = hydrateImagesFromPersisted(pending.slice(0, capacity));
-        if (restoredImages.length > 0) {
-          addComposerDraftImages(composerDraftTarget, restoredImages);
-        }
-      }
-
-      // Deliberately no model/provider restore: the stash exists to carry a
-      // prompt across threads and providers, so whatever the composer has
-      // selected right now stays selected.
-
-      // Each cause gets its own sentence so "too large" is never blamed for a
-      // file that actually failed to decode, or for one the composer simply
-      // had no room to take back.
+      // Entries written by older versions may already be missing images.
       const missingImageReasons: string[] = [];
       if (entry.droppedImageNames.length > 0) {
         missingImageReasons.push(
@@ -2439,11 +2416,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       if (entry.unreadableImageNames && entry.unreadableImageNames.length > 0) {
         missingImageReasons.push(
           `${entry.unreadableImageNames.join(", ")} could not be read when this prompt was saved.`,
-        );
-      }
-      if (unrestoredImageNames.length > 0) {
-        missingImageReasons.push(
-          `${unrestoredImageNames.join(", ")} could not be restored: the composer is at its ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS}-image limit.`,
         );
       }
       if (missingImageReasons.length > 0) {
@@ -2463,15 +2435,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
     },
     [
-      addComposerDraftImages,
+      activeThreadId,
       composerDraftTarget,
       composerImagesRef,
+      draftKey,
       promptRef,
-      setComposerDraftPrompt,
       takeStashEntry,
       environmentId,
-      getComposerDraft,
-      setComposerDraftThreadContexts,
       pendingUserInputs.length,
       activePendingProgress,
     ],
@@ -2479,16 +2449,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const deleteStashEntry = useCallback(
     (entry: PromptStashEntry) => {
-      const { durable } = takeStashEntry(entry.id);
+      const { durable, entry: removed } = takeStashEntry(entry.id);
       if (!usePromptStashStore.getState().entries.length) {
         setIsStashMenuOpen(false);
       }
-      if (!durable) {
+      if (removed) {
+        offerDeletedStashUndo(removed);
+      } else if (!durable) {
         toastManager.add({
           type: "warning",
-          title: "Stash entry may come back",
-          description:
-            "Browser storage rejected the delete, so this prompt could reappear after a reload.",
+          title: "Could not delete the stashed prompt",
+          description: "Check browser storage and try again.",
           data: { hideCopyButton: true },
         });
       }
@@ -2497,116 +2468,70 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
 
   const stashCurrentPrompt = useCallback(async () => {
-    // Terminal-context placeholders reference live sessions the stash can't
-    // round-trip, so they are stripped from the stashed prompt.
-    const strippedPrompt = promptRef.current.split(INLINE_TERMINAL_CONTEXT_PLACEHOLDER).join("");
-    const trimmedPrompt = strippedPrompt.trim();
-    // A trailing chip only parses with whitespace after it, so keep one space to restore it.
-    const prompt = promptEndsWithChip(strippedPrompt) ? `${trimmedPrompt} ` : trimmedPrompt;
-    const images = [...composerImagesRef.current];
-    if (prompt.length === 0 && images.length === 0) {
-      const entries = usePromptStashStore.getState().entries;
-      const entry = entries.length === 1 ? entries[0] : undefined;
-      if (entry && !entry.pendingImageCount) {
-        await restoreStashEntry(entry);
-      } else {
-        setIsStashMenuOpen((open) => !open);
-      }
+    const pendingImages = () =>
+      activeThreadId && (pendingImageCompressionsRef.current.get(draftKey) ?? 0) > 0;
+    if (pendingImages()) {
+      toastManager.add({
+        type: "info",
+        title: "Wait for the pasted image to appear, then stash again.",
+      });
       return;
     }
-    // A repeat ⌘S on the *same* still-unencoded snapshot would stash it
-    // twice. Guard on the snapshot itself rather than a bare boolean: once
-    // the composer has been cleared the user can type something genuinely
-    // new (or switch threads) while encoding continues, and that deserves its
-    // own entry.
-    const snapshotKey = `${String(composerDraftTarget)}\0${prompt}\0${images
-      .map((image) => image.id)
-      .join(",")}`;
-    if (stashInFlightRef.current.has(snapshotKey)) return;
-    stashInFlightRef.current.add(snapshotKey);
-
-    const stashTarget = composerDraftTarget;
-    const entryId = randomUUID();
-    try {
-      // Persist the text-only entry *first*, then clear. Ordering matters in
-      // both directions: writing before clearing means a crash or closed tab
-      // mid-encode still leaves the prompt recoverable, while clearing before
-      // the async image work means edits typed during encoding are not wiped.
-      // Images are appended to the stored entry as they finish encoding.
-      const { evicted, written, durable } = stashEntryToQueue({
-        id: entryId,
-        createdAt: new Date().toISOString(),
-        prompt,
-        threadContexts: composerThreadContexts,
-        attachments: [],
-        droppedImageNames: [],
-        unreadableImageNames: [],
-        pendingImageCount: images.length,
+    if (stashInFlightRef.current.has(draftKey)) return;
+    const original = getComposerDraft(composerDraftTarget);
+    const text = promptRef.current;
+    const stripped = text.split(INLINE_TERMINAL_CONTEXT_PLACEHOLDER).join("");
+    const prompt = stripped.trim() + (promptEndsWithChip(stripped) ? " " : "");
+    const images = original?.images ?? [];
+    const entries = usePromptStashStore.getState().refresh();
+    if (!entries) {
+      toastManager.add({
+        type: "error",
+        title: "Could not read your stash. Your draft is unchanged.",
       });
+      return;
+    }
+    if (!prompt && !images.length) {
+      const entry = entries.length === 1 ? entries[0] : undefined;
+      if (entry && !entry.pendingImageCount) restoreStashEntry(entry);
+      else setIsStashMenuOpen((open) => !open);
+      return;
+    }
+    const showFullStash = () => {
+      setIsStashMenuOpen(true);
+      toastManager.add({
+        type: "info",
+        title: "Your stash is full",
+        description:
+          "Remove one of the " +
+          MAX_STASH_ENTRIES +
+          " saved prompts and try again. Your draft is unchanged.",
+      });
+    };
+    if (entries.length >= MAX_STASH_ENTRIES) {
+      showFullStash();
+      return;
+    }
 
-      // Clearing the composer is only safe once the write actually landed.
-      // If it was rejected (quota) the store has already rolled itself back,
-      // so leave the composer untouched rather than making it the second
-      // casualty of a reload.
-      if (!written) {
-        toastManager.add({
-          type: "error",
-          title: "Could not stash this prompt",
-          description:
-            "Browser storage rejected the write, so the composer was left as-is. Free up site data and try again.",
-          data: { hideCopyButton: true },
-        });
-        return;
-      }
-      // Written but only into the in-memory fallback (localStorage blocked):
-      // the entry is visible and restorable this session, so proceed with the
-      // clear, but say it won't survive a reload.
-      if (!durable) {
-        toastManager.add({
-          type: "warning",
-          title: "Stashed prompt will not survive a reload",
-          description:
-            "Browser storage is unavailable, so this stash is kept in memory only for this session.",
-          data: { hideCopyButton: true },
-        });
-      }
-
-      // Only the prompt and images are cleared — terminal/element contexts,
-      // preview annotations, and review comments are not stashable, so
-      // destroying them here would be unrecoverable.
-      promptRef.current = "";
-      clearComposerDraftPromptAndImages(stashTarget);
-      setComposerCursor(0);
-      setComposerTrigger(null);
-      pulseStashBadge();
-
-      if (evicted) {
-        toastManager.add({
-          type: "warning",
-          title: "Oldest stashed prompt discarded",
-          description: `The stash holds ${MAX_STASH_ENTRIES} prompts; the oldest was removed to make room.`,
-          data: { hideCopyButton: true },
-        });
-      }
-
-      // Images are re-encoded for the stash rather than stored verbatim: the
-      // composer allows up to 10MB per image, but localStorage gives the whole
-      // origin ~5MB. Only the stashed copy shrinks; the live attachment (and
-      // anything sent without stashing) keeps the original file.
-      const candidateAttachments: PersistedComposerImageAttachment[] = [];
-      const oversizedImageNames: string[] = [];
-      const unreadableImageNames: string[] = [];
+    // Publish one complete entry. While its images encode the editable draft
+    // remains the source of truth, including if this composer is unmounted.
+    stashInFlightRef.current.add(draftKey);
+    try {
+      const attachments: PersistedComposerImageAttachment[] = [];
       for (const image of images) {
         const result = await compressImageForStash(image.file);
         if (!result.ok) {
-          // "too large" and "could not be read" are distinct outcomes; the
-          // menu and restore toast report them separately.
-          (result.reason === "too-large" ? oversizedImageNames : unreadableImageNames).push(
-            image.name,
-          );
-          continue;
+          toastManager.add({
+            type: "warning",
+            title: "Could not stash " + image.name,
+            description:
+              result.reason === "too-large"
+                ? "The image is too large. Your draft is unchanged."
+                : "The image could not be read. Your draft is unchanged.",
+          });
+          return;
         }
-        candidateAttachments.push({
+        attachments.push({
           id: image.id,
           name: image.name,
           mimeType: result.image.mimeType,
@@ -2614,51 +2539,70 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           dataUrl: result.image.dataUrl,
         });
       }
-      const { kept, droppedNames } = partitionStashAttachments(candidateAttachments);
-
-      const { attached, durable: imagesDurable } = finalizeStashEntryImages(entryId, {
-        attachments: kept,
-        droppedImageNames: [...oversizedImageNames, ...droppedNames],
-        unreadableImageNames,
-      });
-      if (attached) {
-        // The second phase can be rejected on its own: the text-only entry
-        // fit, but adding image payloads pushed past the quota. Disk would
-        // then still hold the phase-one entry with pendingImageCount set,
-        // which reads as an orphan after reload — so say so now. Gated on the
-        // entry write having been durable: on the in-memory fallback nothing
-        // is ever durable, and the session-only warning already covered it.
-        if (!imagesDurable && durable && images.length > 0) {
-          toastManager.add({
-            type: "warning",
-            title: "Stashed images were not saved",
-            description:
-              "The prompt was stashed, but browser storage rejected its images. They will be missing if you reload.",
-            data: { hideCopyButton: true },
-          });
-        }
-      } else if (kept.length > 0) {
-        // The entry was restored or deleted before its images finished
-        // encoding, so they have nowhere to land. Say so rather than letting
-        // them evaporate.
+      if (partitionStashAttachments(attachments).droppedNames.length) {
         toastManager.add({
           type: "warning",
-          title: "Stashed images did not attach",
-          description: `That prompt was restored or deleted before ${kept.length} image${kept.length === 1 ? "" : "s"} finished saving. Re-attach ${kept.length === 1 ? "it" : "them"} if you still need ${kept.length === 1 ? "it" : "them"}.`,
-          data: { hideCopyButton: true },
+          title: "These images are too large to stash together. Your draft is unchanged.",
+        });
+        return;
+      }
+      const current = getComposerDraft(composerDraftTarget);
+      if (
+        !current ||
+        current.prompt !== text ||
+        current.images !== original?.images ||
+        current.threadContexts !== original.threadContexts ||
+        pendingImages()
+      ) {
+        toastManager.add({ type: "info", title: "Your draft changed. Stash again when ready." });
+        return;
+      }
+      const result = stashEntryToQueue({
+        id: randomUUID(),
+        createdAt: new Date().toISOString(),
+        prompt,
+        threadContexts: current.threadContexts,
+        attachments,
+        droppedImageNames: [],
+      });
+      if (result.full) {
+        showFullStash();
+        return;
+      }
+      if (!result.written) {
+        toastManager.add({
+          type: "error",
+          title: "Could not stash this prompt",
+          description: "Check browser storage space and retry. Your draft is unchanged.",
+        });
+        return;
+      }
+      if (!result.durable) {
+        toastManager.add({
+          type: "warning",
+          title: "Stashed prompt will not survive a reload",
+          description:
+            "Browser storage is unavailable. This stash is kept in memory for this session.",
         });
       }
+      clearComposerDraftPromptAndImages(composerDraftTarget);
+      if (mountedDraftKey.current === draftKey && promptRef.current === text) {
+        promptRef.current = getComposerDraft(composerDraftTarget)?.prompt ?? "";
+        composerImagesRef.current = [];
+        setComposerCursor(0);
+        setComposerTrigger(null);
+        pulseStashBadge();
+      }
     } finally {
-      // Must clear on every path: a throw that left this set would wedge this
-      // snapshot's ⌘S until the composer remounts.
-      stashInFlightRef.current.delete(snapshotKey);
+      stashInFlightRef.current.delete(draftKey);
     }
   }, [
+    activeThreadId,
     clearComposerDraftPromptAndImages,
     composerDraftTarget,
     composerImagesRef,
-    composerThreadContexts,
-    finalizeStashEntryImages,
+    draftKey,
+    getComposerDraft,
     promptRef,
     pulseStashBadge,
     restoreStashEntry,
@@ -2723,7 +2667,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       // even when the composer is in a state that can't stash.
       event.preventDefault();
       event.stopPropagation();
-      if (isCommandPaletteOpen()) return;
+      if (event.repeat || isCommandPaletteOpen()) return;
       // A pending question owns the composer; the shortcut still opens the stash to look.
       if (pendingUserInputs.length > 0) {
         setIsStashMenuOpen((open) => !open);
@@ -2765,7 +2709,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     // Validation happens synchronously so concurrent pastes see each other:
     // accepted files reserve their attachment slots (via the pending counter)
     // before the first await, keeping the total under the limit.
-    const pendingCount = pendingImageCompressionsRef.current.get(threadId) ?? 0;
+    const pendingCount = pendingImageCompressionsRef.current.get(draftKey) ?? 0;
     let reservedCount = composerImagesRef.current.length + pendingCount;
     const acceptedFiles: File[] = [];
     let error: string | null = null;
@@ -2784,7 +2728,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     setThreadError(threadId, error);
     if (acceptedFiles.length === 0) return;
 
-    pendingImageCompressionsRef.current.set(threadId, pendingCount + acceptedFiles.length);
+    pendingImageCompressionsRef.current.set(draftKey, pendingCount + acceptedFiles.length);
     try {
       const nextImages: ComposerImageAttachment[] = [];
       let compressionError: string | null = null;
@@ -2816,6 +2760,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       } else if (nextImages.length > 1) {
         addComposerImagesToDraft(nextImages);
       }
+      // An oversized paste can finish after the editor switches to a different chat.
+      if (nextImages.length && mountedDraftKey.current !== draftKey) {
+        void saveComposerDraftImages(composerDraftTarget, readFileAsDataUrl);
+      }
       // Only failures are reported here. Success must not pass `null`: by
       // now other work (a failed send, an overlapping paste) may have set a
       // thread error this call knows nothing about, and clearing it would
@@ -2825,11 +2773,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
     } finally {
       const remaining =
-        (pendingImageCompressionsRef.current.get(threadId) ?? 0) - acceptedFiles.length;
+        (pendingImageCompressionsRef.current.get(draftKey) ?? 0) - acceptedFiles.length;
       if (remaining > 0) {
-        pendingImageCompressionsRef.current.set(threadId, remaining);
+        pendingImageCompressionsRef.current.set(draftKey, remaining);
       } else {
-        pendingImageCompressionsRef.current.delete(threadId);
+        pendingImageCompressionsRef.current.delete(draftKey);
       }
     }
   };
@@ -3297,6 +3245,26 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             scheduleComposerCollapseCheck();
           }}
         >
+          {onCancelFreshSession && (
+            <div className="flex items-center justify-between gap-3 rounded-t-[19px] border-b border-border/65 bg-muted/20 px-4 py-2.5">
+              <div role="status" className="min-w-0 text-sm">
+                <div className="font-medium">Your next message starts a fresh session</div>
+                <div className="text-xs text-muted-foreground">
+                  The agent starts without earlier messages. Chat history and files stay here.
+                </div>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isSendBusy}
+                onClick={onCancelFreshSession}
+                aria-label="Cancel fresh session"
+              >
+                Cancel
+              </Button>
+            </div>
+          )}
           {!isComposerCollapsedMobile &&
             (pendingUserInputs.length > 0 ? (
               <div className="rounded-t-[19px] border-b border-border/65 bg-muted/20">
@@ -3632,6 +3600,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 />
               ) : (
                 <ComposerPromptEditor
+                  key={
+                    activePendingProgress
+                      ? [
+                          "answer",
+                          draftKey,
+                          activePendingUserInput?.requestId,
+                          activePendingProgress.activeQuestion?.id,
+                        ].join(":")
+                      : "draft:" + draftKey
+                  }
+                  historyKey={activePendingProgress ? undefined : draftKey}
                   editorRef={composerEditorRef}
                   value={activePendingProgress ? activePendingProgress.customAnswer : prompt}
                   cursor={composerCursor}

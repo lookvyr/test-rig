@@ -101,14 +101,14 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
       if (!highlightedEntry) return;
       event.preventDefault();
       event.stopPropagation();
-      onRestore(highlightedEntry);
+      if (!event.repeat) onRestore(highlightedEntry);
       return;
     }
     if (event.key === "Backspace" && (event.metaKey || event.ctrlKey)) {
       if (!highlightedEntry) return;
       event.preventDefault();
       event.stopPropagation();
-      onDelete(highlightedEntry);
+      if (!event.repeat) onDelete(highlightedEntry);
     }
   });
 

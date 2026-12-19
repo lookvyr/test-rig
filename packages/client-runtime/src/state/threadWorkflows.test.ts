@@ -5,11 +5,17 @@ import {
   ProviderThreadId,
   RunAttemptId,
   RunId,
+  ThreadId,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
-import { canSendThreadFollowUp, deriveThreadQueueWorkflowState } from "./threadWorkflows.ts";
+import {
+  canRunIdleThreadCommand,
+  canSendThreadFollowUp,
+  deriveThreadQueueWorkflowState,
+  resolveLatestForkTarget,
+} from "./threadWorkflows.ts";
 
 // Only steering-relevant fields vary in these projection fixtures.
 function runningProjection(): OrchestrationV2ThreadProjection {
@@ -152,5 +158,87 @@ describe("interactive thread follow-up readiness", () => {
     const state = deriveThreadQueueWorkflowState(compacting);
     expect(state.canPromoteToSteer).toBe(true);
     expect(state.promoteSkipsCompaction).toBe(true);
+  });
+});
+
+describe("idle composer commands", () => {
+  const source = runningProjection();
+  const run = { ...source.runs[0]!, status: "completed" as const };
+  const response = (runId: string, threadId = source.thread.id) =>
+    ({
+      sourceThreadId: threadId,
+      item: {
+        type: "assistant_message",
+        status: "completed",
+        runId: RunId.make(runId),
+        providerThreadId: run.providerThreadId,
+      },
+    }) as unknown as OrchestrationV2ThreadProjection["visibleTurnItems"][number];
+  const idle = {
+    ...source,
+    runs: [run],
+    providerSessions: [],
+    visibleTurnItems: [response(run.id)],
+  };
+  it.each(["preparing", "starting", "running", "waiting", "queued"] as const)(
+    "keeps commands hidden while a %s run exists",
+    (status) => {
+      const projection = { ...idle, runs: [run, { ...run, status, id: RunId.make("active") }] };
+      expect(canRunIdleThreadCommand(projection)).toBe(false);
+      expect(resolveLatestForkTarget(projection)).toBeNull();
+    },
+  );
+  it("rejects absent, incomplete and failed replies", () => {
+    expect(resolveLatestForkTarget(null)).toBeNull();
+    expect(resolveLatestForkTarget(v2Projection)).toBeNull();
+    expect(resolveLatestForkTarget({ ...idle, runs: [{ ...run, status: "failed" }] })).toBeNull();
+    const projected = response(run.id);
+    expect(
+      resolveLatestForkTarget({
+        ...idle,
+        visibleTurnItems: [{ ...projected, item: { ...projected.item, status: "running" } }],
+      }),
+    ).toBeNull();
+  });
+  it("resolves the latest completed reply including its original source", () => {
+    const inherited = response("previous", ThreadId.make("original"));
+    const projection = {
+      ...idle,
+      runs: [...idle.runs, { ...run, id: RunId.make("failed"), status: "failed" as const }],
+      visibleTurnItems: [inherited, ...idle.visibleTurnItems, response("failed")],
+    };
+    expect(resolveLatestForkTarget(projection)).toEqual({
+      sourceThreadId: source.thread.id,
+      runId: run.id,
+    });
+    expect(resolveLatestForkTarget({ ...idle, visibleTurnItems: [inherited] })).toEqual({
+      sourceThreadId: "original",
+      runId: "previous",
+    });
+  });
+  it.each(["native", "portable", "neither"])("honors %s fork capability", (support) => {
+    const session = source.providerSessions[0]!;
+    const projection = {
+      ...idle,
+      providerSessions: [
+        {
+          ...session,
+          capabilities: {
+            ...session.capabilities,
+            threads: {
+              ...session.capabilities.threads,
+              canForkThread: support === "native",
+              canForkFromTurn: support === "native",
+            },
+            identity: { ...session.capabilities.identity, nativeThreadIds: "strong" as const },
+            context: {
+              ...session.capabilities.context,
+              supportsFullThreadHandoff: support === "portable",
+            },
+          },
+        },
+      ],
+    };
+    expect(resolveLatestForkTarget(projection) !== null).toBe(support !== "neither");
   });
 });

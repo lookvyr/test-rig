@@ -3475,6 +3475,7 @@ describe("orchestration v2 fresh sessions", () => {
     options: {
       readonly holdFirstTurn?: boolean;
       readonly withCodex?: boolean;
+      readonly failResume?: boolean;
       readonly responses?: Readonly<Record<number, string>>;
       readonly backgroundWorkRunOrdinals?: ReadonlySet<number>;
     },
@@ -3521,6 +3522,7 @@ describe("orchestration v2 fresh sessions", () => {
             capturedTurns,
             injectedHistory,
             nativeThreadGeneration: generation,
+            failResume: options.failResume === true,
             ...(options.backgroundWorkRunOrdinals === undefined
               ? {}
               : { backgroundWorkRunOrdinals: options.backgroundWorkRunOrdinals }),
@@ -3671,6 +3673,127 @@ describe("orchestration v2 fresh sessions", () => {
           assert.include(delivered, "NEW-ANSWER-TWO");
           assert.notInclude(delivered, "OLD-QUESTION-ONE");
           assert.notInclude(delivered, "OLD-ANSWER-ONE");
+        }),
+    ),
+  );
+
+  it.live("keeps the transcript but only forks the current provider conversation", () =>
+    withFreshThread(
+      "fork-after-fresh",
+      { withCodex: true, responses: { 1: "OLD-ANSWER", 2: "NEW-ANSWER" } },
+      ({ capturedTurns, injectedHistory, send, settle }) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* send("OLD-QUESTION");
+          yield* settle();
+          yield* send("NEW-QUESTION", { fresh: true });
+          const source = yield* settle();
+          assert.lengthOf(source.runs, 2);
+          assert.isTrue(source.runs[1]?.freshContext);
+          assert.isTrue(source.messages.some((message) => message.text.includes("OLD-QUESTION")));
+          const targetThreadId = ThreadId.make("fork-after-fresh:target");
+          yield* orchestrator.dispatch({
+            type: "thread.fork",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("fork-after-fresh:fork"),
+            sourceThreadId: freshThreadId,
+            targetThreadId,
+            sourcePoint: { type: "latest_stable" },
+            title: "Current conversation",
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("fork-after-fresh:dispatch"),
+            threadId: targetThreadId,
+            messageId: MessageId.make("fork-after-fresh:dispatch"),
+            createdBy: "user",
+            creationSource: "web",
+            text: "Repeat the current answer.",
+            modelSelection: CODEX_MODEL_SELECTION,
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+          });
+          const target = yield* waitForIdle(targetThreadId);
+          const delivered = yield* encodeJson([
+            (yield* Ref.get(capturedTurns)).find((turn) => turn.threadId === targetThreadId),
+            yield* Ref.get(injectedHistory),
+            target.contextHandoffs,
+          ]);
+          assert.include(delivered, "NEW-ANSWER");
+          assert.notInclude(delivered, "OLD-QUESTION");
+          assert.notInclude(delivered, "OLD-ANSWER");
+
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("fork-after-fresh:clear-in-fork"),
+            threadId: targetThreadId,
+            messageId: MessageId.make("fork-after-fresh:clear-in-fork"),
+            createdBy: "user",
+            creationSource: "web",
+            text: "Fresh fork content.",
+            freshContext: true,
+            modelSelection: CODEX_MODEL_SELECTION,
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* waitForIdle(targetThreadId);
+          yield* orchestrator.dispatch({
+            type: "thread.merge_back",
+            commandId: CommandId.make("fork-after-fresh:merge"),
+            sourceThreadId: targetThreadId,
+            targetThreadId: freshThreadId,
+            sourcePoint: { type: "latest_stable" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* send("consume");
+          const merged = yield* settle();
+          const delta = merged.contextHandoffs.find(
+            (item) => item.strategy === "fork_delta_summary",
+          );
+          assert.include(delta?.summaryText ?? "", "Fresh fork content.");
+          assert.notInclude(delta?.summaryText ?? "", "Repeat the current answer.");
+        }),
+    ),
+  );
+
+  it.live("limits failed native resume recovery to turns after /clear", () =>
+    withFreshThread(
+      "resume-after-fresh",
+      { failResume: true, responses: { 1: "OLD-ANSWER", 2: "NEW-ANSWER" } },
+      ({ capturedTurns, injectedHistory, send, settle }) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* send("OLD-QUESTION");
+          yield* settle();
+          yield* send("NEW-QUESTION", { fresh: true });
+          const source = yield* settle();
+          const sessionId = source.providerThreads.find(
+            (thread) => thread.id === source.thread.activeProviderThreadId,
+          )?.providerSessionId;
+          assert.isOk(sessionId);
+          yield* orchestrator.dispatch({
+            type: "provider-session.detach",
+            commandId: CommandId.make("resume-after-fresh:detach"),
+            threadId: freshThreadId,
+            providerSessionId: sessionId!,
+          });
+          yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+          yield* send("three");
+          const resumed = yield* settle();
+          assert.deepEqual(
+            resumed.contextHandoffs.map((handoff) => handoff.coveredRunOrdinals),
+            [{ from: 2, to: 2 }],
+          );
+          const delivered = yield* encodeJson([
+            turnFor(yield* Ref.get(capturedTurns), "three"),
+            yield* Ref.get(injectedHistory),
+            resumed.contextHandoffs,
+          ]);
+          assert.include(delivered, "NEW-ANSWER");
+          assert.notInclude(delivered, "OLD-QUESTION");
+          assert.notInclude(delivered, "OLD-ANSWER");
         }),
     ),
   );

@@ -18,8 +18,8 @@ const PROMPT_STASH_STORAGE_VERSION = 2;
 export const MAX_STASH_ENTRIES = 20;
 /**
  * Budget for an entry's serialized attachment payload. localStorage is a
- * ~5MB origin-wide quota shared with the composer draft store, so oversized
- * images are dropped (tracked in `droppedImageNames`) rather than persisted.
+ * ~5MB origin-wide quota shared with the composer draft store. Entries that
+ * cannot fit all images stay in the draft.
  *
  * Sized to hold two images at the per-image compression budget
  * (`MAX_STASH_IMAGE_DATA_URL_CHARS`) so a typical before/after screenshot
@@ -48,12 +48,7 @@ const StashEntrySchema = Schema.Struct({
    * existed decode without it.
    */
   unreadableImageNames: Schema.optionalKey(Schema.Array(Schema.String)),
-  /**
-   * Images still being encoded when the entry was written. The entry is
-   * persisted before its images so a crash mid-encode cannot lose the prompt;
-   * this field lets the UI show "N images still saving" until
-   * `finalizeEntryImages` lands, and flags entries orphaned by a reload.
-   */
+  /** Earlier versions wrote text before images. Recover that text after a crash. */
   pendingImageCount: Schema.optionalKey(Schema.Number),
 });
 export type PromptStashEntry = typeof StashEntrySchema.Type;
@@ -173,124 +168,76 @@ function persistEntries(entries: ReadonlyArray<PromptStashEntry>): {
   }
 }
 
-/** Reads the persisted queue, settling stale pending counts. */
+// An unreadable snapshot is different from an empty stash. Never replace an unknown
+// list with the entries this window remembers.
 function readPersistedEntries(): ReadonlyArray<PromptStashEntry> | null {
   try {
     const raw = baseStashStorage.getItem(PROMPT_STASH_STORAGE_KEY);
-    if (typeof raw !== "string" || raw.length === 0) return null;
-    const parsed: unknown = JSON.parse(raw);
-    const state = (parsed as { state?: unknown } | null)?.state;
-    if (!state) return null;
-    return clearOrphanedPendingImages(decodePersistedPromptStashState(state).entries);
+    if (raw === null || raw === "") return [];
+    if (typeof raw !== "string") return null;
+    const parsed = JSON.parse(raw) as { version?: unknown; state?: unknown };
+    if (parsed.version !== PROMPT_STASH_STORAGE_VERSION) return null;
+    return clearOrphanedPendingImages(decodePersistedPromptStashState(parsed.state).entries);
   } catch {
     return null;
   }
 }
 
-/** Starts each write from storage so entries other tabs stashed or took are not overwritten. */
-function latestEntries(memory: ReadonlyArray<PromptStashEntry>): ReadonlyArray<PromptStashEntry> {
-  const stored = readPersistedEntries();
-  if (!stored) return memory;
-  const memoryById = new Map(memory.map((entry) => [entry.id, entry]));
-  return stored.map((entry) => memoryById.get(entry.id) ?? entry);
-}
-
 interface PromptStashStoreState {
   entries: ReadonlyArray<PromptStashEntry>;
-  /**
-   * Prepends an entry to the queue, evicting the oldest entry past the cap.
-   * Returns the evicted entry (for messaging) if any.
-   */
-  stashEntry: (entry: PromptStashEntry) => {
-    evicted: PromptStashEntry | null;
-    /** False when the write failed outright (e.g. quota); nothing was kept. */
-    written: boolean;
-    /**
-     * False when the write will not survive a reload: either it failed, or it
-     * landed only in the in-memory fallback because localStorage is blocked.
-     */
-    durable: boolean;
-  };
-  /**
-   * Removes and returns an entry from the queue (restore + delete).
-   * `durable` is false when the removal could not be persisted, meaning a
-   * reload would resurrect the entry.
-   */
+  refresh: () => ReadonlyArray<PromptStashEntry> | null;
+  stashEntry: (entry: PromptStashEntry) => { full: boolean; written: boolean; durable: boolean };
   takeEntry: (entryId: string) => { entry: PromptStashEntry | null; durable: boolean };
-  /**
-   * Attaches the encoded images to an entry written earlier by `stashEntry`,
-   * clearing its pending count. Returns attached=false when the entry is gone
-   * (restored or deleted while encoding was still running) so the caller can
-   * tell the user their images did not make it.
-   */
-  finalizeEntryImages: (
-    entryId: string,
-    images: {
-      attachments: ReadonlyArray<PersistedComposerImageAttachment>;
-      droppedImageNames: ReadonlyArray<string>;
-      unreadableImageNames: ReadonlyArray<string>;
-    },
-  ) => { attached: boolean; durable: boolean };
 }
 
-export const usePromptStashStore = create<PromptStashStoreState>()((set, get) => ({
+export const usePromptStashStore = create<PromptStashStoreState>()((set) => ({
   entries: [],
+  refresh: () => {
+    const entries = readPersistedEntries();
+    if (entries) set({ entries });
+    return entries;
+  },
   stashEntry: (entry) => {
-    const nextEntries = [entry, ...latestEntries(get().entries)];
-    const evicted = nextEntries.length > MAX_STASH_ENTRIES ? (nextEntries.pop() ?? null) : null;
-    const { written, durable } = persistEntries(nextEntries);
-    // A rejected write must not leave the entry visible either: the caller
-    // keeps the composer intact on failure, so a stashed copy would
-    // duplicate the prompt. Eviction likewise only sticks on success.
-    if (!written) {
-      return { evicted: null, written: false, durable: false };
+    const entries = readPersistedEntries();
+    if (!entries) return { full: false, written: false, durable: false };
+    if (entries.length >= MAX_STASH_ENTRIES) {
+      set({ entries });
+      return { full: true, written: false, durable: false };
     }
-    set(() => ({ entries: nextEntries }));
-    return { evicted, written: true, durable };
+    const nextEntries = [entry, ...entries];
+    const result = persistEntries(nextEntries);
+    if (result.written) set({ entries: nextEntries });
+    return { full: false, ...result };
   },
   takeEntry: (entryId) => {
-    const entries = latestEntries(get().entries);
-    const entry = entries.find((candidate) => candidate.id === entryId) ?? null;
-    if (!entry) return { entry: null, durable: true };
+    const entries = readPersistedEntries();
+    if (!entries) return { entry: null, durable: false };
+    const entry = entries.find((candidate) => candidate.id === entryId);
+    if (!entry) {
+      set({ entries });
+      return { entry: null, durable: true };
+    }
     const nextEntries = entries.filter((candidate) => candidate.id !== entryId);
-    const { durable } = persistEntries(nextEntries);
-    set(() => ({ entries: nextEntries }));
+    const { written, durable } = persistEntries(nextEntries);
+    if (!written) return { entry: null, durable: false };
+    set({ entries: nextEntries });
     return { entry, durable };
-  },
-  finalizeEntryImages: (entryId, images) => {
-    const entries = latestEntries(get().entries);
-    const index = entries.findIndex((candidate) => candidate.id === entryId);
-    const existing = index === -1 ? undefined : entries[index];
-    // Restored or deleted mid-encode: nothing to attach to.
-    if (!existing) return { attached: false, durable: true };
-    const nextEntries = [...entries];
-    nextEntries[index] = {
-      ...existing,
-      attachments: images.attachments,
-      droppedImageNames: images.droppedImageNames,
-      unreadableImageNames: images.unreadableImageNames,
-      pendingImageCount: 0,
-    };
-    const { durable } = persistEntries(nextEntries);
-    set(() => ({ entries: nextEntries }));
-    return { attached: true, durable };
   },
 }));
 
-// Hydrate once at startup. Writes re-read storage first (latestEntries), so a
-// second tab's stash or restore is not overwritten; there is no live
-// storage-event syncing, so another tab's change shows on the next write.
-{
-  try {
-    baseStashStorage.removeItem(LEGACY_PROMPT_STASH_STORAGE_KEY);
-  } catch {
-    // Purging the v1 payload is best-effort; a storage policy that rejects
-    // the delete must not take down module init.
-  }
-  const persisted = readPersistedEntries();
-  if (persisted) {
-    usePromptStashStore.setState({ entries: persisted });
-  }
+try {
+  baseStashStorage.removeItem(LEGACY_PROMPT_STASH_STORAGE_KEY);
+} catch {
+  // A storage policy that rejects deletion must not take down module init.
+}
+usePromptStashStore.getState().refresh();
+
+if (storageIsDurable && typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key === PROMPT_STASH_STORAGE_KEY || event.key === null) {
+      usePromptStashStore.getState().refresh();
+    }
+  });
 }
 
 /**

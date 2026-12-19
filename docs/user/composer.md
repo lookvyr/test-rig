@@ -132,6 +132,18 @@ A structured question can be collapsed while you read the conversation. Expand
 it to answer. If its provider process can no longer accept an answer, the
 controls explain that it cannot resume instead of offering an unusable submission.
 
+## Start fresh in a chat
+
+In an idle chat, choose `/clear` from the slash menu or send that command by
+itself. A banner confirms that your next message will start a new provider
+session. Choose **Cancel** to keep the current session. Switching chats keeps
+the banner with its chat until you send, cancel, or reload the app.
+
+Earlier messages remain readable and files stay in place. The agent starts
+without the prior conversation, including when you switch providers. Anything
+you attach or quote in the new message still goes to the agent. A failed send
+leaves the banner in place so you can retry or cancel.
+
 ## Context compaction
 
 A fork can run `/compact` as its first message when it inherits conversation
@@ -274,6 +286,15 @@ that closes after each selection.
 
 ## Drafts and stashes
 
+Use **Cmd+Z** on macOS or **Ctrl+Z** elsewhere to undo an edit. When you
+switch chats, Test Rig keeps a limited undo and redo history for the 20 most
+recent drafts in this window. Answering an agent's question uses a separate
+editor. Reloading restores saved drafts and starts a new undo history.
+
+If a send fails while you're writing another message, your new draft stays in
+place. Send or stash it, then choose **Restore** in the notification to recover
+the unsent message. Keep the notification open until you're ready to restore.
+
 With an empty composer, press **Up Arrow** to recall your most recent sent prompt.
 This prepares an editable draft; it does not change the earlier message.
 
@@ -288,12 +309,19 @@ it in the sidebar. The marker disappears when you return to that thread or clear
 its composer. Changing a model or another thread setting alone does not mark a
 thread as having an unsent draft.
 
-Press **Cmd+S** on macOS or **Ctrl+S** elsewhere to stash the current prompt and
-images, including chat references. With an empty composer and exactly one ready stashed prompt, press the
-shortcut again to restore it directly. If there are several entries or images
-are still being prepared, the shortcut opens the stash menu. While the agent is
-waiting on your answer to a question, the shortcut opens the stash to look
-without stashing.
+Press **Cmd+S** on macOS or **Ctrl+S** elsewhere to stash the current prompt,
+images and chat references. The stash holds 20 prompts. At capacity your draft
+stays in place. Delete or restore an entry to make room. If a pasted image is
+still processing, wait for its thumbnail and try again.
+
+With an empty composer and one saved prompt, press the shortcut again to
+restore it. With several prompts the shortcut opens the stash menu. You can
+look through the stash while answering an agent's question. Finish the answer
+before stashing or restoring a prompt.
+
+If an image is too large or the browser cannot save the complete prompt, the
+draft stays in place. Restoring appends to your draft and keeps the selected
+model. If the draft cannot be saved, the prompt stays in the stash.
 
 Stashed prompts sit behind the **Stash** tab on the composer's top edge, which
 shows the count and briefly highlights when you stash. Select it to open the
@@ -301,8 +329,11 @@ stash above the composer: navigate with the arrow keys, restore with Enter, and
 delete an entry with **Cmd+Backspace** (**Ctrl+Backspace** elsewhere) or its
 **×** button. Escape, the stash header, or a click outside closes it. A prompt that ends
 in a file, skill, or chat chip restores with that chip intact. Stashes made in
-another window are kept when you stash or restore here. Custom keybindings for
+another window appear here automatically. Custom keybindings for
 the stash action also use this behavior.
+
+Choose **Undo** in the deletion notification to return a prompt to the stash.
+If the stash filled up again, make room and choose **Undo** again.
 
 ## Moving between turns
 
@@ -335,6 +366,10 @@ Tool details show the input, status, and command exit code when available. Raw
 tool output is omitted from the conversation details.
 
 ## Continue from an earlier response
+
+In an idle chat, choose `/fork` from the slash menu to continue from the latest
+completed reply in a new chat. Your draft and attachments stay in the original.
+The shortcut appears when there is a reply you can fork from.
 
 Choose **Fork from this response** to start a separate conversation from an
 earlier response. The fork opens with history through that response; later turns
