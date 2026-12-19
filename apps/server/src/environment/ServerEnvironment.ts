@@ -139,6 +139,7 @@ export const make = Effect.gen(function* () {
       orchestrationProtocolVersion: 2,
       repositoryIdentity: true,
       connectionProbe: true,
+      freshContext: true,
       threadSettlement: true,
       threadAutoSettleOptOut: true,
       threadSnooze: true,

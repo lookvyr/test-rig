@@ -29,6 +29,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
+import { conversationSinceBoundary } from "./contextBoundary.ts";
 import {
   DEFAULT_HANDOFF_TOKEN_CAP,
   handoffTokenCapConfig,
@@ -832,6 +833,12 @@ export const layer: Layer.Layer<
           type: "provider_resume_fallback",
         });
         const createdAt = yield* DateTime.now;
+        // Native resume can fail after /clear. Rebuild only the current conversation.
+        const history = conversationSinceBoundary({
+          runs: projection.runs,
+          providerThreads: projection.providerThreads,
+          turnItems: yield* projectionStore.getTurnStartHistory(input.threadId),
+        });
         const handoff = yield* contextHandoffService.prepareProviderHandoff({
           threadId: projection.thread.id,
           targetRunId: run.id,
@@ -840,10 +847,13 @@ export const layer: Layer.Layer<
           toProviderThreadId: providerThread.id,
           fromProviderInstanceId: providerThread.providerInstanceId,
           toProviderInstanceId: run.providerInstanceId,
-          coveredRunOrdinals: { from: 1, to: Math.max(1, run.ordinal - 1) },
+          coveredRunOrdinals: {
+            from: Math.max(1, history.boundary),
+            to: Math.max(1, history.boundary, run.ordinal - 1),
+          },
           strategy: "full_thread_summary",
           runs: projection.runs,
-          items: (yield* projectionStore.getTurnStartHistory(input.threadId)).filter(
+          items: history.turnItems.filter(
             (item) =>
               item.runId === null ||
               projection.runs.some(
