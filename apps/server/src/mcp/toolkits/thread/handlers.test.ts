@@ -121,6 +121,12 @@ function organizeFixture(
             messages: [{ id: messageId, text: "a".repeat(999) + "🇫🇷" }],
           } as never);
         },
+        submitRunOutput: (input) =>
+          Effect.sync(() => {
+            expect(input.threadId).toBe(caller.id);
+            expect(input.json).toBe('{"ok":true}');
+            return { runId: caller.activeRunId! };
+          }),
         dispatch: (command) =>
           Effect.sync(() => {
             commands.push(command);
@@ -430,4 +436,12 @@ it.effect(
         { type: "queued-run.cancel", threadId: targetId, runId },
       ]);
     }),
+);
+
+it.effect("accepts a structured result only on the caller even if a target is supplied", () =>
+  Effect.gen(function* () {
+    const { handle, caller } = yield* organizeFixture("other");
+    const supplied = { json: '{"ok":true}', threadId: "thread:other" };
+    expect(yield* handle("t3_submit_output", supplied)).toEqual({ runId: caller.activeRunId });
+  }),
 );

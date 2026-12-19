@@ -239,6 +239,8 @@ function threadManagementFailure(error: unknown): OrchestratorMcpFailure {
       return failure("thread_not_found", error.message);
     case "ThreadManagementRunNotFoundError":
       return failure("run_not_found", error.message);
+    case "ThreadManagementRunOutputRejectedError":
+      return failure("invalid_request", error.message);
     case "ThreadManagementThreadArchivedError":
     case "ThreadManagementNoSteerableRunError":
       return failure("thread_not_sendable", error.message);
@@ -2935,6 +2937,7 @@ const make = Effect.gen(function* () {
             attachments: [],
             mode,
             ...(input.freshContext === true ? { freshContext: true } : {}),
+            ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
             createdBy: "agent",
             creationSource: "mcp",
           })
@@ -2977,6 +2980,7 @@ const make = Effect.gen(function* () {
             threadId: input.threadId,
             ...(input.runId === undefined ? {} : { runId: input.runId }),
             timeoutMs,
+            ...(input.untilOutput === true ? { untilOutput: true } : {}),
             ...(input.untilDelegatedWorkSettled === true
               ? { untilDelegatedWorkSettled: true }
               : {}),
@@ -3018,6 +3022,7 @@ const make = Effect.gen(function* () {
           runId: result.run?.id ?? null,
           status,
           timedOut: result.timedOut,
+          ...(result.run?.output === undefined ? {} : { output: result.run.output.value }),
           ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
           ...(result.resultRun === undefined
             ? {}

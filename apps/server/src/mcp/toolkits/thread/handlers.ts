@@ -1,3 +1,5 @@
+import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
+import { withDispatchModeLimit } from "../../dispatchAccess.ts";
 import {
   sameThreadGroup,
   type CommandId,
@@ -350,6 +352,28 @@ export const ThreadToolkitHandlersLive = ThreadToolkit.toLayer({
         })
         .pipe(Effect.mapError(dispatchFailure));
       return { sequence: result.sequence };
+    }),
+  t3_submit_output: (input) =>
+    Effect.gen(function* () {
+      const { scope, threads, caller } = yield* readMutationCaller();
+      return yield* threads
+        .submitRunOutput({
+          threadId: scope.threadId,
+          commandId: yield* newCommandId(),
+          json: input.json,
+        })
+        .pipe(
+          withDispatchModeLimit(scope, caller),
+          Effect.mapError((error) =>
+            error._tag === "ThreadManagementRunOutputRejectedError"
+              ? new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  // The agent wrote the value, so it is told what in it did not fit.
+                  message: rejectionText(error),
+                })
+              : unavailable(),
+          ),
+        );
     }),
   t3_queue: (input) =>
     Effect.gen(function* () {

@@ -1,3 +1,4 @@
+import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import {
@@ -1325,12 +1326,17 @@ export const layer: Layer.Layer<
                 .filter((part) => part !== "")
                 .join("\n\n");
           // A note continuation has no turn to resume; its text is the prompt.
+          const question = context === "" ? userText : `${context}\n\nUser message:\n${userText}`;
+          const prompt =
+            run.outputSchema === undefined || compact || goalCommand || isProviderCommand(message)
+              ? question
+              : question + "\n\n" + outputInstructions(run.outputSchema);
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
           yield* start({
             ...(noteContinuation ? promptedInput : turnInput),
             message: {
               ...turnInput.message,
-              text: context === "" ? userText : `${context}\n\nUser message:\n${userText}`,
+              text: prompt,
             },
           }).pipe(
             // A pending marker would make the next turn abandon this native

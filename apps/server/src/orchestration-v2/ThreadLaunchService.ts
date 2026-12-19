@@ -64,6 +64,8 @@ import * as ThreadManagement from "./ThreadManagementService.ts";
 export type ThreadLaunchWorkspaceStrategy = OrchestrationV2ThreadLaunchWorkspaceStrategy;
 
 export interface ThreadLaunchInitialMessage {
+  /** Ask the first run for a result as data matching this JSON Schema. */
+  readonly outputSchema?: Readonly<Record<string, Schema.Json>> | undefined;
   readonly messageId?: MessageId | undefined;
   readonly scheduledTaskId?: ScheduledTaskId | undefined;
   readonly senderThreadId?: ThreadId | undefined;
@@ -1061,6 +1063,9 @@ const make = Effect.gen(function* () {
               threadId,
               messageId,
               text: input.initialMessage.text,
+              ...(input.initialMessage.outputSchema === undefined
+                ? {}
+                : { outputSchema: input.initialMessage.outputSchema }),
               ...(input.initialMessage.scheduledTaskId === undefined
                 ? {}
                 : { scheduledTaskId: input.initialMessage.scheduledTaskId }),
@@ -1170,7 +1175,13 @@ const make = Effect.gen(function* () {
         runSetupScript: run.workspacePreparationRunSetupScript,
         ...(message === undefined
           ? {}
-          : { initialMessage: { text: message.text, attachments: message.attachments } }),
+          : {
+              initialMessage: {
+                text: message.text,
+                attachments: message.attachments,
+                ...(run.outputSchema === undefined ? {} : { outputSchema: run.outputSchema }),
+              },
+            }),
         createdBy: thread.createdBy,
         creationSource: thread.creationSource,
       };

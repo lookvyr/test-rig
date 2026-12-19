@@ -258,6 +258,18 @@ const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
 
+const SubmitOutputTool = Tool.make("t3_submit_output", {
+  ...commandTool,
+  description:
+    "When the turn asks for a structured result, submit JSON text matching the requested schema. Correct any validation errors and try again.",
+  // Stored on the run, which every client of the thread holds.
+  parameters: Schema.Struct({ json: Schema.String.check(Schema.isMaxLength(200000)) }),
+  success: Schema.Struct({ runId: RunId }),
+})
+  // It writes only the caller's own run, so a read-only or plan-mode agent can still answer.
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -265,6 +277,7 @@ export const ThreadToolkit = Toolkit.make(
   ThreadConfigureTool,
   PendingRequestTool,
   ThreadOrganizeTool,
+  SubmitOutputTool,
   ThreadGroupTool,
   QueueTool,
 );

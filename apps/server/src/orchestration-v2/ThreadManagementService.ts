@@ -1,3 +1,6 @@
+import * as Result from "effect/Result";
+import { checkOutput, outputRequestProblem } from "./runOutput.ts";
+import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import { makePrepareScratchWorkspace } from "../orchestration/ScratchWorkspace.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import type {
@@ -41,7 +44,11 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as Orchestrator from "./Orchestrator.ts";
-import { latestRestartContinuation, neverStarted } from "./RestartBackgroundNote.ts";
+import {
+  latestRestartContinuation,
+  neverStarted,
+  cancelledBeforeStart,
+} from "./RestartBackgroundNote.ts";
 import { latestUnheldRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { delegatedTaskProgress } from "./SubagentProjection.ts";
@@ -128,6 +135,8 @@ export interface ThreadManagementSendInput {
   readonly mode: ThreadManagementSendMode;
   /** Start a new provider session without earlier context. Never steers: it queues instead. */
   readonly freshContext?: boolean;
+  /** Ask the run for a result as data matching this JSON Schema; it is queued, never steered. */
+  readonly outputSchema?: Readonly<Record<string, Schema.Json>>;
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
 }
@@ -154,6 +163,11 @@ export interface ThreadManagementWaitInput {
   readonly untilDelegatedWorkSettled?: boolean;
   /** Internal scheduler signal that a queued run started or its message was promoted. */
   readonly untilStarted?: boolean;
+  /**
+   * Also wait until the run has the result it was asked for. A turn may end without one while
+   * its agent waits to be woken, and submit it from a later turn.
+   */
+  readonly untilOutput?: boolean;
 }
 
 export interface ThreadManagementWaitResult {
@@ -216,6 +230,20 @@ export class ThreadManagementThreadArchivedError extends Schema.TaggedError<Thre
 ) {
   override get message(): string {
     return `Thread ${this.threadId} is archived and cannot receive messages.`;
+  }
+}
+
+export class ThreadManagementRunOutputRejectedError extends Schema.TaggedError<ThreadManagementRunOutputRejectedError>()(
+  "ThreadManagementRunOutputRejectedError",
+  {
+    threadId: ThreadId,
+    /** One of a few fixed sentences. What a submission got wrong is in `cause`. */
+    problem: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return this.problem;
   }
 }
 
@@ -307,6 +335,7 @@ export const ThreadManagementError = Schema.Union([
   ThreadManagementThreadNotFoundError,
   ThreadManagementRunNotFoundError,
   ThreadManagementThreadArchivedError,
+  ThreadManagementRunOutputRejectedError,
   ThreadManagementNoSteerableRunError,
   ThreadManagementThreadNotInterruptibleError,
   ThreadManagementProjectionLoadError,
@@ -376,6 +405,12 @@ export interface ThreadManagementServiceShape {
   readonly sendToThread: (
     input: ThreadManagementSendInput,
   ) => Effect.Effect<ThreadManagementSendResult, ThreadManagementFailure>;
+  /** Stores what the thread's running turn returns, once it fits the schema that turn declared. */
+  readonly submitRunOutput: (input: {
+    readonly threadId: ThreadId;
+    readonly commandId: CommandId;
+    readonly json: string;
+  }) => Effect.Effect<{ readonly runId: RunId }, ThreadManagementFailure>;
   readonly waitForThread: (
     input: ThreadManagementWaitInput,
   ) => Effect.Effect<ThreadManagementWaitResult, ThreadManagementError>;
@@ -698,6 +733,7 @@ const make = Effect.gen(function* () {
         attachments: input.attachments,
         ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
         ...(input.freshContext === true ? { freshContext: true } : {}),
+        ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
         dispatchMode: { type: "start_immediately" },
         createdBy: input.createdBy,
         creationSource: input.creationSource,
@@ -714,9 +750,20 @@ const make = Effect.gen(function* () {
               });
             }
 
-            // A fresh send never joins a running turn: it waits behind it instead.
+            const schemaProblem =
+              input.outputSchema === undefined
+                ? null
+                : outputRequestProblem(input.outputSchema, input);
+            if (schemaProblem !== null) {
+              return yield* new ThreadManagementRunOutputRejectedError({
+                threadId: input.threadId,
+                problem: schemaProblem,
+              });
+            }
             const mode =
-              input.freshContext === true && input.mode !== "queue" ? "queue" : input.mode;
+              input.freshContext === true || input.outputSchema !== undefined
+                ? "queue"
+                : input.mode;
             const steerableRun = latestSteerableRun(target);
             let dispatchMode: Extract<
               OrchestrationV2Command,
@@ -783,6 +830,73 @@ const make = Effect.gen(function* () {
               : "steered";
       return { dispatch, projection, message, run, turnItem, delivery };
     });
+
+  const submitRunOutput: ThreadManagementServiceShape["submitRunOutput"] = Effect.fn(
+    "ThreadManagementService.submitRunOutput",
+  )(function* (input) {
+    const records = yield* orchestrator.getThreadRecords(input.threadId, ["runs"]);
+    // A retry of a submission already taken answers for the run it went to, which a run asked for
+    // a result since may have followed. Replaying the receipt ignores the command's run and value.
+    const anyRun = records.runs[0];
+    if (anyRun !== undefined) {
+      const replay = yield* orchestrator.getCommandResult({
+        type: "run.output.submit",
+        threadId: input.threadId,
+        commandId: input.commandId,
+        runId: anyRun.id,
+        value: null,
+      });
+      if (Option.isSome(replay)) {
+        const runId = replay.value.storedEvents.find(
+          ({ event }) => event.type === "run.output-submitted",
+        )?.event.runId;
+        if (runId !== undefined) return { runId };
+      }
+    }
+    const active = latestActiveRun(records);
+    // A turn that ended without its result still owes it: the agent may have ended it to wait
+    // for something, and answer from the turn that woke it. Only the newest started run asked for
+    // one can owe it, and only while the agent's conversation still reaches it.
+    const asked = records.runs
+      .filter(
+        (candidate) =>
+          candidate.outputSchema !== undefined &&
+          candidate.status !== "queued" &&
+          !cancelledBeforeStart(candidate),
+      )
+      .toSorted((left, right) => right.ordinal - left.ordinal)[0];
+    const owing = asked?.status === "completed" && asked.output === undefined ? asked : undefined;
+    const forgotten =
+      owing !== undefined &&
+      records.runs.some((later) => later.freshContext === true && later.ordinal > owing.ordinal) &&
+      contextBoundaryOrdinal(
+        yield* orchestrator.getThreadRecords(input.threadId, ["runs", "turnItems"]),
+      ) > owing.ordinal;
+    const owed = forgotten ? undefined : owing;
+    const run = active?.outputSchema !== undefined ? active : owed;
+    if (active === undefined || run?.outputSchema === undefined) {
+      return yield* new ThreadManagementRunOutputRejectedError({
+        threadId: input.threadId,
+        problem: "This turn was not asked for a result. Reply in your message instead.",
+      });
+    }
+    const checked = yield* checkOutput(run.outputSchema, input.json);
+    if (Result.isFailure(checked)) {
+      return yield* new ThreadManagementRunOutputRejectedError({
+        threadId: input.threadId,
+        problem: checked.failure.problem,
+        ...(checked.failure.cause === undefined ? {} : { cause: checked.failure.cause }),
+      });
+    }
+    yield* dispatch({
+      type: "run.output.submit",
+      commandId: input.commandId,
+      threadId: input.threadId,
+      runId: run.id,
+      value: checked.success,
+    });
+    return { runId: run.id };
+  });
 
   const waitForThread: ThreadManagementServiceShape["waitForThread"] = Effect.fn(
     "ThreadManagementService.waitForThread",
@@ -865,7 +979,14 @@ const make = Effect.gen(function* () {
         run,
         pending,
         settled:
-          (isTerminalRunStatus(run.status) && !pending) ||
+          (isTerminalRunStatus(run.status) &&
+            !pending &&
+            !(
+              input.untilOutput === true &&
+              run.status === "completed" &&
+              run.outputSchema !== undefined &&
+              run.output === undefined
+            )) ||
           (input.untilStarted === true && run.status !== "queued"),
       };
     });
@@ -993,6 +1114,7 @@ const make = Effect.gen(function* () {
           [
             "run.updated",
             "thread.deleted",
+            ...(input.untilOutput === true ? (["run.output-submitted"] as const) : []),
             // What delegated work reads besides runs: tasks and their
             // deliveries, and a provider thread's background tasks.
             ...(untilDelegatedWorkSettled
@@ -1243,6 +1365,7 @@ const make = Effect.gen(function* () {
     getThreadShell: orchestrator.getThreadShell,
     listProjectThreads,
     sendToThread,
+    submitRunOutput,
     waitForThread,
     settleAfterRun,
     settleThread,

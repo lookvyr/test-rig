@@ -1,3 +1,4 @@
+import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import { provideDispatchModeLimit } from "../../../orchestration-v2/DispatchModeLimit.ts";
 import { withDispatchModeLimit } from "../../dispatchAccess.ts";
 import {
@@ -105,6 +106,18 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
           : yield* requestCommandId(scope.threadId, "launch", input.clientRequestId);
       const threadId = ThreadId.make(commandId);
       const messageId = MessageId.make(commandId);
+      const schemaProblem =
+        input.outputSchema === undefined
+          ? null
+          : outputRequestProblem(input.outputSchema, {
+              text: input.message ?? "",
+              attachments: input.attachments,
+            });
+      if (schemaProblem !== null || (input.outputSchema !== undefined && !input.message?.trim()))
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: schemaProblem ?? "outputSchema needs a message that asks for the result.",
+        });
       const requested = input.attachments ?? [];
       if (input.generateTitle === true && !input.message?.trim() && requested.length === 0)
         return yield* new OrchestratorMcpFailure({
@@ -231,6 +244,7 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
                 messageId,
                 senderThreadId: scope.threadId,
                 text: input.message ?? "",
+                ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
                 attachments,
               },
             }),
