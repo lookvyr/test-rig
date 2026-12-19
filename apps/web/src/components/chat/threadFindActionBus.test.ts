@@ -30,6 +30,15 @@ it("delivers once to the exact environment and thread, now or after navigation",
   expect(takeThreadFindQuery("other")).toBeNull();
 });
 
+it("reveals a complete phrase when its first word is also elsewhere in the message", () => {
+  expect(
+    findForMessageMatch(
+      { snippet: "…connection retries and Connection Timeout", messageId: "m" },
+      "connection timeout",
+    ),
+  ).toEqual({ query: "Connection Timeout", messageId: "m" });
+});
+
 it("chooses a literal snippet word for indexed multiword and accent matches", () => {
   expect(
     findForMessageMatch({ snippet: "Café refreshes the sidebar", messageId: "m" }, "sidebar cafe"),

@@ -5,13 +5,17 @@ with active work shown as cards and settled threads as compact rows.
 
 ## Header and footer
 
-The row under the app name holds thread search, then three buttons: **Filter by
-project**, **New project**, and **New thread**. Choose a project from the filter
-to show only its threads; the button then shows that project's icon and stays
-highlighted. Choose **All projects** in the same menu to clear the filter. Each
-project in the menu has an actions button for its name, grouping rule, and
-removal. **Settings → Projects** offers the same controls along with the
-project's new-thread defaults and actions.
+Use **Filter by project** beside the search box to choose one or more projects.
+The filter applies to threads, section counts and search results, including older
+settled threads. The button shows the selected project’s icon or the number of
+selected projects. The sidebar remembers your selection on this device. Choose
+**All projects** to clear it.
+
+When you select one project, **New thread** starts a draft there even if you’re
+reading a different project’s thread. With multiple projects selected, you’ll
+get a project chooser. Each project in the filter has an actions button for its
+name, grouping rule and removal. **Settings → Projects** also includes the
+project’s new-thread defaults.
 
 In the desktop app, back and forward arrows next to the app name move through the
 pages you have visited, like a browser. They are dimmed when there is nowhere to
@@ -21,6 +25,19 @@ elsewhere, do the same in both web and desktop.
 The bottom of the sidebar has icon buttons for **Settings** and **Pull
 requests**. A provider update notice appears to their right when one is
 available.
+
+## Search threads
+
+Search by title, branch, project, linked pull request or message text. If you
+use several environments, you can also search by environment name. Search
+includes collapsed sections. Message matches show a snippet labeled **You** or
+**Agent**. Selecting a snippet opens **Find in thread** at that message.
+
+Use **↑** and **↓** to highlight a result and **Enter** to open it. The query
+stays in the sidebar so you can check other results. Right-click a result or
+press **Shift+F10** to open its actions without switching threads. Drag a result
+into the composer to mention that thread. Press **Escape** in the search box or
+use **Clear thread search** to return to the list.
 
 ## Sections
 
@@ -180,10 +197,13 @@ from you before snoozing.
 its history. Open **Settings → Archive** to unarchive it. Archive is separate
 from settling or deleting a thread.
 
+In **Settings → Archive**, search archived threads by title, branch, project or
+path. Results keep the archive’s order. Use **Unarchive** to restore a thread
+to the sidebar. **Delete** permanently clears its history and follows your
+deletion-confirmation preference.
+
 ## Resizing
 
 Drag the sidebar edge to change its width. Releasing saves that width. Collapsing
 the sidebar during a drag cancels the unsaved change; the restored width still
 fits the current window.
-
-In **Settings → Archive**, each conversation has visible **Unarchive** and **Delete** actions. Delete uses your deletion-confirmation preference and names the archived conversation in the confirmation. Deletion permanently clears its conversation history; unarchive restores it to the sidebar.

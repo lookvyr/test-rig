@@ -145,4 +145,16 @@ it("opens a palette match at its specified historical message rather than the fi
   expect(renderer!.root.findByType("input").props.value).toBe("needle");
   expect(onSelectMessage).toHaveBeenLastCalledWith("selected");
   expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 1, animated: false, viewPosition: 0.4 });
+  await act(async () => {
+    requestThreadFindQuery(scopedThreadKey(threadRef), { query: "needle", messageId: "first" });
+  });
+  expect(onSelectMessage).toHaveBeenLastCalledWith("first");
+  expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 0, animated: false, viewPosition: 0.4 });
+  scrollToIndex.mockClear();
+  await act(async () => {
+    requestThreadFindQuery(scopedThreadKey(threadRef), { query: "needle", messageId: "deleted" });
+  });
+  expect(scrollToIndex).not.toHaveBeenCalled();
+  expect(onSelectMessage).toHaveBeenLastCalledWith(null);
+  expect(renderer!.root.findByProps({ role: "status" }).children).toEqual(["Match unavailable"]);
 });

@@ -69,7 +69,7 @@ export function ThreadFind({
   const inputRef = useRef<HTMLInputElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const navigationRef = useRef(false);
-  const requestedMessageRef = useRef<string | undefined>(undefined);
+  const [requestedMessageId, setRequestedMessageId] = useState<string | undefined>();
   const textCache = useRef(
     new Map<string, { source: string; cwd: string | undefined; text: string }>(),
   );
@@ -128,7 +128,8 @@ export function ThreadFind({
     const takeQuery = () => {
       const find = takeThreadFindQuery(scopedThreadKey(threadRef));
       if (!find) return;
-      requestedMessageRef.current = find.messageId;
+      setRequestedMessageId(find.messageId);
+      setIndex(0);
       navigationRef.current = true;
       setQuery(find.query);
       setSettledQuery(normalizeFindText(find.query));
@@ -200,10 +201,7 @@ export function ThreadFind({
         if (cancelled) return;
       }
       setMatches(found);
-      const target = requestedMessageRef.current;
-      const targetIndex = target ? found.findIndex((match) => match.messageId === target) : -1;
-      if (targetIndex >= 0) setIndex(targetIndex);
-      else setIndex((current) => Math.min(current, Math.max(0, found.length - 1)));
+      setIndex((current) => Math.min(current, Math.max(0, found.length - 1)));
       setIndexing(false);
     }
     void buildMatches();
@@ -213,7 +211,12 @@ export function ThreadFind({
   }, [messages, open, search.pending, settledQuery, markdownCwd]);
 
   const pending = normalizedQuery !== settledQuery || search.pending || indexing;
-  const active = open && !pending ? matches[index] : undefined;
+  // A second search can address another message with the same query while Find is open.
+  // Follow that id through late history pages. Never jump to an unrelated first match.
+  const activeIndex = requestedMessageId
+    ? matches.findIndex((match) => match.messageId === requestedMessageId)
+    : index;
+  const active = open && !pending ? matches[activeIndex] : undefined;
   const activeMessageId = active?.messageId ?? null;
   const activeMessage = messages.find((message) => message.id === activeMessageId);
   useEffect(() => {
@@ -313,7 +316,7 @@ export function ThreadFind({
   }, [viewport, open, settledQuery, pending, active, listRef, navigationRequest]);
 
   const close = useCallback(() => {
-    requestedMessageRef.current = undefined;
+    setRequestedMessageId(undefined);
     setOpen(false);
     onSelectMessage(null);
     navigationRef.current = false;
@@ -324,10 +327,11 @@ export function ThreadFind({
 
   function move(delta: number) {
     if (!matches.length || pending) return;
-    requestedMessageRef.current = undefined;
+    setRequestedMessageId(undefined);
     navigationRef.current = true;
     setNavigationRequest((request) => request + 1);
-    setIndex((current) => (current + delta + matches.length) % matches.length);
+    const from = activeIndex < 0 && delta < 0 ? 0 : activeIndex;
+    setIndex((from + delta + matches.length) % matches.length);
   }
 
   if (!open) return null;
@@ -336,13 +340,13 @@ export function ThreadFind({
     ? "Search failed"
     : pending
       ? "Searching…"
-      : navigationError
+      : navigationError || activeIndex === -1
         ? "Match unavailable"
         : loadingMatch
           ? "Loading…"
           : normalizedQuery
             ? matches.length
-              ? `${index + 1} of ${matches.length}`
+              ? `${activeIndex + 1} of ${matches.length}`
               : "No results"
             : "";
   return (
@@ -377,7 +381,7 @@ export function ThreadFind({
         spellCheck={false}
         className="min-w-0 flex-1 bg-transparent py-1 text-xs outline-none placeholder:text-muted-foreground"
         onChange={(event) => {
-          requestedMessageRef.current = undefined;
+          setRequestedMessageId(undefined);
           setQuery(event.target.value);
           setIndex(0);
           navigationRef.current = true;

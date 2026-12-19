@@ -83,6 +83,7 @@ export interface EnvironmentThreadSearchMatch extends OrchestrationThreadSearchM
 export interface ThreadSearchResultsState {
   readonly matches: ReadonlyArray<EnvironmentThreadSearchMatch>;
   readonly isLoading: boolean;
+  readonly isPartial: boolean;
   /** Rows of matching older settled threads, which shells that omit them do not hold. */
   readonly rows: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
@@ -91,12 +92,13 @@ export interface ThreadSearchResultsState {
 }
 
 /**
- * How a search reaches environments whose shells omit older settled threads (others ignore it):
- * the caller's project scope and its names for environments, which its own ranking matches, and
- * whether to skip message search.
+ * Each environment gets only its own selected projects. Environments that omit older settled
+ * threads also need the caller's names for them, which its own ranking matches.
  */
 export const ThreadSearchScope = Schema.Struct({
-  projectIds: Schema.optionalKey(Schema.Array(ProjectId)),
+  projectIdsByEnvironment: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.Array(ProjectId)),
+  ),
   environmentLabels: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   titlesOnly: Schema.optionalKey(Schema.Boolean),
 });
@@ -152,7 +154,7 @@ export function createThreadSearchResultsAtomFamily<E>(options: {
     Atom.make((get): ThreadSearchResultsState => {
       const parsedKey = parseThreadSearchKey(key);
       if (Option.isNone(parsedKey)) {
-        return { matches: [], isLoading: false, rows: EMPTY_SEARCH_ROWS };
+        return { matches: [], isLoading: false, isPartial: false, rows: EMPTY_SEARCH_ROWS };
       }
 
       const [environmentIds, query, scope = {}] = parsedKey.value;
@@ -160,8 +162,11 @@ export function createThreadSearchResultsAtomFamily<E>(options: {
       const matches: EnvironmentThreadSearchMatch[] = [];
       const rows: Array<ThreadSearchResultsState["rows"][number]> = [];
       let isLoading = false;
+      let isPartial = false;
 
       for (const environmentId of environmentIds) {
+        const projectIds = scope.projectIdsByEnvironment?.[environmentId];
+        if (scope.projectIdsByEnvironment && !projectIds?.length) continue;
         const before = options.olderSettledBefore
           ? get(options.olderSettledBefore(environmentId))
           : null;
@@ -170,17 +175,18 @@ export function createThreadSearchResultsAtomFamily<E>(options: {
         const result = get(
           options.getSearchAtom(environmentId, {
             query,
+            ...(projectIds === undefined ? {} : { projectIds }),
             ...(before === null
               ? {}
               : {
                   olderSettledBefore: before,
-                  ...(scope.projectIds === undefined ? {} : { projectIds: scope.projectIds }),
                   ...(label === undefined ? {} : { environmentLabel: label }),
                   ...(searchMessages ? {} : { titlesOnly: true }),
                 }),
           }),
         );
         isLoading ||= result.waiting;
+        isPartial ||= AsyncResult.isFailure(result);
         const value = Option.getOrNull(AsyncResult.value(result));
         if (value !== null) {
           matches.push(...value.matches.map((match) => ({ ...match, environmentId })));
@@ -193,7 +199,7 @@ export function createThreadSearchResultsAtomFamily<E>(options: {
         }
       }
 
-      return { matches, isLoading, rows: rows.length === 0 ? EMPTY_SEARCH_ROWS : rows };
+      return { matches, isLoading, isPartial, rows: rows.length === 0 ? EMPTY_SEARCH_ROWS : rows };
     }).pipe(Atom.withLabel(`${options.labelPrefix}:${key}`)),
   );
   const rowsAtom = Atom.family((rowsKey: string) => {
