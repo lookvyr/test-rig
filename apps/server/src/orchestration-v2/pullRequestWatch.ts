@@ -20,6 +20,8 @@ const LISTED_ITEMS = 10;
 const SNIPPET_LENGTH = 200;
 
 export type PullRequestWatchChange =
+  | { readonly kind: "maintainer-action"; readonly checks: ReadonlyArray<PullRequestCheck> }
+  | { readonly kind: "merge-queue-removed"; readonly reason: string | null }
   | { readonly kind: "checks-failed"; readonly failed: ReadonlyArray<PullRequestCheck> }
   | { readonly kind: "checks-passed"; readonly count: number; readonly required: boolean }
   | { readonly kind: "no-checks"; readonly minutes: number }
@@ -41,9 +43,9 @@ export interface PullRequestWatchReport {
   readonly exhausted: boolean;
 }
 
-// "action-required" is a finished check that needs someone, so the agent hears about it.
+// An approval waiting on a maintainer blocks the gate without marking the job as failed.
 const isFailedCheck = (check: PullRequestCheck) =>
-  check.status === "failure" || check.status === "cancelled" || check.status === "action-required";
+  check.status === "failure" || check.status === "cancelled";
 
 /**
  * Compares a watched pull request with what its agent was last told. Each check is reported as
@@ -65,12 +67,13 @@ export function evaluatePullRequestWatch(
     | "author"
     | "approvalDecision"
     | "mergeReadiness"
+    | "mergeQueueRemoval"
   >,
   remarks: ReadonlyArray<PullRequestComment> | null,
   now = 0,
 ): PullRequestWatchReport {
   const changes: Array<PullRequestWatchChange> = [];
-  const headSha = detail.headSha ?? null;
+  const headSha = detail.headSha ?? watch.headSha;
   const headMoved = headSha !== watch.headSha;
 
   // An empty list keeps the last state: a host can answer with one when its check read fails.
@@ -78,16 +81,28 @@ export function evaluatePullRequestWatch(
   let passed = headMoved ? false : watch.passed;
   let passedChecks = headMoved ? [] : (watch.passedChecks ?? []);
   let owedChecks = headMoved ? [] : (watch.owedChecks ?? []);
-  if (detail.checks.length > 0) {
-    const failed = detail.checks.filter(isFailedCheck);
+  let awaitingApproval = headMoved ? [] : (watch.awaitingApproval ?? []);
+  const incomplete = detail.checks.some((check) => check.placeholder);
+  const checks = detail.checks.filter((check) => !check.placeholder);
+  const blocked = (check: PullRequestCheck) =>
+    check.status === "pending" || check.status === "action-required" || isFailedCheck(check);
+  if (checks.length > 0) {
+    const awaiting = checks.filter((check) => check.status === "action-required");
+    const approvalKey = (check: PullRequestCheck) => check.url ?? check.name;
+    const freshApprovals = awaiting.filter(
+      (check) => !awaitingApproval.includes(approvalKey(check)),
+    );
+    if (freshApprovals.length) changes.push({ kind: "maintainer-action", checks: freshApprovals });
+    if (!incomplete) awaitingApproval = awaiting.map(approvalKey);
+    const failed = checks.filter(isFailedCheck);
     const newlyFailed = failed.filter((check) => !failedChecks.includes(check.name));
     if (newlyFailed.length > 0) changes.push({ kind: "checks-failed", failed: newlyFailed });
     // A check that runs again leaves the list, so a rerun that fails again is reported.
     failedChecks = failed.map((check) => check.name);
 
-    const required = detail.checks.filter((check) => check.required === true);
-    const gate = required.length > 0 ? required : detail.checks;
-    const passedNow = gate.every((check) => check.status !== "pending" && !isFailedCheck(check));
+    const required = checks.filter((check) => check.required === true);
+    const gate = required.length > 0 ? required : checks;
+    const passedNow = !incomplete && gate.every((check) => !blocked(check));
     const gateNames = gate.map((check) => check.name);
     // Historical passing watches establish their first names without another wake.
     const told = passed && passedChecks.length === 0 ? gateNames : passedChecks;
@@ -97,23 +112,22 @@ export function evaluatePullRequestWatch(
     // Later advisory jobs do not create another obligation.
     const owed =
       passedNow && passed
-        ? detail.checks
+        ? checks
             .filter((check) => check.required !== true && owedChecks.includes(check.name))
             .map((check) => check.name)
         : [];
-    const settled =
-      failed.length === 0 && detail.checks.every((check) => check.status !== "pending");
+    const settled = !incomplete && checks.every((check) => !blocked(check));
     owedChecks = owed;
     if (passedNow && (!passed || gateGrew)) {
       changes.push({ kind: "checks-passed", count: gate.length, required: required.length > 0 });
       owedChecks =
         required.length > 0
-          ? detail.checks
+          ? checks
               .filter((check) => check.required !== true && check.status === "pending")
               .map((check) => check.name)
           : [];
     } else if (settled && owed.length > 0) {
-      changes.push({ kind: "checks-passed", count: detail.checks.length, required: false });
+      changes.push({ kind: "checks-passed", count: checks.length, required: false });
       owedChecks = [];
     }
     passed = passedNow;
@@ -131,7 +145,7 @@ export function evaluatePullRequestWatch(
       : (watch.checksAwaitedSince ?? null);
     checksAwaitedSince = detail.checks.length > 0 ? null : awaitedBefore;
     const awaitedMs = checksAwaitedSince === null ? 0 : now - Date.parse(checksAwaitedSince);
-    if (awaitedMs >= PULL_REQUEST_WATCH_NO_CHECKS_MS) {
+    if (!incomplete && awaitedMs >= PULL_REQUEST_WATCH_NO_CHECKS_MS) {
       changes.push({ kind: "no-checks", minutes: Math.round(awaitedMs / 60_000) });
       checksAwaitedSince = null;
     }
@@ -212,6 +226,22 @@ export function evaluatePullRequestWatch(
     }
   }
 
+  const removal = detail.mergeQueueRemoval;
+  if (
+    removal &&
+    removal.reason?.toLowerCase() !== "merged" &&
+    removal.id !== watch.mergeQueueRemovalId &&
+    (watch.mergeQueueRemovalId !== undefined ||
+      Date.parse(removal.removedAt) >= Math.floor(Date.parse(watch.startedAt) / 1000) * 1000)
+  ) {
+    changes.push({ kind: "merge-queue-removed", reason: removal.reason });
+  }
+  // Lack of a new checks response must not turn an unfinished run into a success.
+  const checksPending = checks.length
+    ? checks.some((check) => check.status === "pending")
+    : checksAwaitedSince != null ||
+      (!headMoved && watch.checksPending === true && watch.checksAwaitedSince == null);
+
   const commentsOnly = changes.length > 0 && changes.every((change) => change.kind === "remarks");
   const progress = headMoved || (changes.length > 0 && !commentsOnly);
   const wakes = (progress ? 0 : watch.wakes) + (commentsOnly ? 1 : 0);
@@ -221,6 +251,9 @@ export function evaluatePullRequestWatch(
       startedAt: watch.startedAt,
       headSha,
       failedChecks,
+      checksPending,
+      awaitingApproval,
+      mergeQueueRemovalId: removal?.id ?? watch.mergeQueueRemovalId ?? null,
       passed,
       passedChecks,
       owedChecks,
@@ -255,6 +288,15 @@ function changeLines(
   context: { readonly baseBranch: string; readonly commit: string },
 ): Array<string> {
   switch (change.kind) {
+    case "maintainer-action":
+      return [
+        `- A maintainer needs to approve or act on checks${context.commit}.`,
+        ...listed(change.checks, (check) => `  - ${check.name}${check.url ? " " + check.url : ""}`),
+      ];
+    case "merge-queue-removed":
+      return [
+        `- GitHub removed this PR from the merge queue without merging it${change.reason ? " (" + change.reason + ")" : ""}.`,
+      ];
     case "checks-failed":
       return [
         `- Checks failed${context.commit}:`,
@@ -304,6 +346,8 @@ function changeLines(
 
 const SUMMARY: Record<PullRequestWatchChange["kind"], string> = {
   "checks-failed": "checks failed",
+  "maintainer-action": "maintainer action needed",
+  "merge-queue-removed": "removed from merge queue",
   "checks-passed": "checks passed",
   remarks: "new comments",
   "no-checks": "no checks reported",

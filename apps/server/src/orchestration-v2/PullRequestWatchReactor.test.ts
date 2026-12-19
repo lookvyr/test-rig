@@ -17,6 +17,7 @@ import * as Ref from "effect/Ref";
 import { TestClock } from "effect/testing";
 import { PullRequestProviderError } from "../pullRequest/PullRequestProvider.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as PullRequestWatchReactor from "./PullRequestWatchReactor.ts";
@@ -25,6 +26,11 @@ const NOW = "2026-10-06T12:00:00.000Z";
 const watch: ThreadPullRequestWatch = {
   startedAt: NOW,
   headSha: "head",
+  checksPending: false,
+  checksAwaitedSince: null,
+  awaitingApproval: [],
+  mergeQueueRemovalId: null,
+  owedChecks: [],
   failedChecks: [],
   passed: false,
   passedChecks: [],
@@ -110,6 +116,7 @@ const crypto = Crypto.make({
 
 const harness = Effect.fn("PullRequestWatchTest.harness")(function* (
   options: {
+    disabled?: boolean;
     watchFingerprint?: PullRequestService.PullRequestService["Service"]["watchFingerprint"];
     invalidate?: PullRequestService.PullRequestService["Service"]["invalidate"];
     dispatch?: (
@@ -151,6 +158,7 @@ const harness = Effect.fn("PullRequestWatchTest.harness")(function* (
   let fingerprintRead = 0;
   const dependencies = Layer.mergeAll(
     Layer.succeed(Crypto.Crypto, crypto),
+    ServerSettings.layerTest({ sourceControlProviders: { github: !options.disabled } }),
     Layer.mock(ProjectionStore.ProjectionStoreV2)({
       getThreadsWithPullRequests: () => Ref.get(threads),
     }),
@@ -649,18 +657,23 @@ it.effect(
     }),
 );
 
-it.effect.each(["closed", "merged"] as const)(
-  "ends a %s PR watch and reports closure only",
-  (state) =>
-    Effect.gen(function* () {
-      const fixture = yield* harness({ detail: () => Effect.succeed({ ...detail, state }) });
-      yield* fixture.reactor.sweep;
-      const commands = yield* Ref.get(fixture.commands);
-      assert.isNull(commands[0]!.watch);
-      assert.equal(commands[0]!.wake !== undefined, state === "closed");
-      yield* fixture.reactor.sweep;
-      assert.equal((yield* Ref.get(fixture.commands)).length, 1);
-    }),
+it.effect.each(["closed", "merged"] as const)("reports the final %s state exactly once", (state) =>
+  Effect.gen(function* () {
+    const fixture = yield* harness({
+      detail: () =>
+        Effect.succeed({ ...detail, state, mergeCommitSha: "abc12345678", mergedBy: "maintainer" }),
+    });
+    yield* fixture.reactor.sweep;
+    const commands = yield* Ref.get(fixture.commands);
+    assert.isNull(commands[0]!.watch);
+    assert.include(commands[0]!.wake!.text, state);
+    if (state === "merged") {
+      assert.include(commands[0]!.wake!.text, "into main by maintainer as abc12345678");
+      assert.include(commands[0]!.wake!.notification.summary, "abc1234");
+    }
+    yield* fixture.reactor.sweep;
+    assert.equal((yield* Ref.get(fixture.commands)).length, 1);
+  }),
 );
 
 it.effect("a fingerprint rate-limit pause neither reads detail nor spends the failure budget", () =>
@@ -685,4 +698,51 @@ it.effect("a fingerprint rate-limit pause neither reads detail nor spends the fa
     assert.isEmpty(yield* Ref.get(fixture.commands));
     assert.isDefined((yield* Ref.get(fixture.threads))[0]!.pullRequests![0]!.watch);
   }),
+);
+
+it.effect("suspends GitHub reads and notifications while GitHub is off", () =>
+  Effect.gen(function* () {
+    let reads = 0;
+    const fixture = yield* harness({
+      disabled: true,
+      detail: () =>
+        Effect.sync(() => {
+          reads++;
+          return detail;
+        }),
+    });
+    yield* fixture.reactor.sweep;
+    assert.equal(reads, 0);
+    assert.deepEqual(yield* Ref.get(fixture.commands), []);
+  }),
+);
+
+it.effect(
+  "waits out stale previous-head reads after a push and reports only the new revision",
+  () =>
+    Effect.gen(function* () {
+      let head = "head";
+      const fixture = yield* harness({
+        detail: () =>
+          Effect.sync(() => ({ ...detail, headSha: head, approvalDecision: "approved" as const })),
+      });
+      yield* Ref.update(fixture.threads, (threads) =>
+        threads.map((thread) => ({
+          ...thread,
+          pullRequests: thread.pullRequests!.map((link) => ({
+            ...link,
+            watch: { ...watch, pushedAt: "2099-01-01T00:00:00.000Z", checksResetId: "push" },
+          })),
+        })),
+      );
+      yield* fixture.reactor.sweep;
+      assert.deepEqual(yield* Ref.get(fixture.commands), []);
+      head = "newhead";
+      yield* fixture.reactor.sweep;
+      const commands = yield* Ref.get(fixture.commands);
+      assert.equal(commands.length, 1);
+      assert.include(commands[0]!.wake!.text, "newhead");
+      assert.equal(commands[0]!.expectedWatch?.checksResetId, "push");
+      assert.isUndefined(commands[0]!.watch?.pushedAt);
+    }),
 );

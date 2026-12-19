@@ -158,6 +158,8 @@ export type PullRequestCheckStatus = typeof PullRequestCheckStatus.Type;
 export const PullRequestCheck = Schema.Struct({
   name: TrimmedNonEmptyString,
   status: PullRequestCheckStatus,
+  /** A placeholder means a check read was incomplete, never that a person must act. */
+  placeholder: Schema.optionalKey(Schema.Boolean),
   description: Schema.NullOr(Schema.String),
   url: Schema.NullOr(Schema.String),
   /** The base branch requires this check to merge. Absent where the host does not say. */
@@ -856,6 +858,13 @@ export const PullRequestInvalidateInput = Schema.Struct({
 });
 export type PullRequestInvalidateInput = typeof PullRequestInvalidateInput.Type;
 
+export const PullRequestMergeQueueRemoval = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  removedAt: IsoDateTime,
+  reason: Schema.NullOr(Schema.String),
+});
+export type PullRequestMergeQueueRemoval = typeof PullRequestMergeQueueRemoval.Type;
+
 export const PullRequestDetail = Schema.Struct({
   provider: SourceControlProviderKind,
   capabilities: PullRequestCapabilities,
@@ -876,6 +885,9 @@ export const PullRequestDetail = Schema.Struct({
   /** The host's aggregate review verdict, without inferring approval from individual reviews. */
   approvalDecision: Schema.optional(Schema.NullOr(PullRequestReviewDecision)),
   mergeReadiness: Schema.optional(PullRequestMergeReadiness),
+  mergeQueueRemoval: Schema.optional(PullRequestMergeQueueRemoval),
+  mergeCommitSha: Schema.optional(TrimmedNonEmptyString),
+  mergedBy: Schema.optional(TrimmedNonEmptyString),
   additions: NonNegativeInt,
   deletions: NonNegativeInt,
   changedFiles: NonNegativeInt,

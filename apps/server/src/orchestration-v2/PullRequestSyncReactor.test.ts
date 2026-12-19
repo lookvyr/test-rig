@@ -179,6 +179,9 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
   const snapshots = yield* Ref.make(options.snapshot);
   const snapshotReads = yield* Queue.unbounded<void>();
   const shellSnapshotReads = yield* Ref.make(0);
+  const reopens = yield* Ref.make<
+    ReadonlyArray<Extract<OrchestrationCommand, { type: "thread.pull-request-watch.sync" }>>
+  >([]);
   const syncCommands = yield* Ref.make<ReadonlyArray<SyncCommand>>([]);
   const linkCommands = yield* Ref.make<ReadonlyArray<LinkCommand>>([]);
   const summaryCalls = yield* Ref.make<ReadonlyArray<PullRequestRef>>([]);
@@ -203,6 +206,11 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
     });
 
   const dispatch: Orchestrator.OrchestratorV2Shape["dispatch"] = (command) => {
+    if (command.type === "thread.pull-request-watch.sync") {
+      return Ref.update(reopens, (recorded) => [...recorded, command]).pipe(
+        Effect.as({ sequence: 1, storedEvents: [] }),
+      );
+    }
     if (command.type === "thread.pull-request-link.sync") {
       return Ref.update(syncCommands, (recorded) => [...recorded, command]).pipe(
         Effect.as({ sequence: 1, storedEvents: [] }),
@@ -278,6 +286,7 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
     snapshots,
     snapshotReads,
     shellSnapshotReads,
+    reopens,
     syncCommands,
     linkCommands,
     summaryCalls,
@@ -422,6 +431,51 @@ const mergingSnapshot = () =>
   makeSnapshot([makeThread(MERGING_THREAD, { pullRequests: [makeLink(7, { state: "open" })] })]);
 
 describe("PullRequestSyncReactor", () => {
+  it.effect(
+    "reopens checks after completed pushes or explicit CI retries and ignores quoted commands",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse(NOW));
+          const watch = {
+            startedAt: NOW,
+            headSha: "abc123",
+            failedChecks: ["build"],
+            passed: false,
+            checksPending: false,
+            remarksThrough: NOW,
+            remarkIds: [],
+            conflicting: false,
+            wakes: 0,
+          };
+          const snapshot = makeSnapshot([
+            makeThread(MERGING_THREAD, {
+              pullRequests: [makeLink(7, {}, { watch }), makeLink(8, {}, { watch })],
+            }),
+          ]);
+          const fixture = yield* makeHarness({ snapshot });
+          yield* Effect.gen(function* () {
+            const reactor = yield* startAndSweep(fixture);
+            yield* linksFrom(fixture, reactor, [
+              commandRan(MERGING_THREAD, 'echo "git push origin"', undefined, "quoted"),
+              commandRan(MERGING_THREAD, "git push origin feature", undefined, "push"),
+            ]);
+            const pushed = yield* Ref.get(fixture.reopens);
+            assert.equal(pushed.length, 2);
+            assert.equal(pushed[0]!.watch?.pushedAt, NOW);
+            assert.isUndefined(pushed[0]!.watch?.checksPending);
+            assert.deepEqual(pushed[0]!.expectedWatch, watch);
+            yield* reactor.reopenChecks(MERGING_THREAD, "retry", makeLink(7));
+            const all = yield* Ref.get(fixture.reopens);
+            assert.equal(all.length, 3);
+            assert.equal(all[2]!.number, 7);
+            assert.deepEqual(all[2]!.watch?.failedChecks, []);
+            assert.isUndefined(all[2]!.watch?.pushedAt);
+          }).pipe(Effect.provide(fixture.layer));
+        }),
+      ),
+  );
+
   it.effect("retries a failed stack read after the summary becomes terminal", () =>
     Effect.scoped(
       Effect.gen(function* () {

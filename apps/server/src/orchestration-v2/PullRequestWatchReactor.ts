@@ -5,9 +5,10 @@ import {
   type OrchestrationV2Notification,
   type PullRequestActivity,
   type PullRequestComment,
+  type PullRequestDetail,
   type PullRequestRef,
   type ThreadPullRequestLink,
-  type ThreadPullRequestWatch,
+  ThreadPullRequestWatch,
 } from "@t3tools/contracts";
 import {
   normalizeThreadPullRequestKey,
@@ -22,6 +23,8 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { ServerSettingsService } from "../serverSettings.ts";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 
@@ -38,6 +41,7 @@ import { evaluatePullRequestWatch, pullRequestWatchMessage } from "./pullRequest
  * limit, which every machine on the same account shares.
  */
 const SWEEP_MINUTES = 2;
+const PUSH_GRACE_MS = 30_000;
 /** Reads in a row that failed for a reason other than a rate limit before the watch ends. */
 const READ_FAILURE_LIMIT = 8;
 /**
@@ -96,7 +100,8 @@ interface ReadPlan {
   readonly activity: boolean;
 }
 
-const watchKey = ({ thread, watch }: WatchTarget) => `${thread.id} ${watch.startedAt}`;
+const watchKey = ({ thread, watch }: WatchTarget) =>
+  `${thread.id} ${watch.startedAt} ${watch.checksResetId ?? ""}`;
 
 /**
  * Why a watch ended. `stopped` is anything outside this reactor: the agent unwatched, the user
@@ -181,24 +186,7 @@ function planRead(
   return { detail: activity || last.status !== fingerprint.status || last.inFlight, activity };
 }
 
-function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatch): boolean {
-  return (
-    left.startedAt === right.startedAt &&
-    left.headSha === right.headSha &&
-    left.failedChecks.join("\n") === right.failedChecks.join("\n") &&
-    left.passed === right.passed &&
-    (left.passedChecks ?? []).join("\n") === (right.passedChecks ?? []).join("\n") &&
-    left.approvalDecision === right.approvalDecision &&
-    left.mergeReadiness?.status === right.mergeReadiness?.status &&
-    left.mergeReadiness?.reason === right.mergeReadiness?.reason &&
-    left.remarksThrough === right.remarksThrough &&
-    left.remarkIds.join("\n") === right.remarkIds.join("\n") &&
-    left.conflicting === right.conflicting &&
-    (left.checksAwaitedSince ?? null) === (right.checksAwaitedSince ?? null) &&
-    (left.owedChecks ?? []).join("\n") === (right.owedChecks ?? []).join("\n") &&
-    left.wakes === right.wakes
-  );
-}
+const watchesEqual = Schema.toEquivalence(ThreadPullRequestWatch);
 
 /**
  * Wakes a thread's agent when a pull request it watches (`watch_pull_request`) needs a look:
@@ -222,6 +210,7 @@ export class PullRequestWatchReactor extends Context.Service<
 /** @public Service construction is part of the canonical Effect module API. */
 export const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
+  const settings = yield* ServerSettingsService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const pullRequests = yield* PullRequestService.PullRequestService;
   const crypto = yield* Crypto.Crypto;
@@ -298,6 +287,7 @@ export const make = Effect.gen(function* () {
         threadId: target.thread.id,
         ...identityOf(target.link),
         startedAt: target.watch.startedAt,
+        expectedWatch: target.watch,
         watch: next,
         ...(wake === undefined
           ? {}
@@ -370,6 +360,25 @@ export const make = Effect.gen(function* () {
       ),
     ),
   );
+
+  const merged = (
+    target: WatchTarget,
+    detail: Pick<PullRequestDetail, "baseBranch" | "mergedBy" | "mergeCommitSha">,
+  ) => {
+    const by = detail.mergedBy ? ` by ${detail.mergedBy}` : "";
+    const commit = detail.mergeCommitSha ? ` as ${detail.mergeCommitSha}` : "";
+    return record(target, null, {
+      text: `Pull request #${target.link.number} (${target.link.url}) was merged into ${detail.baseBranch}${by}${commit}. Test Rig stopped watching it.`,
+      notification: {
+        source: { kind: "monitor" },
+        outcome: "completed",
+        summary: `#${target.link.number}: merged${detail.mergeCommitSha ? " as " + detail.mergeCommitSha.slice(0, 7) : ""}, stopped watching`,
+      },
+    }).pipe(
+      Effect.tap(() => woke(target)),
+      Effect.tap(() => ended(target, "merged")),
+    );
+  };
 
   // A closed pull request can reopen, but the watch has nothing to report until then.
   const closed = (target: WatchTarget) =>
@@ -446,12 +455,20 @@ export const make = Effect.gen(function* () {
     const reference = referenceOf(group);
     // The reads are recorded against this fingerprint, so a cached answer older than it must not
     // stand in for them. Clients are not told: this only drops this pull request's cached reads.
-    if (fingerprint !== null) yield* pullRequests.invalidate({ reference });
+    if (
+      fingerprint !== null ||
+      group.targets.some(
+        (target) =>
+          target.watch.checksResetId !== undefined || target.link.snapshot?.state === "merged",
+      )
+    )
+      yield* pullRequests.invalidate({ reference });
     const read = yield* Effect.exit(
       Effect.all(
         [
           pullRequests.detail({ ...reference, allowStale: false }),
-          plan.activity
+          plan.activity &&
+          !group.targets.every((target) => target.link.snapshot?.state === "merged")
             ? pullRequests.activity(reference).pipe(Effect.map(Option.some))
             : Effect.succeed(Option.none<PullRequestActivity>()),
         ],
@@ -474,9 +491,23 @@ export const make = Effect.gen(function* () {
     }
     readFailures.delete(group.key);
     const [detail, activity] = read.value;
-    const headSha = detail.headSha ?? null;
-    for (const target of group.targets) {
+    // A host may still serve the previous head shortly after a push. Do not advance
+    // its comment watermark or record its check results during that window.
+    const targets = group.targets.filter(
+      ({ watch }) =>
+        !watch.pushedAt ||
+        !watch.headSha ||
+        (detail.headSha && watch.headSha !== detail.headSha) ||
+        now - Date.parse(watch.pushedAt) >= PUSH_GRACE_MS,
+    );
+    if (targets.length === 0) {
+      lastReads.delete(group.key);
+      return;
+    }
+    const ready = { ...group, targets };
+    for (const target of targets) {
       const life = lifeOf(target);
+      const headSha = detail.headSha ?? life.headSha;
       // The first read only learns the head, so it is not a push.
       const pushed = life.headSha !== null && headSha !== life.headSha;
       lives.set(lifeKey(target), {
@@ -490,10 +521,8 @@ export const make = Effect.gen(function* () {
     }
     if (detail.state !== "open") {
       lastReads.delete(group.key);
-      return yield* eachTarget(group, (target) =>
-        detail.state === "closed"
-          ? closed(target)
-          : record(target, null).pipe(Effect.tap(() => ended(target, "merged"))),
+      return yield* eachTarget(ready, (target) =>
+        detail.state === "closed" ? closed(target) : merged(target, detail),
       );
     }
 
@@ -509,11 +538,11 @@ export const make = Effect.gen(function* () {
         detail.checks.some((check) => check.status === "pending"),
       // Comments a partial read could not see are read again next pass.
       remarksComplete: plan.activity ? remarks !== null : (last?.remarksComplete ?? false),
-      watches: new Set(group.targets.map(watchKey)),
+      watches: new Set(targets.map(watchKey)),
       status: fingerprint?.status ?? null,
       remarks: fingerprint?.remarks ?? null,
     });
-    yield* eachTarget(group, (target) => {
+    yield* eachTarget(ready, (target) => {
       const report = evaluatePullRequestWatch(target.watch, detail, remarks, now);
       if (report.changes.length > 0) {
         return record(
@@ -536,6 +565,7 @@ export const make = Effect.gen(function* () {
   });
 
   const sweep = Effect.gen(function* () {
+    if (!(yield* settings.getSettings).sourceControlProviders.github) return;
     const threads = yield* projections.getThreadsWithPullRequests();
     const targets = threads.flatMap((thread) =>
       visibleThreadPullRequests(threadPullRequestsOf(thread)).flatMap((link) =>
@@ -554,13 +584,11 @@ export const make = Effect.gen(function* () {
     const ending: Array<readonly [WatchTarget, WatchEndReason]> = [];
     for (const target of targets) {
       const reason =
-        target.link.snapshot?.state === "merged"
-          ? "merged"
-          : target.thread.settledOverride === "settled" || target.thread.settledAt !== null
-            ? "settled"
-            : target.thread.lineage.relationshipToParent === "subagent"
-              ? "subagent"
-              : undefined;
+        target.thread.settledOverride === "settled" || target.thread.settledAt !== null
+          ? "settled"
+          : target.thread.lineage.relationshipToParent === "subagent"
+            ? "subagent"
+            : undefined;
       if (reason !== undefined) {
         ending.push([target, reason]);
         continue;

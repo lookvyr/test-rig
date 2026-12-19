@@ -49,6 +49,10 @@ const PULL_REQUEST_CLOSE_COMMAND = /\bgh\s+pr\s+(?:merge|close)\b/u;
 // A create command anywhere else, as in `echo "gh pr create"`, is text, not a command that runs.
 const COMMAND_START =
   "(?:^|[;&|({`\\n]|\\b(?:do|then|else)\\s)\\s*(?:(?:\\w+=\\S*|env|time|nohup|timeout\\s+\\S+)\\s+)*";
+const PUSH_COMMAND = new RegExp(
+  `${COMMAND_START}(?:git(?:\\s+-[cC]\\s+\\S+)*\\s+push|gh\\s+stack\\s+(?:push|submit))(?=$|[\\s;&|)])`,
+  "u",
+);
 const CREATE_COMMANDS = [{ kind: "github", command: /\bgh\s+pr\s+create\b/u }].map(
   ({ kind, command }) => ({
     kind,
@@ -252,6 +256,11 @@ export class PullRequestSyncReactor extends Context.Service<
     readonly drain: Effect.Effect<void>;
     /** Force the next sweep to re-read this pull request, even when its snapshot is terminal. */
     readonly requestSync: (key: ThreadPullRequestKey) => Effect.Effect<void>;
+    readonly reopenChecks: (
+      threadId: ThreadId,
+      operationId: string,
+      key?: ThreadPullRequestKey,
+    ) => Effect.Effect<void>;
   }
 >()("t3/orchestration-v2/PullRequestSyncReactor") {}
 
@@ -542,6 +551,45 @@ export const make = Effect.gen(function* () {
     ),
   );
 
+  // A push can affect several stack layers. A CI rerun invalidates only the selected PR.
+  // Compare the previous watch under the lock so a concurrent Stop always wins.
+  const reopenChecks: PullRequestSyncReactor["Service"]["reopenChecks"] = Effect.fn(
+    "PullRequestSyncReactor.reopenChecks",
+  )(
+    function* (threadId, operationId, key) {
+      const threads = yield* projections.getThreadsWithPullRequests(threadId);
+      const now = DateTime.formatIso(yield* DateTime.now);
+      for (const thread of threads) {
+        for (const link of visibleThreadPullRequests(threadPullRequestsOf(thread))) {
+          if (!link.watch || (key && !threadPullRequestKeysEqual(link, key))) continue;
+          const { checksPending: _oldAnswer, ...watch } = link.watch;
+          const resetId = `server:pr-checks:${threadId}:${operationId}:${threadPullRequestKeyOf(link)}`;
+          yield* engine
+            .dispatch({
+              type: "thread.pull-request-watch.sync",
+              threadId,
+              commandId: CommandId.make(resetId),
+              ...normalizeThreadPullRequestKey(link),
+              startedAt: watch.startedAt,
+              expectedWatch: link.watch,
+              watch: {
+                ...watch,
+                checksResetId: resetId,
+                ...(key
+                  ? { passed: false, passedChecks: [], failedChecks: [], owedChecks: [] }
+                  : { pushedAt: now }),
+              },
+            })
+            .pipe(Effect.catchCause(logSkipped("reopening watch checks skipped", { threadId })));
+        }
+      }
+    },
+    (effect, threadId) =>
+      effect.pipe(
+        Effect.catchCause(logSkipped("reading watched pull requests failed", { threadId })),
+      ),
+  );
+
   const start: PullRequestSyncReactor["Service"]["start"] = Effect.fn(
     "PullRequestSyncReactor.start",
   )(function* () {
@@ -587,9 +635,15 @@ export const make = Effect.gen(function* () {
             ) {
               closeCommandThreads.add(event.threadId);
             }
-            return event.payload.type === "command_execution"
-              ? linkCreatedChangeRequests(event.threadId, event.payload)
-              : Effect.void;
+            if (event.payload.type !== "command_execution") return Effect.void;
+            const item = event.payload;
+            return linkCreatedChangeRequests(event.threadId, item).pipe(
+              Effect.andThen(
+                item.status === "completed" && PUSH_COMMAND.test(shellCode(shellScript(item.input)))
+                  ? reopenChecks(event.threadId, item.id)
+                  : Effect.void,
+              ),
+            );
           case "run.updated":
             return isTerminalRunStatus(event.payload.status) &&
               closeCommandThreads.delete(event.threadId)
@@ -616,7 +670,12 @@ export const make = Effect.gen(function* () {
       return worker.enqueue("requested");
     });
 
-  return { start, drain: worker.drain, requestSync } satisfies PullRequestSyncReactor["Service"];
+  return {
+    start,
+    drain: worker.drain,
+    requestSync,
+    reopenChecks,
+  } satisfies PullRequestSyncReactor["Service"];
 });
 
 export const layer = Layer.effect(PullRequestSyncReactor, make);

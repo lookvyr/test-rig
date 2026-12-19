@@ -106,6 +106,14 @@ export const ThreadPullRequestWatch = Schema.Struct({
   headSha: Schema.NullOr(TrimmedNonEmptyString),
   /** Failed checks on that commit the agent was told about; a rerun that fails again is news. */
   failedChecks: Schema.Array(TrimmedNonEmptyString),
+  /** Last known running checks. A push or a CI retry clears this until the host answers. */
+  checksPending: Schema.optionalKey(Schema.Boolean),
+  /** Wait briefly for the host to catch up after a push before reporting on the old head. */
+  pushedAt: Schema.optionalKey(IsoDateTime),
+  /** The unique operation that invalidated the last read, used to reject stale in-flight updates. */
+  checksResetId: Schema.optionalKey(TrimmedNonEmptyString),
+  awaitingApproval: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  mergeQueueRemovalId: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   /** The agent was told the required checks on that commit passed. */
   passed: Schema.Boolean,
   /** Names in the passing gate; absent from historical watch records. */

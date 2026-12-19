@@ -18,6 +18,7 @@ import type {
   PullRequestOmittedFileStat,
   PullRequestMergeability,
   PullRequestMergeReadiness,
+  PullRequestMergeQueueRemoval,
   PullRequestReaction,
   PullRequestReactionContent,
   PullRequestReviewCommentDraft,
@@ -423,6 +424,21 @@ const RawCommitSchema = Schema.Struct({
 
 const RawDetailSchema = Schema.Struct({
   ...RawListItemSchema.fields,
+  mergeCommit: Schema.optional(Schema.NullOr(Schema.Struct({ oid: Schema.String }))),
+  mergedBy: Schema.optional(Schema.NullOr(Schema.Struct({ login: Schema.String }))),
+  mergeQueueRemovals: Schema.optional(
+    Schema.Struct({
+      nodes: Schema.Array(
+        Schema.NullOr(
+          Schema.Struct({
+            id: Schema.String,
+            createdAt: Schema.String,
+            reason: Schema.NullOr(Schema.String),
+          }),
+        ),
+      ),
+    }),
+  ),
   mergeStateStatus: Schema.optional(Schema.NullOr(Schema.String)),
   isMergeQueueEnabled: Schema.optional(Schema.Boolean),
   isInMergeQueue: Schema.optional(Schema.Boolean),
@@ -826,7 +842,10 @@ function checkContextNodesSelection(host: string): string {
 
 export const pullRequestCoreGraphQlQuery = (host: string) => {
   // Older Enterprise schemas lack merge queue fields; their readiness remains unknown.
-  const queue = host.toLowerCase() === "github.com" ? " isMergeQueueEnabled isInMergeQueue" : "";
+  const queue =
+    host.toLowerCase() === "github.com"
+      ? " isMergeQueueEnabled isInMergeQueue mergeQueueRemovals:timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent { id createdAt reason } } }"
+      : "";
   return `query($owner: String!, $name: String!, $number: Int!, $headRef: String!) {
   repository(owner: $owner, name: $name) {
     mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerPermission
@@ -834,6 +853,7 @@ export const pullRequestCoreGraphQlQuery = (host: string) => {
       number title url body state isDraft mergeable reviewDecision
       mergeStateStatus${queue}
       additions deletions changedFiles createdAt updatedAt mergedAt closedAt
+      mergeCommit { oid } mergedBy { login }
       headRefName baseRefName headRefOid isCrossRepository
       headRepositoryOwner { login }
       author { login avatarUrl ... on User { id name } }
@@ -1380,6 +1400,9 @@ export interface GitHubPullRequestListItem {
 export interface GitHubPullRequestDetail extends GitHubPullRequestListItem {
   readonly approvalDecision?: PullRequestReviewDecision | null;
   readonly mergeReadiness?: PullRequestMergeReadiness;
+  readonly mergeQueueRemoval?: PullRequestMergeQueueRemoval;
+  readonly mergeCommitSha?: string;
+  readonly mergedBy?: string;
   /** True only when GitHub says the head belongs to another repository. */
   readonly isCrossRepository?: boolean;
   /** The owner of the head branch's repository; null where `gh` did not say. */
@@ -1839,12 +1862,24 @@ function toMergeReadiness(
 function toDetail(raw: Schema.Schema.Type<typeof RawDetailSchema>): GitHubPullRequestDetail {
   const autoMergeMethod = toMergeMethod(raw.autoMergeRequest?.mergeMethod);
   const mergeReadiness = toMergeReadiness(raw);
+  const removal = raw.mergeQueueRemovals?.nodes.at(-1);
   return {
     ...toListItem(raw),
     ...(raw.reviewDecision === undefined
       ? {}
       : { approvalDecision: toReviewDecision(raw.reviewDecision) }),
     ...(mergeReadiness === undefined ? {} : { mergeReadiness }),
+    ...(raw.mergeCommit?.oid ? { mergeCommitSha: raw.mergeCommit.oid } : {}),
+    ...(raw.mergedBy?.login ? { mergedBy: raw.mergedBy.login } : {}),
+    ...(removal
+      ? {
+          mergeQueueRemoval: {
+            id: removal.id,
+            removedAt: removal.createdAt,
+            reason: trimmed(removal.reason),
+          },
+        }
+      : {}),
     ...(typeof raw.isCrossRepository === "boolean"
       ? { isCrossRepository: raw.isCrossRepository }
       : {}),
@@ -2257,7 +2292,9 @@ const WATCH_FINGERPRINT_CHECK_COUNTS =
  */
 const pullRequestWatchFingerprintSelection = (host: string) =>
   "state mergeable headRefOid isDraft reviewDecision mergeStateStatus " +
-  (host.toLowerCase() === "github.com" ? "isMergeQueueEnabled isInMergeQueue " : "") +
+  (host.toLowerCase() === "github.com"
+    ? "isMergeQueueEnabled isInMergeQueue mergeQueueRemovals:timelineItems(itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { filteredCount } "
+    : "") +
   `comments(first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) { ${WATCH_FINGERPRINT_EDITS} } ` +
   `reviews(last: 100) { ${WATCH_FINGERPRINT_EDITS} } ` +
   "reviewThreads { totalCount } " +
@@ -2308,6 +2345,7 @@ const decodeWatchFingerprintEntry = Schema.decodeUnknownExit(
     mergeStateStatus: Schema.NullOr(Schema.String),
     isMergeQueueEnabled: Schema.optional(Schema.Boolean),
     isInMergeQueue: Schema.optional(Schema.Boolean),
+    mergeQueueRemovals: Schema.optional(Schema.Struct({ filteredCount: Schema.Int })),
     comments: RawEditedSchema,
     reviews: RawEditedSchema,
     reviewThreads: Schema.Struct({ totalCount: Schema.Int }),
@@ -2371,6 +2409,7 @@ export function decodePullRequestWatchFingerprintsJson(
         pr.mergeStateStatus ?? "",
         pr.isMergeQueueEnabled ?? "",
         pr.isInMergeQueue ?? "",
+        pr.mergeQueueRemovals?.filteredCount ?? 0,
         stateCounts(contexts?.checkRunCountsByState ?? null),
         stateCounts(contexts?.statusContextCountsByState ?? null),
       ].join(" "),

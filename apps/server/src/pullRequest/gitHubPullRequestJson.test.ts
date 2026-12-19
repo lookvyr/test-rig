@@ -347,6 +347,33 @@ describe("pull request detail decoding", () => {
     expect(decoded.mergeReadiness?.status).toBe("blocked");
   });
 
+  it("reads GitHub merge identity and the latest queue removal, omitting queue fields on Enterprise", () => {
+    const removal = {
+      id: "dequeue",
+      createdAt: "2026-08-12T10:00:00.000Z",
+      reason: "failed checks",
+    };
+    const detail = expectSuccess(
+      decodePullRequestDetailJson(
+        JSON.stringify({
+          ...JSON.parse(detailJson),
+          mergeCommit: { oid: "abc123456" },
+          mergedBy: { login: "maintainer" },
+          mergeQueueRemovals: { nodes: [removal] },
+        }),
+      ),
+    );
+    expect(detail).toMatchObject({
+      mergeCommitSha: "abc123456",
+      mergedBy: "maintainer",
+      mergeQueueRemoval: { id: "dequeue", removedAt: removal.createdAt, reason: removal.reason },
+    });
+    expect(pullRequestCoreGraphQlQuery("github.com")).toContain("REMOVED_FROM_MERGE_QUEUE_EVENT");
+    expect(pullRequestCoreGraphQlQuery("github.example.com")).not.toContain(
+      "REMOVED_FROM_MERGE_QUEUE_EVENT",
+    );
+  });
+
   it("maps host merge states without guessing when queue information is missing", () => {
     const raw = JSON.parse(detailJson);
     const decode = (entry: Record<string, unknown>) =>

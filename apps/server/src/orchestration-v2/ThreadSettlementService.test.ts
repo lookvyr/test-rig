@@ -397,6 +397,21 @@ describe("resolveAutoSettlementAt", () => {
       });
     expect(settle(merged)).toBeNull();
     expect(settle(review)).toEqual(at(-600_000));
+    expect(
+      settle({
+        ...review,
+        watch: {
+          startedAt: DateTime.formatIso(at(-600_000)),
+          headSha: null,
+          failedChecks: [],
+          passed: false,
+          remarksThrough: DateTime.formatIso(at(-600_000)),
+          remarkIds: [],
+          conflicting: false,
+          wakes: 0,
+        },
+      }),
+    ).toBeNull();
     expect(settle(review, link(2, "open"))).toBeNull();
     expect(settle({ ...review, linkedAt: DateTime.formatIso(at(0)) })).toBeNull();
     // An unrelated recent merge cannot revive a stale personal PR as a settlement signal.

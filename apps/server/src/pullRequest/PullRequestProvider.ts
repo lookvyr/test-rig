@@ -22,6 +22,7 @@ import type {
   PullRequestMergeMethod,
   PullRequestMergeability,
   PullRequestMergeReadiness,
+  PullRequestMergeQueueRemoval,
   PullRequestOmittedFileStat,
   PullRequestReaction,
   PullRequestReactionContent,
@@ -226,6 +227,9 @@ export interface ProviderChangeRequestStat {
 export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
   readonly approvalDecision?: PullRequestReviewDecision | null;
   readonly mergeReadiness?: PullRequestMergeReadiness;
+  readonly mergeQueueRemoval?: PullRequestMergeQueueRemoval;
+  readonly mergeCommitSha?: string;
+  readonly mergedBy?: string;
   /** The head commit, where the host's detail read reports it. */
   readonly headSha?: string | null;
   readonly body: string;

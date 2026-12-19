@@ -5893,7 +5893,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             SELECT t.thread_id, t.payload_json,
               r.run_id AS latest_run_id,
               r.status AS latest_run_status,
-              r.requested_at AS latest_run_requested_at,
+              -- A final PR watch update reports the outcome. It cannot count as new work
+              -- that resumed after the merge. Keep the run's completion for inactivity.
+              CASE WHEN json_extract(r.payload_json, '$.userMessageId') GLOB 'message:pr-watch:*'
+                THEN NULL ELSE r.requested_at END AS latest_run_requested_at,
               json_extract(r.payload_json, '$.startedAt') AS latest_run_started_at,
               r.completed_at AS latest_run_completed_at,
               (
@@ -5901,6 +5904,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 FROM orchestration_v2_projection_messages message
                 WHERE message.thread_id = t.thread_id AND message.role = 'user'
                   AND NOT ${isIdleCompactionMessage("message")}
+                  AND NOT (message.message_id GLOB 'message:pr-watch:*'
+                    AND json_extract(message.payload_json, '$.notification.source.kind') IS 'monitor')
                 ORDER BY message.updated_at DESC, message.message_id DESC
                 LIMIT 1
               ) AS latest_user_message_at

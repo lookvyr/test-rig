@@ -320,6 +320,7 @@ describe("gitHubViewerPermissions", () => {
       expect(detail.workflowApprovalsRequired).toBeUndefined();
       expect(detail.checks).toContainEqual({
         name: "Workflow approval status",
+        placeholder: true,
         status: "action-required",
         description: "GitHub could not determine whether workflows are awaiting approval.",
         url: null,
@@ -614,6 +615,7 @@ it.effect("keeps an unsafe workflow approval scope visible as unknown", () =>
     expect(detail.checks).toEqual([
       {
         name: "Workflow approval status",
+        placeholder: true,
         status: "action-required",
         description: "GitHub could not determine whether workflows are awaiting approval.",
         url: null,

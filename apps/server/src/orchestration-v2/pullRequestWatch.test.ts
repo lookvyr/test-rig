@@ -621,3 +621,49 @@ describe("pullRequestWatchMessage", () => {
     });
   });
 });
+
+it("distinguishes checks awaiting maintainers and tracks an unfinished gate without treating a missing head as a push", () => {
+  const pending = evaluatePullRequestWatch(watch(), detail(), []);
+  assert.isTrue(pending.next.checksPending);
+  const approval = check("build", "action-required");
+  const required = evaluatePullRequestWatch(
+    pending.next,
+    detail({ headSha: undefined, checks: [approval] }),
+    [],
+  );
+  assert.equal(required.next.headSha, pending.next.headSha);
+  assert.deepEqual(required.changes, [{ kind: "maintainer-action", checks: [approval] }]);
+  assert.isFalse(required.next.checksPending);
+  assert.deepEqual(
+    evaluatePullRequestWatch(required.next, detail({ checks: [approval] }), []).changes,
+    [],
+  );
+  const missing = evaluatePullRequestWatch(
+    watch(),
+    detail({ checks: [{ ...approval, placeholder: true }] }),
+    [],
+  );
+  assert.deepEqual(missing.changes, []);
+  assert.isFalse(missing.next.passed);
+});
+
+it("reports each real merge queue removal once, suppressing historical and merged entries", () => {
+  const removal = { id: "first", removedAt: "2025-01-01T00:00:00Z", reason: "failed checks" };
+  const old = evaluatePullRequestWatch(watch(), detail({ mergeQueueRemoval: removal }), []);
+  assert.deepEqual(old.changes, []);
+  const current = { ...removal, id: "current", removedAt: STARTED };
+  const report = evaluatePullRequestWatch(old.next, detail({ mergeQueueRemoval: current }), []);
+  assert.deepEqual(report.changes, [{ kind: "merge-queue-removed", reason: "failed checks" }]);
+  assert.deepEqual(
+    evaluatePullRequestWatch(report.next, detail({ mergeQueueRemoval: current }), []).changes,
+    [],
+  );
+  assert.deepEqual(
+    evaluatePullRequestWatch(
+      report.next,
+      detail({ mergeQueueRemoval: { ...current, id: "merged", reason: "merged" } }),
+      [],
+    ).changes,
+    [],
+  );
+});

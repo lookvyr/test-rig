@@ -3527,6 +3527,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     ...ThreadPullRequestKey.fields,
     startedAt: IsoDateTime,
+    /** Apply this observation only while the exact same watch is current. */
+    expectedWatch: Schema.optional(ThreadPullRequestWatch),
     /** The watch to record, or null to end it. */
     watch: Schema.NullOr(ThreadPullRequestWatch),
     wake: Schema.optional(

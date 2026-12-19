@@ -2984,6 +2984,24 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
         watch: recorded,
       });
       assert.deepEqual(yield* watchOf, recorded);
+      // A host read that started before a push cannot overwrite the new observation.
+      const stale = yield* orchestrator
+        .dispatch({
+          type: "thread.pull-request-watch.sync",
+          commandId: CommandId.make("pr-watch-pre-push"),
+          threadId,
+          ...key,
+          startedAt: started.startedAt,
+          expectedWatch: started,
+          watch: started,
+          wake: {
+            messageId: MessageId.make("stale-watch-wake"),
+            text: "Old head passed",
+            notification: { source: { kind: "monitor" }, outcome: "updated", summary: "#7" },
+          },
+        })
+        .pipe(Effect.flip);
+      assert.equal(stale._tag, "OrchestratorDispatchError");
       assert.isTrue((yield* maintenance.rebuild).valid);
       assert.deepEqual(yield* watchOf, recorded);
 

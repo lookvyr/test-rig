@@ -216,6 +216,8 @@ export function isAutoSettlementCandidate(
   // Terminal subprocesses are checked separately just before dispatch.
   if (thread.activityRunStatus != null) return false;
   if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])) return false;
+  // The final notification belongs to the watcher. Settling first would discard it.
+  if (thread.pullRequests?.some((link) => link.watch)) return false;
   if (threadHasQueuedTurnStart(thread, nowMs)) return false;
   return !isSnoozed(thread, nowMs);
 }
