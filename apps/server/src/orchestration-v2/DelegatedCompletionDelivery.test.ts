@@ -1715,6 +1715,42 @@ it.layer(TestLayer)("delegated tasks across a server restart", (it) => {
           }),
           undefined,
         );
+        for (const failureClass of [
+          "usage_limit",
+          "permission_error",
+          "validation_error",
+          "transport_error",
+        ] as const) {
+          const plan = delegatedDeliveryStartRetry(one, parentRunId, [task], {
+            ...projection,
+            turnItems: [
+              {
+                id: TurnItemId.make("failed-start"),
+                type: "error",
+                threadId,
+                runId: one.id,
+                nodeId: one.rootNodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "failed",
+                title: "Failed to start",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                failure: {
+                  class: failureClass,
+                  message: "The provider rejected the wake.",
+                  code: null,
+                  retryable: null,
+                },
+              },
+            ],
+          });
+          assert.equal(plan?.delayMs, failureClass === "transport_error" ? 5000 : undefined);
+        }
         const interrupted = { ...one, status: "interrupted" as const };
         assert.equal(
           delegatedDeliveryStartRetry(interrupted, parentRunId, [task], projection),
