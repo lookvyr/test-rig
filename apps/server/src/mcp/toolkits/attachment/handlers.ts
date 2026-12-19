@@ -88,7 +88,7 @@ export const AttachmentHandlersLive = AttachmentToolkit.toLayer(
           // Fresh uploads are checked against their owner. Only a reference to a
           // previously sent attachment needs the destination's message history.
           const pendingOnly = input.attachments.every(Claims.attachmentIsPendingUpload);
-          const { threads, projection, scope } = yield* readWritableThread(
+          const { threads, projection, scope, caller } = yield* readWritableThread(
             input.threadId,
             pendingOnly ? [] : ["messages"],
           );

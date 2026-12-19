@@ -31,6 +31,7 @@ import * as Deferred from "effect/Deferred";
 
 import type { ProviderAdapterV2Shape } from "../orchestration-v2/ProviderAdapter.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderRegistry from "../provider/Services/ProviderRegistry.ts";
 import { buildUnavailableProviderSnapshot } from "../provider/unavailableProviderSnapshot.ts";
@@ -876,7 +877,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     turnItems: [],
   } as unknown as OrchestrationV2ThreadProjection;
 
-  it.effect("snapshots the parent selection in every batched thread", () =>
+  it.effect("inherits the parent tool selection and enforces each batched prompt’s own mode", () =>
     Effect.gen(function* () {
       const toolOverrides = {
         mcpServers: { build: false },
@@ -884,6 +885,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       };
       const parent = parentProjection([]);
       const selections: Array<unknown> = [];
+      const messageModes: Array<string | undefined> = [];
       const dependencies = Layer.mergeAll(
         Layer.mock(ProjectService.ProjectService)({}),
         Layer.mock(SecretRequests.SecretRequests)({}),
@@ -896,7 +898,9 @@ describe("OrchestratorMcpService provider resolution", () => {
                 : { ...childProjection, thread: { ...parent.thread, id: threadId } },
             ),
           dispatch: (command) =>
-            Effect.sync(() => {
+            Effect.gen(function* () {
+              if (command.type === "message.dispatch")
+                messageModes.push((yield* DispatchModeLimit)?.interactionMode);
               if (command.type === "thread.create") selections.push(command.toolOverrides);
               return { sequence: 1, storedEvents: [] } as never;
             }),
@@ -917,9 +921,14 @@ describe("OrchestratorMcpService provider resolution", () => {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         yield* service.createThreads(scope, {
           clientRequestId: "batch",
-          threads: [{ title: "One" }, { title: "Two" }],
+          threads: [
+            { title: "One", prompt: "Plan this", interactionMode: "plan" },
+            { title: "Two", prompt: "Do this" },
+          ],
         });
         assert.deepEqual(selections, [toolOverrides, toolOverrides]);
+        // A replay can target an already-created thread whose modes changed.
+        assert.deepEqual(messageModes, ["plan", "default"]);
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
     }),
   );

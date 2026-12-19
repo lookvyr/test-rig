@@ -3055,6 +3055,7 @@ const make = Effect.gen(function* () {
                         `Unable to start thread ${index + 1}: ${errorMessage(error)}`,
                       ),
                     ),
+                    withDispatchModeLimit(scope, { runtimeMode, interactionMode }),
                   );
               }
               const projection = yield* loadProjection(threadId);
