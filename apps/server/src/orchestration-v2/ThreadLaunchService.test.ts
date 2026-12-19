@@ -3299,6 +3299,24 @@ it.effect(
       const idle = yield* launch({ title: "Idle", message: "  \n" });
       assert.include(idle, { status: null, runId: null });
 
+      // A retry may have reached thread.create but not the first message.
+      // Never send that first message to a thread broader than requested.
+      const resume = {
+        title: "Retry the first prompt",
+        clientRequestId: otherKey,
+        projectId: otherProjectId,
+        message: "Plan a review",
+      };
+      assert.include(yield* launch({ ...resume, interactionMode: "plan" }), {
+        code: "interaction_mode_escalation_denied",
+      });
+      const untouched = yield* threads.getThreadProjection(other.threadId);
+      assert.isEmpty(untouched.messages);
+      assert.isEmpty(untouched.runs);
+      const resumed = yield* launch(resume);
+      assert.include(resumed, { threadId: other.threadId });
+      assert.lengthOf((yield* threads.getThreadProjection(other.threadId)).runs, 1);
+
       const follow = {
         title: "Report back",
         message: "Run focused checks",

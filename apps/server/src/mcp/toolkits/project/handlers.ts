@@ -176,9 +176,30 @@ const projectHandlers = ProjectToolkit.of({
           message:
             "A launch retry requires the original thread and project. Use a fresh key for a new thread.",
         });
+      const hasPrompt = Boolean(input.message?.trim()) || requested.length > 0;
+      if (launched !== null && hasPrompt) {
+        yield* OrchestrationMcp.resolveRuntimeMode(runtimeMode, launched.runtimeMode);
+        yield* OrchestrationMcp.resolveInteractionMode(interactionMode, launched.interactionMode);
+      }
+      const previous =
+        replaying && hasPrompt
+          ? yield* threads
+              .getProjectThreadRecords({ projectId, threadId }, ["messages"], {
+                messageIds: [messageId],
+              })
+              .pipe(
+                Effect.map((records) =>
+                  records.messages.find((message) => message.id === messageId),
+                ),
+                Effect.mapError(unavailable),
+              )
+          : undefined;
+      // A create receipt alone does not mean the initial message was
+      // accepted. A first message still needs full checkout validation.
+      const replayingWorkspace = replaying && (!hasPrompt || previous !== undefined);
       const projects = yield* Project.ProjectService;
       const project =
-        replaying &&
+        replayingWorkspace &&
         input.reviewPullRequest === undefined &&
         input.workspaceStrategy?.type !== "existing_worktree"
           ? undefined
@@ -217,23 +238,12 @@ const projectHandlers = ProjectToolkit.of({
           url: `https://${host}/${repository}/pull/${number}`,
         };
       }
-      const previous =
-        replaying && requested.length > 0
-          ? yield* threads
-              .getProjectThreadRecords({ projectId, threadId }, ["messages"], {
-                messageIds: [messageId],
-              })
-              .pipe(
-                Effect.map((records) =>
-                  records.messages.find((message) => message.id === messageId),
-                ),
-                Effect.mapError(unavailable),
-              )
-          : undefined;
       if (previous === undefined) yield* assertPendingUploadOwnership(requested, scope.threadId);
       const attachments = previous?.attachments ?? requested;
       const workspace = yield* resolveLaunchWorkspace(
-        replaying && input.workspaceStrategy?.type !== "existing_worktree" ? undefined : project,
+        replayingWorkspace && input.workspaceStrategy?.type !== "existing_worktree"
+          ? undefined
+          : project,
         input.workspaceStrategy,
       );
       const result = yield* ThreadMessageIntake.launchThread({
