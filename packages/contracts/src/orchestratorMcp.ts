@@ -347,6 +347,7 @@ export const clampedPositiveInt = (maximum: number) =>
   );
 
 export const OrchestratorMcpThreadListInput = Schema.Struct({
+  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
   projectId: OrchestratorMcpProjectTarget,
   allProjects: Schema.optional(
     Schema.Boolean.annotate({ description: "List every project's threads." }),

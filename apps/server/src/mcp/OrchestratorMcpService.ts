@@ -92,6 +92,7 @@ import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
+import { requestCommandId } from "./McpRequestId.ts";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -2755,16 +2756,34 @@ const make = Effect.gen(function* () {
         const parent = yield* loadProjection(scope.threadId);
         const projectId =
           input.allProjects === true ? undefined : (input.projectId ?? parent.thread.projectId);
-        const projectThreads = yield* threadManagement
-          .listProjectThreads({
-            projectId,
-            includeSubagents: input.includeSubagents !== false,
-          })
-          .pipe(
-            Effect.mapError((error) =>
-              failure("orchestration_error", `Unable to list threads: ${errorMessage(error)}`),
-            ),
-          );
+        // A retry lookup is exact, scoped to this caller and independent of pagination.
+        const projectThreads = yield* input.clientRequestId === undefined
+          ? threadManagement
+              .listProjectThreads({
+                projectId,
+                includeSubagents: input.includeSubagents !== false,
+              })
+              .pipe(
+                Effect.mapError((error) =>
+                  failure("orchestration_error", `Unable to list threads: ${errorMessage(error)}`),
+                ),
+              )
+          : requestCommandId(scope.threadId, "launch", input.clientRequestId).pipe(
+              Effect.provideService(Crypto.Crypto, crypto),
+              Effect.flatMap((key) =>
+                threadManagement
+                  .getThreadShell(ThreadId.make(key))
+                  .pipe(Effect.mapError(threadManagementFailure)),
+              ),
+              Effect.map((thread) =>
+                thread !== null &&
+                thread.archivedAt === null &&
+                thread.deletedAt === null &&
+                (projectId === undefined || projectId === thread.projectId)
+                  ? [thread]
+                  : [],
+              ),
+            );
         const nowMs = yield* Clock.currentTimeMillis;
         const statuses = input.statuses === undefined ? null : new Set(input.statuses);
         const titleContains = input.titleContains?.toLocaleLowerCase();

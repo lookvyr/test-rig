@@ -14,6 +14,7 @@ import {
   ProjectUpdatePayload,
   ProjectId,
   OrchestratorMcpFailure,
+  OrchestratorMcpClientRequestId,
   SourceControlCloneRepositoryInput,
   SourceControlCloneRepositoryResult,
   WorkspaceFolder,
@@ -113,8 +114,21 @@ const ProjectCloneTool = Tool.make("t3_project_clone", {
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
-    'Create an ordinary TOP-LEVEL thread with an explicit workspace binding before its agent starts. Use this when the user requests independent work, a new thread, or a PR stack in its own worktree; use delegate_task for child subagents. Set workspaceStrategy to {type:"worktree",baseRef:"parent-branch",branch:"new-branch",startFromOrigin:false} for a new worktree based on local commits, or {type:"existing_worktree",worktreePath:"/absolute/path",branch:"existing-branch"} to use an existing checkout. For upstream commits, set startFromOrigin:true. Omitted workspaceStrategy means the project root, NOT the caller\'s worktree. Omit projectId/modelSelection/modes to inherit those settings. Set scratch:true instead of projectId for a thread without a project: it runs in a fresh folder of its own, outside any repository. Put the task in message. Do not ask the agent to create its own worktree via shell: that does not update the thread binding. Each call creates a new launch with no retry key; retain threadId and use t3_thread_read/t3_thread_wait to follow preparation. After errors or lost responses, inspect t3_thread_list before retrying. Attachments must be pending uploads. Requires an auto or full-access caller outside Plan mode. Omit runtimeMode to inherit yours; set full-access only when the user asks.',
+    'Create an independent top-level thread. For a child use delegate_task. Omit projectId, modelSelection and modes to inherit them. Omit workspaceStrategy to run at the project root. Set scratch:true for a separate Scratch folder. To stack on a local commit use workspaceStrategy:{type:"worktree",baseRef:"parent-branch",branch:"new-branch",startFromOrigin:false}. To reuse a checkout use {type:"existing_worktree",worktreePath:"/absolute/path"}. Use this binding instead of creating a worktree in the shell. Put the task in message, with optional pending uploads. Keep the same clientRequestId to retry a lost reply, or find it via t3_thread_list. A fresh key or no key starts another thread. Use t3_thread_read or t3_thread_wait to follow progress. Requires an auto or full-access caller outside Plan mode. Omit runtimeMode to inherit yours, and set full-access only when the user asks.',
   parameters: Schema.Struct({
+    clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+    notifyOnCompletion: Schema.optional(
+      Schema.Boolean.annotate({
+        description:
+          "Queue a status message to this caller when the first run and its delegates finish. Best effort for 24 hours. A restart can drop the notice.",
+      }),
+    ),
+    generateTitle: Schema.optional(
+      Schema.Boolean.annotate({
+        description:
+          "Generate a title from the initial message or attachments. The first line of title is the fallback.",
+      }),
+    ),
     projectId: Schema.optional(ProjectId),
     scratch: Schema.optional(
       Schema.Boolean.annotate({
@@ -141,6 +155,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   }),
   success: Schema.Struct({
     threadId: ThreadId,
+    link: Schema.String,
     projectId: ProjectId,
     modelSelection: ModelSelection,
     runId: Schema.NullOr(RunId),

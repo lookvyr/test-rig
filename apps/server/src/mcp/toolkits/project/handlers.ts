@@ -1,3 +1,4 @@
+import { provideDispatchModeLimit } from "../../../orchestration-v2/DispatchModeLimit.ts";
 import { withDispatchModeLimit } from "../../dispatchAccess.ts";
 import {
   MessageId,
@@ -21,10 +22,14 @@ import {
   newCommandId,
   readCaller,
   readMutationCaller,
+  runsUnattended,
   unavailable,
 } from "../../threadAccess.ts";
 import { groupSpawnedThread } from "../../spawnGroup.ts";
 import { ProjectToolkit } from "./tools.ts";
+import { notifyWhenLaunchEnds } from "./launchNotice.ts";
+import { firstLineTitle } from "../../firstLineTitle.ts";
+import { requestCommandId } from "../../McpRequestId.ts";
 import { assertPendingUploadOwnership } from "../attachment/handlers.ts";
 import * as WorkspaceFolders from "../../../workspace/WorkspaceFolders.ts";
 
@@ -84,16 +89,24 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
         caller.interactionMode,
         input.interactionMode,
       );
-      const commandId = yield* newCommandId();
+      const commandId =
+        input.clientRequestId === undefined
+          ? yield* newCommandId()
+          : yield* requestCommandId(scope.threadId, "launch", input.clientRequestId);
       const threadId = ThreadId.make(commandId);
       const messageId = MessageId.make(commandId);
-      const attachments = input.attachments ?? [];
-      if (attachments.some((attachment) => !Claims.attachmentIsPendingUpload(attachment)))
+      const requested = input.attachments ?? [];
+      if (input.generateTitle === true && !input.message?.trim() && requested.length === 0)
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Title generation requires a message or attachments.",
+        });
+      if (requested.some((attachment) => !Claims.attachmentIsPendingUpload(attachment)))
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
           message: "A new thread accepts only pending attachment uploads.",
         });
-      yield* assertPendingUploadOwnership(attachments, scope.threadId);
+
       if (
         input.scratch === true &&
         (input.projectId !== undefined || input.workspaceStrategy !== undefined)
@@ -116,16 +129,52 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
               ),
             )).projectId
           : (input.projectId ?? caller.projectId);
+      // The durable launch and initial-message receipts share stable ids. A retry
+      // must not change the original project or depend on the original upload.
+      const launched =
+        input.clientRequestId === undefined
+          ? null
+          : yield* threads.getThreadShell(threadId).pipe(Effect.mapError(unavailable));
+      const replaying = launched !== null;
+      if (launched !== null && (launched.projectId !== projectId || launched.deletedAt !== null))
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "A launch retry requires the original thread and project. Use a fresh key for a new thread.",
+        });
+      const previous =
+        replaying && requested.length > 0
+          ? yield* threads
+              .getProjectThreadRecords({ projectId, threadId }, ["messages"], {
+                messageIds: [messageId],
+              })
+              .pipe(
+                Effect.map((records) =>
+                  records.messages.find((message) => message.id === messageId),
+                ),
+                Effect.mapError(unavailable),
+              )
+          : undefined;
+      if (previous === undefined) yield* assertPendingUploadOwnership(requested, scope.threadId);
+      const attachments = previous?.attachments ?? requested;
+      const modelSelection =
+        launched?.modelSelection ?? input.modelSelection ?? caller.modelSelection;
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
         threadId,
         projectId,
-        title: input.title,
-        modelSelection: input.modelSelection ?? caller.modelSelection,
+        title: firstLineTitle(input.title) ?? input.title,
+        ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
+        modelSelection,
         runtimeMode,
         interactionMode,
+        runSetupScript:
+          runsUnattended(caller.runtimeMode) &&
+          caller.interactionMode === "default" &&
+          runsUnattended(runtimeMode) &&
+          interactionMode === "default",
         workspaceStrategy: input.workspaceStrategy ?? { type: "root" },
-        ...(input.message === undefined && attachments.length === 0
+        ...(!input.message?.trim() && attachments.length === 0
           ? {}
           : {
               initialMessage: {
@@ -147,9 +196,23 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
       );
       const thread = result.projection.thread;
       const run = result.projection.runs.find((run) => run.userMessageId === messageId);
-      if (!result.resumed) yield* groupSpawnedThread(scope, threads, thread.id);
+      if (!replaying && !result.resumed)
+        yield* groupSpawnedThread(scope, threads, thread.id).pipe(
+          provideDispatchModeLimit(scope, caller),
+        );
+      const link = OrchestrationMcp.threadLinkFor(scope, thread.id, thread.title);
+      if (input.notifyOnCompletion === true && run !== undefined)
+        yield* notifyWhenLaunchEnds(threads, {
+          callerId: caller.id,
+          callerProjectId: caller.projectId,
+          threadId: thread.id,
+          projectId: thread.projectId,
+          runId: run.id,
+          link,
+        }).pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach);
       return {
         threadId: thread.id,
+        link,
         projectId: thread.projectId,
         modelSelection: thread.modelSelection,
         runId: run?.id ?? null,

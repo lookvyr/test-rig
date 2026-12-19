@@ -40,7 +40,7 @@ it.effect("attributes a launched thread's first message to the calling thread", 
       archivedAt: null,
       deletedAt: null,
     } as OrchestrationV2ThreadShell;
-    let launchedSender: ThreadId | undefined;
+    let launch: ThreadLaunch.ThreadLaunchInput | undefined;
     const dependencies = Layer.mergeAll(
       NodeCrypto.layer,
       Layer.succeed(McpInvocationContext.McpInvocationContext, {
@@ -56,7 +56,7 @@ it.effect("attributes a launched thread's first message to the calling thread", 
       }),
       Layer.mock(ThreadLaunch.ThreadLaunchService)({
         launch: (input) => {
-          launchedSender = input.initialMessage?.senderThreadId;
+          launch = input;
           return Effect.succeed({
             threadId: input.threadId,
             projection: {
@@ -79,10 +79,18 @@ it.effect("attributes a launched thread's first message to the calling thread", 
       Effect.provide(ProjectHandlersLive.pipe(Layer.provide(dependencies))),
     );
     const result = yield* toolkit
-      .handle("t3_thread_launch", { title: "Audit", message: "Review the change" })
+      .handle("t3_thread_launch", {
+        title: "Audit\u2028extra",
+        message: "Review the change",
+        generateTitle: true,
+      })
       .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
     expect(result.at(-1)?.result).toMatchObject({ projectId, modelSelection });
-    expect(launchedSender).toBe(sourceThreadId);
+    expect(launch).toMatchObject({
+      title: "Audit",
+      generateTitle: true,
+      initialMessage: { senderThreadId: sourceThreadId },
+    });
   }),
 );
 

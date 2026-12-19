@@ -61,6 +61,9 @@ import type { ProviderAdapterV2Shape } from "./ProviderAdapter.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
+import * as McpInvocation from "../mcp/McpInvocationContext.ts";
+import { ProjectHandlersLive } from "../mcp/toolkits/project/handlers.ts";
+import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import { ProviderInstanceRegistry } from "../provider/Services/ProviderInstanceRegistry.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -2866,6 +2869,115 @@ const delegationProvider: ServerProvider = {
   slashCommands: [],
   skills: [],
 };
+
+it.effect(
+  "replays a single MCP launch across a lost response without changing the user's group or title",
+  () => {
+    const harness = makeHarness({
+      providers: [delegationProvider],
+      serverSettings: { threadGroupsEnabled: true },
+    });
+    const scope = {
+      environmentId: EnvironmentId.make("launch-retry-test"),
+      threadId: ThreadId.make("thread:launch-parent"),
+      providerSessionId: "parent-session",
+      providerInstanceId: modelSelection.instanceId,
+      capabilities: new Set(["orchestration"] as const),
+      issuedAt: 1,
+    };
+    const dependencies = Layer.mergeAll(
+      harness.layer,
+      NodeCrypto.layer,
+      ServerConfig.layerTest(process.cwd(), { prefix: "mcp-launch-retry-" }).pipe(
+        Layer.provide(NodeServices.layer),
+      ),
+      Layer.succeed(McpInvocation.McpInvocationContext, scope),
+      Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+      Layer.mock(ProviderInstanceRegistry)({}),
+      Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
+      Layer.mock(SecretRequests.SecretRequests)({}),
+    );
+    return Effect.gen(function* () {
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const parent = launchInput({
+        command: "create-parent",
+        thread: scope.threadId,
+        message: "Start a review",
+      });
+      yield* launches.launch(parent);
+      yield* waitUntil(() =>
+        threads
+          .getThreadShell(scope.threadId)
+          .pipe(Effect.map((thread) => thread?.activeRunId != null)),
+      );
+      const toolkit = yield* ProjectToolkit.pipe(Effect.provide(ProjectHandlersLive));
+      const launch = (params: Parameters<typeof toolkit.handle<"t3_thread_launch">>[1]) =>
+        toolkit.handle("t3_thread_launch", params).pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((result) => result.at(-1)!.result),
+        );
+      const input = {
+        title: "Review code\nMore details",
+        message: "Inspect test coverage",
+        clientRequestId: "first-review",
+      };
+      const [first, raced] = yield* Effect.all([launch(input), launch(input)], {
+        concurrency: "unbounded",
+      });
+      if (!("threadId" in first)) throw new Error(first.message);
+      assert.include(raced, { threadId: first.threadId, runId: first.runId });
+      assert.include(first.link, first.threadId);
+      const threadId = first.threadId;
+      const original = yield* threads.getThreadProjection(threadId);
+      assert.equal(original.thread.title, "Review code");
+      assert.equal(original.runs.length, 1);
+      assert.equal(original.messages[0]?.senderThreadId, scope.threadId);
+      const group = { id: "reviewers", name: "Reviewers" };
+      yield* threads.dispatch({
+        type: "thread.group.set",
+        threadId,
+        commandId: CommandId.make("group-review"),
+        expectedGroup: null,
+        change: { kind: "create", group },
+      });
+      yield* threads.dispatch({
+        type: "thread.metadata.update",
+        threadId,
+        commandId: CommandId.make("rename-review"),
+        title: "New name",
+      });
+      const retry = yield* launch(input);
+      assert.include(retry, { threadId, runId: first.runId });
+      const replayed = yield* threads.getThreadProjection(threadId);
+      assert.equal(replayed.thread.title, "New name");
+      assert.deepEqual(replayed.thread.group, group);
+      assert.equal(replayed.runs.length, 1);
+      assert.equal(replayed.messages.length, 1);
+      const query = { clientRequestId: input.clientRequestId };
+      const found = yield* service.listThreads(scope, query);
+      assert.deepEqual(
+        found.threads.map((thread) => thread.threadId),
+        [threadId],
+      );
+      assert.equal(
+        (yield* service.listThreads(scope, { ...query, projectId: otherProjectId })).total,
+        0,
+      );
+      assert.equal((yield* service.listThreads({ ...scope, threadId }, query)).total, 0);
+      assert.include(yield* launch({ ...input, projectId: otherProjectId }), {
+        code: "invalid_request",
+      });
+      assert.include(yield* launch({ title: "Generate", message: "   ", generateTitle: true }), {
+        code: "invalid_request",
+      });
+      const idle = yield* launch({ title: "Idle", message: "  \n" });
+      assert.include(idle, { status: null, runId: null });
+    }).pipe(Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provideMerge(dependencies))));
+  },
+);
 
 it.effect.each([
   "shared",
