@@ -2,6 +2,13 @@
 
 Ask your agent for an interactive chart, table, diagram, or small HTML dashboard. The agent can preview a page first, inspect its screenshot, console messages, and measured height, then publish the finished page directly into the conversation. It stays visible when the surrounding tool activity is collapsed.
 
+For a report that is already in the thread’s workspace, ask the agent to preview
+or publish the saved file. Auto and Full Access threads can use an absolute path
+to a complete .html or .htm document beginning with a doctype or HTML tag.
+Keep local images in that workspace too. Each image can be up to 10 MiB, and
+the complete page with images embedded can be up to 25 MiB. In other permission
+modes, pass the HTML and image data directly.
+
 Visualizations follow your current theme and fonts. Buttons, sliders, and other page controls work inside the conversation. Select **Expand** above a visualization for a larger view. Zoom from 50% to 200%, or select the percentage to reset to 100%. Close the viewer or press Escape to return to the conversation. Your inputs and other interactive state stay with the page when expanding and closing; each expansion starts at 100% zoom.
 
 Increasing zoom above 100% automatically turns on the **Hand tool**. Drag to pan the zoomed view in any direction with a mouse. Turn the Hand tool off to select text, follow links, or use the page's controls; turn it back on to pan again. For long pages, turn Hand off to scroll inside the HTML content. Returning to 100% or resetting zoom turns it off.

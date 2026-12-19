@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { HostProcessEnvironment } from "@t3tools/shared/hostProcess";
+import { HostProcessEnvironment, HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { describe, expect, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
@@ -47,22 +47,28 @@ describe("HtmlRender", () => {
       if (!executable) return ctx.skip("Set TEST_RIG_TEST_BROWSER to run this test.");
       yield* Effect.gen(function* () {
         const htmlRender = yield* HtmlRender.HtmlRender;
+        const fs = yield* FileSystem.FileSystem;
+        const paths = yield* Path.Path;
+        const workspaceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "preview-test-" });
+        const path = paths.join(workspaceRoot, "garden.html");
+        const html = [
+          "<!doctype html><html><head><style>h1{color:#18181b}@media(prefers-color-scheme:dark){h1{color:#fafafa}}</style></head>",
+          "<body><h1>The moon garden opens at dusk</h1>",
+          '<script>console.log(matchMedia("(prefers-color-scheme:dark)").matches,',
+          'getComputedStyle(document.querySelector("h1")).color);</script></body></html>',
+        ].join("");
+        yield* fs.writeFileString(path, html);
         for (const appearance of [undefined, "dark", "light"] as const) {
           const preview = yield* htmlRender.preview({
             appearance,
-            html: [
-              "<style>h1{color:#18181b}@media(prefers-color-scheme:dark){h1{color:#fafafa}}</style>",
-              "<h1>The moon garden opens at dusk</h1>",
-              '<script>console.log(matchMedia("(prefers-color-scheme:dark)").matches,',
-              'getComputedStyle(document.querySelector("h1")).color);</script>',
-            ].join(""),
+            ...(appearance === undefined ? { html } : { path, workspaceRoot }),
           });
           expect(preview.consoleMessages).toContainEqual({
             level: "log",
             text: appearance === "light" ? "false rgb(24, 24, 27)" : "true rgb(250, 250, 250)",
           });
         }
-      }).pipe(Effect.provide(layerHtmlRender(executable)));
+      }).pipe(Effect.provide(layerHtmlRender(executable)), Effect.scoped);
     }),
   );
   it.effect("inlines local images by absolute path and leaves URLs and relative paths alone", () =>
@@ -90,6 +96,7 @@ describe("HtmlRender", () => {
           ...kept.map((src) => `<img src="${src}">`),
           "</body></html>",
         ].join(""),
+        directory,
       );
 
       const pngUri = `data:image/png;base64,${Buffer.from(PNG_BYTES).toString("base64")}`;
@@ -120,7 +127,7 @@ describe("HtmlRender", () => {
       ].join("\n");
       yield* fileSystem.writeFileString(svg, source);
 
-      const prepared = yield* htmlRender.prepare(`<img src="${svg}">`);
+      const prepared = yield* htmlRender.prepare(`<img src="${svg}">`, directory);
 
       expect(prepared).toContain(
         `data:image/svg+xml;base64,${Buffer.from(source).toString("base64")}`,
@@ -161,6 +168,7 @@ describe("HtmlRender", () => {
       const error = yield* htmlRender
         .prepare(
           `<img src="${missing}"><img src='${folder}'><img src="C:\\nope\\shot.webp"><img src="${secret}"><img src="${report}"><img src="${config}"><img src="${stalling}"><img src="${unclosed}"><img src="${upper}"><img src="${longer}">`,
+          directory,
         )
         .pipe(Effect.flip);
 
@@ -207,6 +215,89 @@ describe("HtmlRender", () => {
       expect(html).toContain('<style id="t3-theme">');
       expect(html).toContain("<p>Quarterly revenue</p>");
     }).pipe(Effect.provide(layerTest)),
+  );
+  it.effect(
+    "publishes a workspace document and enforces file and image boundaries before launching Chrome",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const config = yield* ServerConfig.ServerConfig;
+        const service = yield* HtmlRender.HtmlRender;
+        const workspaceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "html-root-" });
+        const outside = yield* fs.makeTempDirectoryScoped({ prefix: "html-outside-" });
+        const inside = (file: string) => path.join(workspaceRoot, file);
+        const render = (file: string) =>
+          service.publish({
+            threadId: ThreadId.make("workspace-chart"),
+            title: "Chart",
+            height: 220,
+            path: file,
+            workspaceRoot,
+          });
+        const plot = inside("plot.png");
+        yield* fs.writeFile(plot, PNG_BYTES);
+        const report = inside("report.html");
+        yield* fs.writeFileString(
+          report,
+          '<!DOCTYPE html><html><img src="' + plot + '"><p>Quarterly results</p></html>',
+        );
+        const reference = yield* render(report);
+        const stored = resolveAttachmentPathById({
+          attachmentsDir: config.attachmentsDir,
+          attachmentId: reference.attachmentId,
+        });
+        const published = yield* fs.readFileString(stored!);
+        expect(published).toContain("Quarterly results");
+        expect(published).toContain("data:image/png;base64,");
+        expect(published).not.toContain(workspaceRoot);
+        const remote = path.join(outside, "report.html");
+        yield* fs.writeFileString(remote, "<html>Separate project</html>");
+        const sensitive = inside("key.html");
+        yield* fs.writeFileString(sensitive, "API_KEY=secret");
+        yield* fs.writeFileString(inside("wrong.txt"), "<html>Not a document file</html>");
+        for (const invalid of [remote, "report.html", sensitive, inside("wrong.txt")]) {
+          const error = yield* render(invalid).pipe(Effect.flip);
+          expect(error._tag).toBe("HtmlRenderFileError");
+          expect(error.message).not.toContain("API_KEY");
+        }
+        expect((yield* render(inside("missing.html")).pipe(Effect.flip))._tag).toBe(
+          "HtmlRenderFileNotFoundError",
+        );
+        const internal = path.join(config.stateDir, "report.html");
+        yield* fs.writeFileString(internal, "<html>Internal</html>");
+        expect(
+          (yield* service
+            .preview({ workspaceRoot: config.baseDir, path: internal })
+            .pipe(Effect.flip))._tag,
+        ).toBe("HtmlRenderFileError");
+        if ((yield* HostProcessPlatform) !== "win32") {
+          const alias = inside("alias.html");
+          yield* fs.symlink(remote, alias);
+          expect((yield* render(alias).pipe(Effect.flip))._tag).toBe("HtmlRenderFileError");
+          const hard = inside("linked.html");
+          yield* fs.link(remote, hard);
+          expect((yield* render(hard).pipe(Effect.flip))._tag).toBe("HtmlRenderFileError");
+          const externalImage = path.join(outside, "external.png");
+          yield* fs.writeFile(externalImage, PNG_BYTES);
+          const imageLink = inside("image-link.png");
+          yield* fs.symlink(externalImage, imageLink);
+          yield* fs.writeFileString(report, '<html><img src="' + imageLink + '"></html>');
+          expect((yield* render(report).pipe(Effect.flip))._tag).toBe(
+            "HtmlRenderImagesNotFoundError",
+          );
+        }
+        expect(
+          (yield* service.preview({ html: '<img src="' + plot + '">' }).pipe(Effect.flip))._tag,
+        ).toBe("HtmlRenderLocalImagesDeniedError");
+        yield* fs.truncate(report, 25 * 1024 * 1024 + 1);
+        expect((yield* render(report).pipe(Effect.flip))._tag).toBe("HtmlRenderFileTooLargeError");
+        yield* fs.truncate(plot, 10 * 1024 * 1024 + 1);
+        expect(
+          (yield* service.prepare('<img src="' + plot + '">', workspaceRoot).pipe(Effect.flip))
+            ._tag,
+        ).toBe("HtmlRenderImageTooLargeError");
+      }).pipe(Effect.provide(layerTest)),
   );
   it.effect("removes the page when publishing is interrupted", () =>
     Effect.gen(function* () {

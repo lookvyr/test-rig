@@ -8,6 +8,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as ProjectService from "../../../project/ProjectService.ts";
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -21,10 +22,13 @@ it.effect(
       const threadId = ThreadId.make("render-owner");
       const providerInstanceId = ProviderInstanceId.make("codex");
       let active = true;
+      let runtimeMode: OrchestrationV2ThreadShell["runtimeMode"] = "approval-required";
+      const sources: HtmlRender.HtmlRenderSource[] = [];
       let fail = false;
       const published: ThreadId[] = [];
       const reference = { attachmentId: "page", title: "Chart", height: 300 };
       const dependencies = Layer.mergeAll(
+        Layer.mock(ProjectService.ProjectService)({}),
         Layer.succeed(McpInvocationContext.McpInvocationContext, {
           environmentId: EnvironmentId.make("environment"),
           threadId,
@@ -39,6 +43,8 @@ it.effect(
               id: threadId,
               providerInstanceId,
               activeRunId: active ? "run" : null,
+              runtimeMode,
+              worktreePath: "/project/worktree",
               archivedAt: null,
               deletedAt: null,
             } as OrchestrationV2ThreadShell),
@@ -46,6 +52,7 @@ it.effect(
         Layer.mock(HtmlRender.HtmlRender)({
           publish: (input) => {
             published.push(input.threadId);
+            sources.push(input);
             return fail
               ? Effect.fail(
                   new HtmlRender.HtmlRenderImagesNotFoundError({ paths: ["/missing.png"] }),
@@ -71,6 +78,30 @@ it.effect(
           code: "invalid_request",
           message: expect.stringContaining("/missing.png"),
         });
+        fail = false;
+        const renderPage = (source: { html?: string; path?: string }) =>
+          toolkit.handle("html_render", { ...source, title: "Report", height: 400 }).pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((results) => results.at(-1)?.result),
+          );
+        const path = "/project/worktree/report.html";
+        expect(yield* renderPage({})).toMatchObject({ code: "invalid_request" });
+        expect(yield* renderPage({ path, html: "<p>Both</p>" })).toMatchObject({
+          code: "invalid_request",
+        });
+        expect(yield* renderPage({ path })).toMatchObject({ code: "capability_denied" });
+        expect(yield* renderPage({ html: '<img src="/project/worktree/plot.png">' })).toMatchObject(
+          { code: "capability_denied" },
+        );
+        expect(published).toHaveLength(2);
+        for (const mode of ["full-access", "auto"] as const) {
+          runtimeMode = mode;
+          expect(yield* renderPage({ path })).toMatchObject({ htmlRender: reference });
+          expect(sources.at(-1)).toMatchObject({ path, workspaceRoot: "/project/worktree" });
+        }
+        active = false;
+        expect(yield* renderPage({ path })).toMatchObject({ code: "parent_not_active" });
       }).pipe(Effect.provide(dependencies));
     }),
 );

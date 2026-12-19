@@ -11,6 +11,7 @@ import {
 import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/unstable/ai";
 
+import * as ProjectService from "../../../project/ProjectService.ts";
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -19,13 +20,20 @@ const Html = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512_0
   description: "A complete, self-contained HTML document.",
 });
 
+const pageFields = {
+  html: Schema.optional(Html),
+  path: Schema.optional(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+  ).annotate({ description: "Absolute path to a complete workspace .html or .htm document." }),
+};
+
 const PAGE_RULES =
-  "Inline <style> and <script>. Local images as absolute paths are inlined. Remote URLs load as-is.";
+  "Pass exactly one of html or path. Inline <style> and <script>. A file or an absolute local image path requires Auto or Full Access and must stay in this thread’s workspace. Max 25 MiB including images, 10 MiB per image. Remote URLs load as-is.";
 
 export const HtmlPreviewTool = Tool.make("html_preview", {
   description: `Render an HTML page in Test Rig's headless browser and get back a PNG screenshot, contentHeight (the height the page needs at this width), and its console output: log, info, warning, error, and uncaught exceptions, with stack traces pointing into page.html. console.log is a fine way to report your own checks. Use it to check and iterate on a page before html_render. The first preview on a machine can report that Test Rig is still installing its preview browser; call again a minute later. ${PAGE_RULES} The page gets the theme variables and layout described in html_render.`,
   parameters: Schema.Struct({
-    html: Html,
+    ...pageFields,
     width: Schema.optional(
       Schema.Int.annotate({
         description: `CSS pixels, 240 to 1600. Default ${HTML_RENDER_COLUMN_WIDTH}. Use about 390 for phones.`,
@@ -59,6 +67,7 @@ export const HtmlPreviewTool = Tool.make("html_preview", {
   dependencies: [
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
+    ProjectService.ProjectService,
     HtmlRender.HtmlRender,
   ],
 })
@@ -76,7 +85,7 @@ export const HtmlPreviewToolkit = Toolkit.make(HtmlPreviewTool);
 const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
   description: `Show a finished HTML page (chart, table, diagram, collage, mockup) inline in this thread, above your final text reply; call it before writing that reply. The reader already sees the page, so the reply should not announce it, say where it is, or restate it: add only what the page doesn't say. Preview with html_preview first. Test Rig fits the frame to the page's height at each reader's width. A height below the page's contentHeight caps the frame there, and the rest scrolls inside it. ${PAGE_RULES} ${HTML_RENDER_LAYOUT_GUIDE} ${HTML_RENDER_THEME_GUIDE}`,
   parameters: Schema.Struct({
-    html: Html,
+    ...pageFields,
     title: Schema.String.check(
       Schema.isMinLength(1),
       Schema.isMaxLength(HTML_RENDER_MAX_TITLE_LENGTH),
@@ -99,6 +108,7 @@ const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
   dependencies: [
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
+    ProjectService.ProjectService,
     HtmlRender.HtmlRender,
   ],
 })

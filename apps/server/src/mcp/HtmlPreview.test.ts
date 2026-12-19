@@ -8,6 +8,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { McpSchema, McpServer } from "effect/unstable/ai";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -24,6 +25,7 @@ it.effect(
       const providerInstanceId = ProviderInstanceId.make("codex");
       const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
       const dependencies = Layer.mergeAll(
+        Layer.mock(ProjectService.ProjectService)({}),
         Layer.mock(ThreadManagement.ThreadManagementService)({
           getThreadShell: () =>
             Effect.succeed({

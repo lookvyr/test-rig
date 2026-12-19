@@ -19,6 +19,7 @@ import { ProjectHandlersLive } from "./toolkits/project/handlers.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
+import type * as ProjectService from "../project/ProjectService.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { HtmlPreviewHandlersLive, HtmlRenderHandlersLive } from "./toolkits/html/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
@@ -328,7 +329,9 @@ const ProjectRegistrationLive = compactToolkit(ProjectToolkit).pipe(
 const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(function* () {
   const server = yield* McpServer.McpServer;
   const services = yield* Effect.context<
-    HtmlRender.HtmlRender | ThreadManagementService.ThreadManagementService
+    | HtmlRender.HtmlRender
+    | ThreadManagementService.ThreadManagementService
+    | ProjectService.ProjectService
   >();
   const built = yield* HtmlPreviewToolkit;
   const tool = HtmlPreviewTool;

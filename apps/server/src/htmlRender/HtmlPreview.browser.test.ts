@@ -44,6 +44,7 @@ describe("HTML preview in Chromium", () => {
         yield* Effect.gen(function* () {
           const htmlRender = yield* HtmlRender.HtmlRender;
           const preview = yield* htmlRender.preview({
+            workspaceRoot: process.cwd(),
             html: [
               '<!doctype html><html><head></head><body><div style="height:300px;background:var(--accent)"></div>',
               '<img src="/nonexistent/t3-missing.png" hidden>',
