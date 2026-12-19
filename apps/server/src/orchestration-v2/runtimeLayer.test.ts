@@ -247,7 +247,7 @@ const makeTestLayer = (
     Layer.provide(SqlitePersistenceMemory),
     Layer.provide(CheckpointStoreTestLayer),
     Layer.provide(ServerConfigLayer),
-    Layer.provide(ServerSettings.layerTest()),
+    Layer.provideMerge(ServerSettings.layerTest()),
     Layer.provide(TestProviderInstanceRegistry),
     Layer.provide(GitWorkflowTestLayer),
     Layer.provide(ProjectServiceTestLayer),
@@ -6262,6 +6262,156 @@ it.layer(Layer.fresh(SharedApplicationDataPlaneTestLayer))("compact PR events", 
         after?.pullRequests,
       );
     }),
+  );
+});
+
+it.layer(TestLayer)("manual thread groups", (it) => {
+  it.effect(
+    "gates writes, commits a selection together and preserves membership across compact and restore",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+        const ids = [
+          ThreadId.make("group-web"),
+          ThreadId.make("group-api"),
+          ThreadId.make("group-cli"),
+        ] as const;
+        const [first, second, third] = ids;
+        const group = { id: "release", name: "Release" };
+        const next = { id: "docs", name: "Documentation" };
+        for (const threadId of ids) {
+          const projectId = ProjectId.make("project-" + threadId);
+          yield* seedProject({
+            projectId,
+            title: threadId,
+            workspaceRoot: "/tmp/" + threadId,
+            defaultModelSelection: modelSelection,
+            createdAt: "2026-11-02T01:00:00.000Z",
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("create-" + threadId),
+            threadId,
+            projectId,
+            title: threadId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          });
+        }
+        const read = (id: ThreadId) =>
+          orchestrator.getThreadProjection(id).pipe(Effect.map((state) => state.thread));
+        const initial = yield* read(second);
+        const create = {
+          type: "thread.group.set",
+          commandId: CommandId.make("create-group"),
+          threadId: first,
+          expectedGroup: null,
+          additional: [
+            { threadId: second, expectedGroup: null },
+            { threadId: third, expectedGroup: null },
+          ],
+          change: { kind: "create", group },
+        } as const;
+        assert.isFalse((yield* settings.getSettings).threadGroupsEnabled);
+        assert.match(
+          String(
+            (yield* orchestrator
+              .dispatch({ ...create, commandId: CommandId.make("off") })
+              .pipe(Effect.flip)).cause,
+          ),
+          /Labs/,
+        );
+        yield* settings.updateSettings({ threadGroupsEnabled: true });
+        const stale = {
+          ...create,
+          commandId: CommandId.make("stale"),
+          additional: [
+            { threadId: second, expectedGroup: null },
+            { threadId: third, expectedGroup: next },
+          ],
+        };
+        yield* orchestrator.dispatch(stale).pipe(Effect.flip);
+        assert.isUndefined((yield* read(first)).group);
+        assert.isUndefined((yield* read(second)).group);
+        const result = yield* orchestrator.dispatch(create);
+        assert.equal(result.storedEvents.length, 3);
+        assert.equal((yield* orchestrator.dispatch(create)).sequence, result.sequence);
+        assert.deepEqual((yield* orchestrator.getThreadShell(second))?.group, group);
+        assert.deepEqual(yield* read(second), { ...initial, group });
+        yield* orchestrator.dispatch({
+          ...create,
+          threadId: third,
+          commandId: CommandId.make("move-new"),
+          additional: [],
+          expectedGroup: group,
+          change: { kind: "create", group: next },
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.group.set",
+          threadId: second,
+          commandId: CommandId.make("move"),
+          expectedGroup: group,
+          change: { kind: "move", group: next },
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.group.set",
+          threadId: first,
+          commandId: CommandId.make("remove"),
+          expectedGroup: group,
+          change: { kind: "remove" },
+        });
+        assert.isNull((yield* read(first)).group);
+        yield* orchestrator.dispatch({
+          type: "thread.archive",
+          threadId: third,
+          commandId: CommandId.make("archive"),
+        });
+        const renamed = { ...next, name: "Launch notes" };
+        yield* orchestrator.dispatch({
+          type: "thread.group.set",
+          threadId: second,
+          commandId: CommandId.make("rename"),
+          expectedGroup: next,
+          change: { kind: "rename", name: renamed.name },
+        });
+        assert.deepEqual((yield* read(third)).group, renamed);
+        assert.isNotNull((yield* read(third)).archivedAt);
+        yield* settings.updateSettings({ threadGroupsEnabled: false });
+        yield* maintenance.compactEventStore;
+        assert.isTrue((yield* maintenance.rebuild).valid);
+        assert.deepEqual((yield* read(second)).group, renamed);
+        yield* settings.updateSettings({ threadGroupsEnabled: true });
+        const dissolve = {
+          type: "thread.group.set",
+          threadId: second,
+          commandId: CommandId.make("dissolve"),
+          expectedGroup: renamed,
+          change: { kind: "dissolve" },
+        } as const;
+        yield* orchestrator
+          .dispatch({ ...dissolve, commandId: CommandId.make("old-name"), expectedGroup: next })
+          .pipe(Effect.flip);
+        yield* orchestrator.dispatch(dissolve);
+        yield* orchestrator.dispatch({
+          type: "thread.unarchive",
+          threadId: third,
+          commandId: CommandId.make("unarchive"),
+        });
+        for (const id of ids) {
+          const thread = yield* read(id);
+          assert.isNull(thread.group);
+          assert.isNull(thread.deletedAt);
+          assert.isNull(thread.archivedAt);
+          assert.equal(thread.lineage.rootThreadId, id);
+        }
+      }),
   );
 });
 

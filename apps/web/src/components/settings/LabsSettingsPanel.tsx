@@ -215,9 +215,31 @@ export function LabsSettingsPanel() {
             />
           }
         />
+        <ThreadGroupsRow />
         <FastWorktreeCheckoutRow />
       </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+function ThreadGroupsRow() {
+  const supported =
+    useAtomValue(primaryServerConfigAtom)?.environment.capabilities.threadGroups === true;
+  const enabled = usePrimarySettings((settings) => settings.threadGroupsEnabled);
+  const update = useUpdatePrimarySettings();
+  if (!supported) return null;
+  return (
+    <SettingsRow
+      {...searchableSetting("thread-groups")}
+      description="Group related threads across projects on this machine. Turning this off hides groups and keeps their members together for next time."
+      control={
+        <Switch
+          checked={enabled}
+          onCheckedChange={(checked) => update({ threadGroupsEnabled: Boolean(checked) })}
+          aria-label="Thread groups"
+        />
+      }
+    />
   );
 }
 

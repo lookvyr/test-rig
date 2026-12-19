@@ -423,6 +423,11 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/general",
   },
   {
+    id: "thread-groups",
+    title: "Thread groups",
+    to: "/settings/labs",
+  },
+  {
     id: "restore-plan-mode",
     title: "Restore plan mode (legacy)",
     to: "/settings/labs",

@@ -143,6 +143,7 @@ export const make = Effect.gen(function* () {
       threadAutoSettleOptOut: true,
       threadSnooze: true,
       threadOrdering: true,
+      threadGroups: true,
       threadPinning: true,
       threadTitleRegeneration: true,
       ...(hostPlatform === "darwin" ? { fastWorktreeCheckout: true } : {}),

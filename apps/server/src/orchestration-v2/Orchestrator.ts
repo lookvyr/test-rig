@@ -1,3 +1,5 @@
+import * as Semaphore from "effect/Semaphore";
+import { ServerSettingsService } from "../serverSettings.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import {
   latestExecutedRun,
@@ -16,6 +18,9 @@ import {
   legacyThreadPullRequestKey,
 } from "@t3tools/shared/threadPullRequests";
 import {
+  type SetThreadGroupCommand,
+  type ThreadGroup,
+  sameThreadGroup,
   type ChatAttachment,
   CommandId,
   isCompactionCommandMessage,
@@ -425,6 +430,7 @@ const threadPullRequestLinksEqual = Schema.toEquivalence(Schema.NullOr(ThreadLin
 
 function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
   switch (command.type) {
+    case "thread.group.set":
     case "thread.create":
     case "thread.archive":
     case "thread.unarchive":
@@ -1000,6 +1006,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const runtimePolicy = yield* RuntimePolicyV2;
   const threadForkService = yield* ThreadForkServiceV2;
   const threadDispatch = yield* ThreadCommandExecutor;
+  const settingsService = yield* ServerSettingsService;
+  const groupChanges = yield* Semaphore.make(1);
   const resolveThreadLockOwner = (threadId: ThreadId) =>
     Effect.gen(function* () {
       let thread = yield* projectionStore.getThread(threadId);
@@ -11136,6 +11144,71 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }),
     );
 
+  const setThreadGroup = Effect.fn("orchestrationV2.dispatch.setThreadGroup")(function* (
+    command: SetThreadGroupCommand,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const fail = (cause: string) =>
+      new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause,
+      });
+    const settings = yield* settingsService.getSettings.pipe(mapDispatchError(command));
+    if (!settings.threadGroupsEnabled)
+      return yield* fail("Enable Thread groups in Settings → Labs on this machine.");
+    const change = command.change;
+    const wholeGroup = change.kind === "rename" || change.kind === "dissolve";
+    if (wholeGroup && !command.expectedGroup) return yield* fail("This thread has no group.");
+    let group: ThreadGroup | null = null;
+    if (change.kind === "create" || change.kind === "move") {
+      const members = yield* projectionStore
+        .getThreadGroupMembers(change.group.id)
+        .pipe(mapDispatchError(command));
+      if (
+        change.kind === "create"
+          ? members.length !== 0
+          : !members.length ||
+            members.some((member) => !sameThreadGroup(change.group, member.group))
+      ) {
+        return yield* fail("The destination group changed. Choose the group again.");
+      }
+      group = change.group;
+    } else if (change.kind === "rename" && command.expectedGroup) {
+      group = { id: command.expectedGroup.id, name: change.name };
+    }
+    const occurredAt = yield* DateTime.now;
+    const seen = new Set<ThreadId>();
+    for (const { threadId, expectedGroup } of [command, ...(command.additional ?? [])]) {
+      if (seen.has(threadId)) return yield* fail("Choose each thread only once.");
+      seen.add(threadId);
+      const thread = yield* projectionStore.getThread(threadId).pipe(mapDispatchError(command));
+      if (
+        thread.deletedAt !== null ||
+        (thread.archivedAt !== null && !wholeGroup) ||
+        thread.sideOfThreadId != null ||
+        thread.lineage.relationshipToParent === "subagent"
+      ) {
+        return yield* fail("Only regular, available threads can change groups.");
+      }
+      if (!sameThreadGroup(thread.group, expectedGroup)) {
+        return yield* fail("Group membership changed. Review the selected threads and try again.");
+      }
+      if (sameThreadGroup(group, thread.group)) continue;
+      // Metadata only. Do not bump activity, wake parked work or change lineage.
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.metadata-updated",
+        threadId,
+        providerInstanceId: thread.providerInstanceId,
+        occurredAt,
+        payload: { ...thread, group },
+      });
+    }
+  });
+
   const dispatchOnce = Effect.fn("orchestrationV2.dispatch.once")(function* (
     command: OrchestrationV2ServerCommand,
   ): Effect.fn.Return<
@@ -11164,6 +11237,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       | undefined;
     switch (command.type) {
+      case "thread.group.set":
+        yield* setThreadGroup(command, events);
+        break;
       case "thread.create":
         yield* dispatchThreadCreate(command, events);
         break;
@@ -11589,6 +11665,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         // stop that finds nothing running, has nothing to record. That is
         // its expected outcome, not a failure.
         planned.events.length > 0 ||
+        command.type === "thread.group.set" ||
         command.type === "thread.background-work.settle" ||
         command.type === "thread.stop" ||
         // An unused-only delete of a thread that has been used keeps it.
@@ -11713,8 +11790,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     } satisfies OrchestratorV2DispatchResult;
   });
 
+  // Serialize membership changes while resolving a complete roster. Acquire
+  // every affected root in a stable order before reading its current payload.
+  // One receipt and one transaction cover the whole selection, including
+  // archived or paged-out members of a renamed or dissolved group.
+  const dispatchGroup = (input: SetThreadGroupCommand) =>
+    groupChanges.withPermit(
+      Effect.gen(function* () {
+        let command = input;
+        if (input.change.kind === "rename" || input.change.kind === "dissolve") {
+          const expectedGroup = input.expectedGroup;
+          const members = expectedGroup
+            ? yield* projectionStore
+                .getThreadGroupMembers(expectedGroup.id)
+                .pipe(mapDispatchError(input))
+            : [];
+          command = {
+            ...input,
+            additional: members
+              .filter((member) => member.id !== input.threadId)
+              .map((member) => ({ threadId: member.id, expectedGroup })),
+          };
+        }
+        const ids = Array.from(
+          new Set([command.threadId, ...(command.additional ?? []).map((row) => row.threadId)]),
+        ).sort();
+        let dispatch = dispatchWithReceiptEffect(command);
+        for (const id of ids.toReversed()) dispatch = threadDispatch.withLock(id, dispatch);
+        return yield* dispatch;
+      }),
+    );
+
   const dispatchWithReceipt = (command: OrchestrationV2ServerCommand) =>
     Effect.gen(function* () {
+      if (command.type === "thread.group.set") return yield* dispatchGroup(command);
       // A side chat fork writes under its parent's lock, like the side chat's later commands.
       const childOwner = yield* resolveThreadLockOwner(
         command.type === "thread.fork" && command.sideChat === true
@@ -12068,6 +12177,7 @@ export const layer: Layer.Layer<
   | ProviderSwitchServiceV2
   | ProjectionStoreV2
   | RuntimePolicyV2
+  | ServerSettingsService
   | ThreadForkServiceV2
 > = Layer.effect(OrchestratorV2, makeOrchestrator()).pipe(
   Layer.provide(threadCommandExecutorLayer),

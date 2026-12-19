@@ -1,5 +1,6 @@
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import {
+  type SetThreadGroupCommand,
   type ThreadLinkedPullRequest,
   CommandId,
   ORCHESTRATION_V2_WS_METHODS,
@@ -461,6 +462,22 @@ export const settleThread = Effect.fn("EnvironmentCommands.settleThread")(functi
   input: SettleThreadInput,
 ) {
   return yield* simpleThreadCommand("thread.settle", input);
+});
+
+export type SetThreadGroupInput = Omit<SetThreadGroupCommand, "type" | "commandId"> &
+  CommandMetadata;
+
+export const setThreadGroup = Effect.fn("EnvironmentCommands.setThreadGroup")(function* (
+  input: SetThreadGroupInput,
+) {
+  return yield* dispatch({
+    type: "thread.group.set",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    expectedGroup: input.expectedGroup,
+    change: input.change,
+    ...(input.additional === undefined ? {} : { additional: input.additional }),
+  });
 });
 
 export const pinThread = Effect.fn("EnvironmentCommands.pinThread")(function* (

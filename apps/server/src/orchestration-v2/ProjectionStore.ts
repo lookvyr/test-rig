@@ -511,6 +511,9 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadShell: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadShell | null, ProjectionStoreV2Error>;
+  readonly getThreadGroupMembers: (
+    groupId: string,
+  ) => Effect.Effect<ReadonlyArray<OrchestrationV2AppThread>, ProjectionStoreV2Error>;
   readonly getThread: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2AppThread, ProjectionStoreV2Error>;
@@ -1650,6 +1653,7 @@ export function threadShellFromProjection(
     ...(projection.thread.branchPullRequest === undefined
       ? {}
       : { branchPullRequest: projection.thread.branchPullRequest }),
+    ...(projection.thread.group == null ? {} : { group: projection.thread.group }),
     ...(projection.thread.activeOrderAt === undefined
       ? {}
       : { activeOrderAt: projection.thread.activeOrderAt }),
@@ -1954,6 +1958,7 @@ function shellFromState(input: {
     ...(input.state.thread.branchPullRequest === undefined
       ? {}
       : { branchPullRequest: input.state.thread.branchPullRequest }),
+    ...(input.state.thread.group == null ? {} : { group: input.state.thread.group }),
     ...(input.state.thread.activeOrderAt === undefined
       ? {}
       : { activeOrderAt: input.state.thread.activeOrderAt }),
@@ -4578,6 +4583,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         ),
       );
 
+    const getThreadGroupMembers: ProjectionStoreV2Shape["getThreadGroupMembers"] = (groupId) =>
+      Effect.gen(function* () {
+        const rows = yield* sql<PayloadRow>`
+          SELECT payload_json FROM orchestration_v2_projection_threads
+          WHERE deleted_at IS NULL AND
+          CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.group.id') END = ${groupId}
+          ORDER BY thread_id
+        `;
+        return yield* Effect.forEach(rows, (row) => decodeThreadPayload(row.payload_json));
+      }).pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
+
     const getThread: ProjectionStoreV2Shape["getThread"] = (threadId) =>
       Effect.gen(function* () {
         const rows = yield* sql<PayloadRow>`
@@ -6402,6 +6418,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       listOlderSettledThreads,
       readShellSnapshot,
       getThreadShell,
+      getThreadGroupMembers,
       getThread,
       getSettlementCandidates,
       getThreadsWithPullRequests,
@@ -6603,6 +6620,14 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
             .pipe(Effect.map(threadShellFromProjection));
           return shell.deletedAt === null ? shell : null;
         }),
+      getThreadGroupMembers: (groupId) =>
+        Ref.get(replayState).pipe(
+          Effect.map(({ projections }) =>
+            Array.from(projections.values(), (projection) => projection.thread)
+              .filter((thread) => thread.deletedAt === null && thread.group?.id === groupId)
+              .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+          ),
+        ),
       getThread: (threadId) =>
         Effect.gen(function* () {
           const projection = (yield* Ref.get(replayState)).projections.get(threadId);

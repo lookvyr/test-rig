@@ -396,7 +396,44 @@ const LenientThreadOpens = Schema.NullOr(OrchestrationV2ThreadOpens).pipe(
   Schema.catchDecoding(() => Effect.succeedSome(null)),
 );
 
+export const ThreadGroupName = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(80),
+  Schema.isPattern(/^[^\p{Cc}]+$/u),
+);
+export const ThreadGroup = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(64), Schema.isPattern(/^[a-zA-Z0-9_-]+$/)),
+  name: ThreadGroupName,
+});
+export type ThreadGroup = typeof ThreadGroup.Type;
+export const sameThreadGroup = (
+  a: ThreadGroup | null | undefined,
+  b: ThreadGroup | null | undefined,
+) => a?.id === b?.id && a?.name === b?.name;
+
+const ThreadGroupTarget = Schema.Struct({
+  threadId: ThreadId,
+  expectedGroup: Schema.NullOr(ThreadGroup),
+});
+
+/** A selection changes membership atomically. Rename and dissolve also reach
+ * older and archived members that the caller may never have loaded. */
+export const SetThreadGroupCommand = Schema.Struct({
+  type: Schema.Literal("thread.group.set"),
+  commandId: CommandId,
+  ...ThreadGroupTarget.fields,
+  additional: Schema.optional(Schema.Array(ThreadGroupTarget)),
+  change: Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("create"), group: ThreadGroup }),
+    Schema.Struct({ kind: Schema.Literal("move"), group: ThreadGroup }),
+    Schema.Struct({ kind: Schema.Literal("remove") }),
+    Schema.Struct({ kind: Schema.Literal("rename"), name: ThreadGroupName }),
+    Schema.Struct({ kind: Schema.Literal("dissolve") }),
+  ]),
+});
+export type SetThreadGroupCommand = typeof SetThreadGroupCommand.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
+  group: Schema.optional(Schema.NullOr(ThreadGroup)),
   worktreeCleanup: OrchestrationThreadShell.fields.worktreeCleanup,
   /** Retired temporary side chat marker. Such threads are deleted at startup. */
   sideOfThreadId: Schema.optional(Schema.NullOr(ThreadId)),
@@ -2059,6 +2096,7 @@ export type OrchestrationV2LatestVisibleMessageSummary =
   typeof OrchestrationV2LatestVisibleMessageSummary.Type;
 
 export const OrchestrationV2ThreadShell = Schema.Struct({
+  group: Schema.optional(Schema.NullOr(ThreadGroup)),
   planProgress: OrchestrationThreadShell.fields.planProgress,
   worktreeCleanup: OrchestrationThreadShell.fields.worktreeCleanup,
   sideOfThreadId: OrchestrationV2AppThread.fields.sideOfThreadId,
@@ -2910,6 +2948,7 @@ export const OrchestrationV2StoredEventJson = Schema.Struct({
 export type OrchestrationV2StoredEventJson = typeof OrchestrationV2StoredEventJson.Type;
 
 export const OrchestrationV2Command = Schema.Union([
+  SetThreadGroupCommand,
   Schema.Struct({
     type: Schema.Literal("thread.create"),
     ...OrchestrationV2CreationFields,
