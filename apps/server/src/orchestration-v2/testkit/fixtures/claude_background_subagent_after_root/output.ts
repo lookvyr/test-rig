@@ -75,13 +75,19 @@ export function assertClaudeBackgroundSubagentAfterRootOutput(
     (message) => message.id === projection.runs[1]?.userMessageId,
   );
   assert.equal(wakeMessage?.text, "SUB_FINAL_REPORT");
-  assert.isFalse(
-    result.domainEvents.some(
-      (event) =>
-        event.type === "provider-thread.updated" &&
-        (event.payload.pendingBackgroundTasks?.length ?? 0) > 0,
-    ),
+  // Between the subagent ending and its wake being consumed, only the wake
+  // belongs on the roster. Never attribute the child's Bash commands to the parent.
+  const pending = result.domainEvents.flatMap((event) =>
+    event.type === "provider-thread.updated" ? (event.payload.pendingBackgroundTasks ?? []) : [],
   );
+  assert.isAbove(pending.length, 0);
+  for (const task of pending) {
+    assert.equal(task.taskId, "a2995bfced8019363");
+    assert.equal(task.kind, "background_task");
+    assert.equal(task.runId, projection.runs[0]?.id);
+  }
+  for (const thread of projection.providerThreads)
+    assert.isEmpty(thread.pendingBackgroundTasks ?? []);
   if (subagent?.childThreadId == null) {
     throw new Error("The background subagent is missing its child thread.");
   }

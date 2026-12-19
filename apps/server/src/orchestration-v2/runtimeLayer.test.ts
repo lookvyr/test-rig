@@ -4245,17 +4245,12 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
           return run;
         });
       yield* dispatch("prompt", false);
-      yield* dispatch("queued", false);
+      // Wake notifications interleave with manually queued work by request time.
+      // Give each a distinct instant so an exact clock tie cannot reorder this case.
       yield* dispatch("early-wake", true);
-      // The early wake now runs ahead of the older queued prompt, as a
-      // delegated result does when it jumps the queue.
-      yield* orchestrator.dispatch({
-        type: "queued-run.reorder",
-        commandId: CommandId.make("runtime-layer-wake-work-start-reorder"),
-        threadId,
-        runId: (yield* runFor("queued")).id,
-        beforeRunId: null,
-      });
+      yield* TestClock.adjust("1 second");
+      yield* dispatch("queued", false);
+      yield* TestClock.adjust("1 second");
       yield* dispatch("late-wake", true);
       // A queued wake has no clock yet: what runs before it is still unknown.
       assert.isUndefined((yield* runFor("early-wake")).workStartedAt);

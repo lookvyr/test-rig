@@ -572,11 +572,16 @@ it.effect.each([
           );
         }
       });
-      const owned = [
-        { taskId: nativeTaskId, description: item.title, kind: "subagent", providerInstanceId },
-      ];
-      yield* assertOwners(threadId, owned);
-      yield* assertOwners(otherThreadId, owned);
+      // The provider owner follows the latest upsert, but the run still belongs to
+      // the original conversation that started each subagent.
+      const owned = {
+        taskId: nativeTaskId,
+        description: item.title,
+        kind: "subagent",
+        providerInstanceId,
+      };
+      yield* assertOwners(threadId, [{ ...owned, runId: item.runId }]);
+      yield* assertOwners(otherThreadId, [{ ...owned, runId: otherRun.id }]);
       yield* store.apply({
         id: EventId.make("event:duplicate-provider-thread-owner:stopped"),
         type: "turn-item.updated",

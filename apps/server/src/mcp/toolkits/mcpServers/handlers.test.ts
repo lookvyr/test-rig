@@ -20,6 +20,9 @@ import { inventory, prepareChange } from "./config.ts";
 import { McpServersHandlersLive } from "./handlers.ts";
 import { McpServersToolkit, type ServerInput } from "./tools.ts";
 
+const responseJson = Schema.fromJsonString(Schema.Unknown);
+const encodeResponse = Schema.encodeEffect(responseJson);
+const encodeSnapshot = Schema.encodeSync(responseJson);
 const projectId = ProjectId.make("local");
 const project = { scopeId: ToolsScopeId.make("project:local"), projectIds: [projectId] };
 const other = {
@@ -62,7 +65,7 @@ it("omits environment values, arguments, full paths and URL credentials from ser
     origin: "https://api.example.org",
     headers: { Authorization: { stored: false } },
   });
-  expect(Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(result)).not.toMatch(
+  expect(encodeSnapshot(result)).not.toMatch(
     /sensitive-|\/home|hidden|alice|private|user-token|key=|fragment/u,
   );
 });
@@ -167,9 +170,7 @@ it.effect(
         expect(result.consumed).toEqual([caller.projectId]);
         expect(result.approvals).toHaveLength(1);
         expect(result.approvals[0]).toContain("https://docs.example.org/mcp");
-        expect(
-          yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(result),
-        ).not.toMatch(/never-return-this|one-time-ref/u);
+        expect(yield* encodeResponse(result)).not.toMatch(/never-return-this|one-time-ref/u);
       }
       const refused = yield* exercise({ decision: "decline" });
       expect(refused.response).toMatchObject({ code: "capability_denied" });
