@@ -256,6 +256,7 @@ export {
   PullRequestChecksState,
   PullRequestMergeability,
   PullRequestMergeReadiness,
+  PullRequestMergeQueueRemoval,
   PullRequestMergeMethod,
   PullRequestAction,
   PullRequestUpdateMethod,

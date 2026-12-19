@@ -586,7 +586,7 @@ export const make = Effect.gen(function* () {
     },
     (effect, threadId) =>
       effect.pipe(
-        Effect.catchCause(logSkipped("reading watched pull requests failed", { threadId })),
+        Effect.catch(() => Effect.logWarning("reading watched pull requests failed", { threadId })),
       ),
   );
 
