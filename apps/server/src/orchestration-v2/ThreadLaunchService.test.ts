@@ -3146,6 +3146,36 @@ it.effect(
       const idle = yield* launch({ title: "Idle", message: "  \n" });
       assert.include(idle, { status: null, runId: null });
 
+      const follow = {
+        title: "Report back",
+        message: "Run focused checks",
+        clientRequestId: "report-back",
+        notifyOnCompletion: true,
+      };
+      const reporting = yield* launch(follow);
+      if (!("threadId" in reporting)) throw new Error("Could not launch a reporting thread");
+      assert.include(yield* launch(follow), {
+        threadId: reporting.threadId,
+        runId: reporting.runId,
+      });
+      yield* threads.dispatch({
+        type: "thread.stop",
+        threadId: reporting.threadId,
+        commandId: CommandId.make("finish-reporting"),
+      });
+      const notices = threads
+        .getThreadProjection(scope.threadId)
+        .pipe(
+          Effect.map((projection) =>
+            projection.messages.filter((message) => message.notification?.source.kind === "system"),
+          ),
+        );
+      yield* waitUntil(() => notices.pipe(Effect.map((messages) => messages.length > 0)));
+      const reported = yield* notices;
+      assert.lengthOf(reported, 1);
+      assert.include(reported[0]?.text ?? "", reporting.threadId);
+      assert.equal(reported[0]?.notification?.outcome, "cancelled");
+
       // The listener can see an active caller just before Stop commits.
       // Delivery must check again under the lock and record only a receipt.
       const callerRunId = (yield* threads.getThreadShell(scope.threadId))?.activeRunId;
