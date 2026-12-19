@@ -127,6 +127,7 @@ const fixtureWith = (taskFoldersLayer: Layer.Layer<TaskFolders.TaskFolders>) =>
       Layer.provide(taskFoldersLayer),
       Layer.provide(
         Layer.mock(PendingSettleScripts, {
+          begin: () => () => {},
           hasWork: (ids) => Effect.sync(() => pendingScript && ids.includes(thread.id)),
         }),
       ),
