@@ -12643,12 +12643,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const parentOwner = yield* resolveThreadLockOwner(command.cancelTask.parentThreadId);
         // A held-only or already settled run may produce no later provider event.
         // Finalize under the parent lock, without holding a distinct child lock.
-        const settle = Effect.tap((_receipt: OrchestratorV2DispatchResult) =>
-          finalizeAppOwnedSubagent(command.threadId).pipe(mapDispatchError(command)),
+        return yield* threadDispatch.withLock(
+          parentOwner,
+          Effect.gen(function* () {
+            const receipt = yield* parentOwner === childOwner
+              ? dispatchWithReceiptEffect(command)
+              : dispatch;
+            yield* finalizeAppOwnedSubagent(command.threadId).pipe(mapDispatchError(command));
+            return receipt;
+          }),
         );
-        return yield* parentOwner === childOwner
-          ? threadDispatch.withLock(parentOwner, dispatchWithReceiptEffect(command).pipe(settle))
-          : threadDispatch.withLock(parentOwner, dispatch.pipe(settle));
       }
       if (command.type === "thread.create" && command.initialGroupId !== undefined) {
         return yield* groupChanges.withPermit(dispatch);
