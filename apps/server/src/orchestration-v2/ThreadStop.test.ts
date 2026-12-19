@@ -184,6 +184,10 @@ it.effect("delegated children and grandchildren inherit both thread tool choices
     const grandchild = yield* delegate(child, "check");
     for (const id of [child, grandchild]) {
       assert.deepEqual((yield* orchestrator.getThreadShell(id))?.toolOverrides, toolOverrides);
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(id)).thread.toolOverrides,
+        toolOverrides,
+      );
     }
   }).pipe(Effect.provide(testLayer)),
 );

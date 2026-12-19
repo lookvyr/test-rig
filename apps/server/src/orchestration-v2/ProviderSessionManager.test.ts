@@ -65,6 +65,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { makeSubagentChildThread } from "./SubagentProjection.ts";
 
 const TestDatabaseLayer = SqlitePersistenceMemory;
 const TestStoresLayer = Layer.merge(EventStore.layer, ProjectionStore.layer).pipe(
@@ -5064,15 +5065,21 @@ it.effect("ProviderSessionManagerV2 waits for an idle unload before resuming the
   }),
 );
 
-it.effect(
-  "ProviderSessionManagerV2 snapshots eligible project tools and catalogue until the session restarts",
-  () =>
+it.effect.each(["parent", "delegated child"] as const)(
+  "ProviderSessionManagerV2 snapshots eligible project tools and catalogue until the session restarts (%s)",
+  (kind) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const scopeId = ToolsScopeId.make(`git:${"a".repeat(64)}`);
       const settings = yield* Ref.make({
         ...DEFAULT_SERVER_SETTINGS,
         mcpServers: {
+          excluded: {
+            enabled: true,
+            providers: ["codex" as const],
+            assignment: ALL_PROJECTS_TOOLS_ASSIGNMENT,
+            transport: { type: "stdio" as const, command: "excluded", args: [], env: [] },
+          },
           withheld: {
             enabled: true,
             providers: ["codex" as const],
@@ -5097,7 +5104,7 @@ it.effect(
       const threadId = ThreadId.make("tools-snapshot-thread");
       const skillId = "00000000-0000-4000-8000-000000000000";
       const toolOverrides = {
-        mcpServers: { withheld: true, claude: true },
+        mcpServers: { withheld: true, claude: true, excluded: false },
         skills: { [skillId]: false },
       };
       const settingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
@@ -5138,11 +5145,37 @@ it.effect(
           projectId,
           now,
         });
-        assert.equal(created.type, "thread.created");
-        if (created.type !== "thread.created") return;
-        yield* sink.write({
-          events: [{ ...created, payload: { ...created.payload, toolOverrides } }],
-        });
+        if (kind === "parent") {
+          yield* sink.write({
+            events: [{ ...created, payload: { ...created.payload, toolOverrides } }],
+          });
+        } else {
+          const parent = yield* makeThreadCreatedEvent({
+            idAllocator: allocator,
+            threadId: ThreadId.make("tools-snapshot-parent"),
+            projectId,
+            now,
+          });
+          const parentThread = { ...parent.payload, toolOverrides };
+          const child = makeSubagentChildThread({
+            parentThread,
+            childThreadId: threadId,
+            parentNodeId: NodeId.make("tools-parent-node"),
+            activeProviderThreadId: null,
+            providerInstanceId: modelSelection.instanceId,
+            modelSelection,
+            title: "Review",
+            now,
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+          yield* sink.write({
+            events: [
+              { ...parent, payload: parentThread },
+              { ...created, payload: child },
+            ],
+          });
+        }
         yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
         const snapshot = McpProviderSession.readMcpProviderSession(threadId)!;
         assert.deepEqual(
