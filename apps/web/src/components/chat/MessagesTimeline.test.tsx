@@ -119,6 +119,7 @@ vi.mock("@legendapp/list/react", async () => {
 
   const LegendList = (props: {
     data: Array<{ id: string }>;
+    dataKey?: string;
     keyExtractor: (item: { id: string }) => string;
     renderItem: (args: { item: { id: string } }) => ReactNode;
     ListHeaderComponent?: ReactNode;
@@ -158,6 +159,7 @@ vi.mock("@legendapp/list/react", async () => {
     return (
       <div
         data-testid={legendListTestId}
+        data-key={props.dataKey}
         data-class-name={props.className}
         data-anchor-index={props.anchoredEndSpace?.anchorIndex}
         data-anchor-max-size={props.anchoredEndSpace?.anchorMaxSize}
@@ -386,6 +388,71 @@ function buildSnapShotTimelineEntry(previewUrl?: string) {
 }
 
 describe("MessagesTimeline", () => {
+  it("reuses a measured viewport across a cold switch without displaying the old rows", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const props = buildProps();
+    const next = { ...props, routeThreadKey: "environment-local:thread-2" };
+    let renderer: ReactTestRenderer | undefined;
+    try {
+      await act(() => {
+        renderer = create(
+          <MessagesTimeline {...props} timelineEntries={[buildUserTimelineEntry("Old message")]} />,
+          {
+            createNodeMock: (node) =>
+              typeof node.props === "object" &&
+              node.props !== null &&
+              "data-assistant-citation-viewport" in node.props
+                ? {}
+                : null,
+          },
+        );
+      });
+      const list = () => renderer!.root.findByProps({ "data-testid": "legend-list" });
+      const measured = list();
+      expect(measured.props["data-key"]).toBe(props.routeThreadKey);
+      await act(() => {
+        renderer!.update(
+          <MessagesTimeline
+            {...next}
+            isLoading
+            hideEmptyPlaceholder
+            timelineEntries={[]}
+            footer={<span>Loading messages</span>}
+          />,
+        );
+      });
+      expect(list()).toBe(measured);
+      expect(list().props["data-key"]).toBe(next.routeThreadKey);
+      expect(measured.props["data-class-name"]).toContain("invisible");
+      const loading = JSON.stringify(renderer!.toJSON());
+      expect(loading).toContain("Loading messages");
+      expect(loading).not.toContain("Old message");
+      await act(() => {
+        renderer!.update(
+          <MessagesTimeline
+            {...next}
+            isLoading={false}
+            timelineEntries={[buildUserTimelineEntry("Current message")]}
+          />,
+        );
+      });
+      expect(list()).toBe(measured);
+      expect(list().props["data-class-name"]).not.toContain("invisible");
+      expect(JSON.stringify(renderer!.toJSON())).toContain("Current message");
+    } finally {
+      await act(() => renderer?.unmount());
+    }
+  });
+
   it("waits for child history before mounting the list and snaps its first end pin", async () => {
     const frames = new Map<number, FrameRequestCallback>();
     let nextFrame = 0;
