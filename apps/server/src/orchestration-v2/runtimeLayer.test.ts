@@ -94,6 +94,7 @@ import {
 } from "./runtimeLayer.ts";
 import { shellStreamItemFromThreadShell } from "./ShellStream.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { provideDispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 
@@ -3748,11 +3749,20 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
       const settled = yield* orchestrator
         .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "thread.settled" })
         .pipe(Stream.runHead, Effect.forkChild);
-      const result = yield* threadManagement.settleThread({
-        threadId,
-        commandId: CommandId.make("runtime-layer-settle-after-run-settle"),
-        byOwnAgent: true,
-      });
+      // The deferred reaction inherits the MCP caller limit. By the time
+      // it dispatches, the caller's own run must already have completed.
+      const result = yield* threadManagement
+        .settleThread({
+          threadId,
+          commandId: CommandId.make("runtime-layer-settle-after-run-settle"),
+          byOwnAgent: true,
+        })
+        .pipe(
+          provideDispatchModeLimit(
+            { threadId, providerInstanceId: modelSelection.instanceId },
+            { runtimeMode: "full-access", interactionMode: "default" },
+          ),
+        );
       assert.deepEqual(result, { settlesWhenTurnEnds: true });
       assert.isNull((yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride);
       const now = yield* DateTime.now;
