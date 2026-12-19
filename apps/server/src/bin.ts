@@ -12,6 +12,7 @@ import { browserCommand } from "./cli/browser.ts";
 import { authCommand } from "./cli/auth.ts";
 import { pairCommand } from "./cli/pair.ts";
 import { sharedServerCommandFlags } from "./cli/config.ts";
+import { threadCommand } from "./cli/thread.ts";
 import { projectCommand } from "./cli/project.ts";
 import { runServerCommand, serveCommand, startCommand } from "./cli/server.ts";
 
@@ -27,6 +28,7 @@ export const makeCli = () =>
       pairCommand,
       authCommand,
       projectCommand,
+      threadCommand,
       browserCommand,
       doctorCommand,
     ]),
