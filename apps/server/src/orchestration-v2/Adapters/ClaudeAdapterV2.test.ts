@@ -55,6 +55,8 @@ import { attachmentRelativePath } from "../../attachmentStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 import { HtmlPreviewToolkit, HtmlRenderToolkit } from "../../mcp/toolkits/html/tools.ts";
+import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+import { PreviewToolkit } from "../../mcp/toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "../../mcp/toolkits/previewControls/tools.ts";
 import { ThemeToolkit } from "../../mcp/toolkits/theme/tools.ts";
 import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
@@ -769,7 +771,7 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
   });
 
   it("matches the read-only allowlist to the orchestrator toolkit annotations", () => {
-    const readOnlyToolNames = [
+    const tools = [
       ...Object.values(OrchestratorToolkit.tools),
       ...Object.values(ThreadToolkit.tools),
       ...Object.values(WorktreeToolkit.tools),
@@ -784,7 +786,14 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
       ...Object.values(PreviewControlsToolkit.tools),
       ...Object.values(HtmlPreviewToolkit.tools),
       ...Object.values(HtmlRenderToolkit.tools),
-    ]
+    ];
+    // The browser has its own permission policy. It still shares tool identity
+    // with the timeline and the project-level Codex approval chooser.
+    for (const tool of [...tools, ...Object.values(PreviewToolkit.tools)]) {
+      assert.equal(resolveT3McpToolId("mcp__test_rig__" + tool.name), tool.name);
+      assert.equal(resolveT3McpToolId("test_rig." + tool.name), tool.name);
+    }
+    const readOnlyToolNames = tools
       .filter((tool) => Context.get(tool.annotations, Tool.Readonly))
       .map((tool) => `mcp__test_rig__${tool.name}`)
       .sort();

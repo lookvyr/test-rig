@@ -97,6 +97,8 @@ export function summarizeT3ToolCalls(
   const failedCount = results.filter((call) => call.outcome === "failed").length;
   const selected = completed.length > 0 ? completed : results;
   const times = quantity(selected.length, "time");
+  const repeated = (detail: string) =>
+    selected.length === 1 ? detail : detail + " (" + times + ")";
   const phrase = (past: string, infinitive: string, object: string) =>
     `${completed.length > 0 ? past : `Tried to ${infinitive}`} ${object}`;
   const entityIds = (key: string) =>
@@ -376,6 +378,85 @@ export function summarizeT3ToolCalls(
       );
       break;
     }
+    // Keep activity summaries independent of private arguments and response data.
+    case "secret-request":
+      label = phrase("Requested", "request", repeated("private input"));
+      break;
+    case "secret-type":
+      label = phrase("Entered", "enter", repeated("private browser input"));
+      break;
+    case "submit-result":
+      label = phrase("Submitted", "submit", repeated("a structured result"));
+      break;
+    case "theme-read":
+      label = phrase("Checked", "check", repeated("appearance settings"));
+      break;
+    case "theme-set":
+      label = phrase("Updated", "update", repeated("appearance settings"));
+      break;
+    case "mcp-server-list":
+      label = phrase("Listed", "list", repeated("MCP servers"));
+      break;
+    case "mcp-server-update":
+      label = phrase("Updated", "update", repeated("MCP server settings"));
+      break;
+    case "list-issues":
+      label = phrase("Listed", "list", repeated("issues"));
+      break;
+    case "read-issue":
+      label = phrase("Read", "read", repeated("an issue"));
+      break;
+    case "create-issue":
+      label = phrase("Filed", "file", repeated("an issue"));
+      break;
+    case "comment-issue":
+      label = phrase("Commented on", "comment on", repeated("an issue"));
+      break;
+    case "set-issue-state":
+      label = phrase("Changed", "change", repeated("an issue’s state"));
+      break;
+    case "link-issue":
+      label = phrase("Linked", "link", repeated("an issue"));
+      break;
+    case "unlink-issue":
+      label = phrase("Unlinked", "unlink", repeated("an issue"));
+      break;
+    case "list-thread-issues":
+      label = phrase("Checked", "check", repeated("linked issues"));
+      break;
+    case "read-pr":
+      label = phrase("Read", "read", repeated("a pull request"));
+      break;
+    case "list-repo-prs":
+      label = phrase("Listed", "list", repeated("pull requests"));
+      break;
+    case "create-pr":
+      label = phrase("Opened", "open", repeated("a pull request"));
+      break;
+    case "update-pr":
+      label = phrase("Updated", "update", repeated("a pull request"));
+      break;
+    case "respond-pr":
+      label = phrase("Responded to", "respond to", repeated("a pull request"));
+      break;
+    case "review-pr":
+      label = phrase("Reviewed", "review", repeated("a pull request"));
+      break;
+    case "merge-pr":
+      label = phrase("Merged", "merge", repeated("a pull request"));
+      break;
+    case "ci-logs":
+      label = phrase("Read", "read", repeated("CI logs"));
+      break;
+    case "ci-rerun":
+      label = phrase("Requested", "request", repeated("a CI rerun"));
+      break;
+    case "write-pr-guides":
+      label = phrase("Started", "start", repeated("review guides"));
+      break;
+    case "read-pr-guide":
+      label = phrase("Read", "read", repeated("a review guide"));
+      break;
     case "link-pr":
       label = phrase("Linked", "link", quantity(selected.length, "pull request"));
       break;

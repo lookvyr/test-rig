@@ -661,6 +661,23 @@ function summaryActionPriority(action: ToolGroupAction | T3McpToolSummaryAction)
     case "project-update":
     case "project-delete":
     case "project-clone":
+    case "secret-request":
+    case "secret-type":
+    case "submit-result":
+    case "theme-set":
+    case "mcp-server-update":
+    case "create-issue":
+    case "comment-issue":
+    case "set-issue-state":
+    case "link-issue":
+    case "unlink-issue":
+    case "create-pr":
+    case "update-pr":
+    case "respond-pr":
+    case "review-pr":
+    case "merge-pr":
+    case "ci-rerun":
+    case "write-pr-guides":
     case "environment-update":
     case "attachment-prepare":
     case "attachment-discard":
