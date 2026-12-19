@@ -23,7 +23,7 @@ export function DraftGroup({
   )?.group;
   const name = current?.name ?? group.name;
   return (
-    <div className="mb-2 flex min-w-0 items-center gap-2 rounded-lg border border-border/70 bg-muted/40 px-3 py-1.5 text-sm">
+    <div className="mx-auto mb-2 flex w-full min-w-0 max-w-3xl items-center gap-2 rounded-lg border border-border/70 bg-muted/40 px-3 py-1.5 text-sm">
       <FolderIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1 truncate" title={name}>
         {enabled ? "New thread in " : "Thread groups disabled · "}

@@ -485,6 +485,7 @@ export function SidebarThreadGroup({
         onClick={() => onToggle(heading.id)}
         aria-expanded={!collapsed}
         aria-label={heading.name}
+        aria-description={`${count} ${count === 1 ? "thread" : "threads"}, ${attention} need attention`}
       >
         <ChevronRightIcon
           aria-hidden
@@ -500,7 +501,10 @@ export function SidebarThreadGroup({
         {attention ? (
           <span
             aria-label={attention + " need attention"}
-            className="flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400"
+            title={
+              attention === 1 ? "1 thread needs attention" : `${attention} threads need attention`
+            }
+            className="flex items-center gap-1 rounded-md bg-amber-500/10 px-1 py-0.5 text-xs text-amber-700 dark:text-amber-400"
           >
             <ShieldQuestionIcon className="size-3.5" />
             {attention}
