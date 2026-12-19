@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
 import * as Upload from "../../../assets/AttachmentUpload.ts";
@@ -58,17 +59,29 @@ it.effect(
         }),
         Layer.mock(ThreadManagement.ThreadManagementService)({
           getThreadShell: (id) => Effect.succeed(shell(id)),
+          getCommandResult: (command) =>
+            Effect.succeed(
+              sent.some((request) => request.commandId === command.commandId)
+                ? Option.some({ sequence: 1, storedEvents: [] })
+                : Option.none(),
+            ),
           getProjectThreadRecords: ((input: { threadId: ThreadId }) =>
             Effect.succeed({
               thread: shell(input.threadId),
-              messages: [],
-              runs: [],
+              messages: sent
+                .filter((s) => s.threadId === input.threadId)
+                .map((s) => ({
+                  id: s.messageId,
+                  attachments: s.attachments,
+                  runId: "sent-run",
+                })),
+              runs: [{ id: "sent-run", status: "queued" }],
               turnItems: [],
               nodes: [],
               providerTurns: [],
               runtimeRequests: [],
               sessions: [],
-            })) as ThreadManagement.ThreadManagementServiceShape["getProjectThreadRecords"],
+            })) as unknown as ThreadManagement.ThreadManagementServiceShape["getProjectThreadRecords"],
           sendToThread: (input) => {
             sent.push(input);
             return Effect.succeed({
@@ -140,6 +153,20 @@ it.effect(
           attachments
             .handle("t3_thread_send_attachments", { threadId: target, attachments: [attachment] })
             .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(scoped(threadId)));
+        const retryable = (threadId: ThreadId, message = "Read this", name = attachment.name) =>
+          attachments
+            .handle("t3_thread_send_attachments", {
+              threadId: target,
+              clientRequestId: "attachment-1",
+              message,
+              attachments: [{ ...attachment, name }],
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provide(scoped(threadId)),
+              Effect.map((responses) => responses.at(-1)?.result),
+            );
         const launch = (threadId: ThreadId) =>
           projects
             .handle("t3_thread_launch", { title: "Owned upload", attachments: [attachment] })
@@ -159,7 +186,21 @@ it.effect(
         expect((yield* launch(owner)).at(-1)?.result).toMatchObject({ projectId });
         expect(launched).toHaveLength(1);
         expect(launched[0]?.initialMessage?.senderThreadId).toBe(owner);
+        const [first, retry] = yield* Effect.all([retryable(owner), retryable(owner)], {
+          concurrency: "unbounded",
+        });
+        expect(first).toMatchObject({ threadId: target, runId: "sent-run", status: "queued" });
+        expect(retry).toEqual(first);
+        expect(sent).toHaveLength(2);
+        expect(yield* retryable(other)).toMatchObject({ code: "invalid_request" });
         expect((yield* discard(owner)).at(-1)?.result).toEqual({});
+        expect(yield* retryable(owner)).toEqual(first);
+        expect(yield* retryable(owner, "New message")).toMatchObject({ code: "invalid_request" });
+        expect(yield* retryable(owner, "Read this", "renamed.txt")).toMatchObject({
+          code: "invalid_request",
+        });
+        expect((yield* send(owner)).at(-1)?.result).toMatchObject({ code: "orchestration_error" });
+        expect(sent).toHaveLength(2);
       }).pipe(Effect.provide(dependencies));
     }),
 );

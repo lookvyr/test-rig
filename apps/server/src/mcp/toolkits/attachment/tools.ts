@@ -7,6 +7,7 @@ import {
   RunId,
   ThreadId,
   OrchestrationV2RunStatus,
+  OrchestratorMcpClientRequestId,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
@@ -47,9 +48,10 @@ const AttachmentDiscardTool = Tool.make("t3_attachment_discard", {
 const AttachmentSendTool = Tool.make("t3_thread_send_attachments", {
   ...shared,
   description:
-    "Send uploads prepared by this calling thread to this thread or another local thread, or reuse attachments already delivered to the target. Each call is a new message, without a retry key. Acceptance does not mean the provider can consume the attachment or has finished the turn. The target cannot have broader permission modes than the caller; failures retain claimed files when dispatch outcome is uncertain.",
+    "Send your pending uploads to this or another permitted thread, or reuse attachments already delivered there. Reuse `clientRequestId` with the same message and files to retry a lost reply. A new key sends another message. Acceptance does not guarantee that the provider has read the attachment.",
   parameters: Schema.Struct({
     threadId: Schema.optional(ThreadId),
+    clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
     message: Schema.optional(Schema.String.check(Schema.isMaxLength(120000))),
     attachments: Schema.Array(McpAttachmentInput).check(
       Schema.isMinLength(1),
