@@ -1064,6 +1064,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           Layer.mock(ProviderRegistry.ProviderRegistry)({
             getModelPreferences: Effect.succeed({ favorites: [], providerModelPreferences: {} }),
             getProviders: Effect.sync(() => providers),
+            refreshInstance: () => Effect.sync(() => providers),
           }),
           adapterRegistryLayer([
             codexInstanceId,
@@ -1143,6 +1144,32 @@ describe("OrchestratorMcpService provider resolution", () => {
           assert.isTrue(
             fork!.constraints.includes("Driver 'forkOnly' is not registered in this build."),
           );
+
+          // Provider snapshots include legacy manual modes for existing sessions.
+          // Only advertise modes a new worker could actually use.
+          const codex = providers.find((entry) => entry.instanceId === codexInstanceId)!;
+          providers = [
+            { ...codex, supportedRuntimeModes: ["approval-required", "auto-accept-edits", "auto"] },
+          ];
+          const limited = (yield* service.capabilities(scope)).providers[0]!;
+          assert.deepEqual(limited.runtimeModes, ["auto"]);
+          assert.isTrue(limited.canRunChildTask);
+
+          providers = [{ ...codex, supportedRuntimeModes: ["approval-required"] }];
+          const unavailable = (yield* service.capabilities(scope)).providers[0]!;
+          assert.deepEqual(unavailable.runtimeModes, []);
+          assert.isFalse(unavailable.canRunChildTask);
+          assert.isFalse(unavailable.canRunCrossProviderChildTask);
+          assert.include(unavailable.constraints[0]!, "Auto or Full access");
+          const blocked = yield* service
+            .delegateTask(scope, {
+              task: "Check the diff.",
+              target: { providerInstanceId: codexInstanceId },
+              mode: "async",
+            })
+            .pipe(Effect.flip);
+          assert.equal(blocked.code, "provider_unavailable");
+          assert.include(blocked.message, "Auto or Full access");
         }).pipe(
           Effect.provide(
             layerOrchestratorService

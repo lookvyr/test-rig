@@ -390,6 +390,13 @@ export function providerConstraints(
   if (provider.auth.status === "unauthenticated") {
     constraints.push("Provider is not authenticated.");
   }
+  if (
+    provider.supportedRuntimeModes !== undefined &&
+    provider.supportedRuntimeModes.length > 0 &&
+    !provider.supportedRuntimeModes.some(isOfferedRuntimeMode)
+  ) {
+    constraints.push("This provider does not offer Auto or Full access for new work.");
+  }
   return constraints;
 }
 
@@ -813,6 +820,9 @@ export const resolveSpawnRuntimeMode = (
       );
     }
     const resolved = yield* resolveRuntimeMode(parentMode, requested);
+    if (!isOfferedRuntimeMode(resolved)) {
+      return yield* failure("invalid_request", "Test Rig starts work in Auto or Full access.");
+    }
     const supported = target?.supportedRuntimeModes;
     if (supported === undefined || supported.length === 0 || supported.includes(resolved)) {
       return resolved;
@@ -2564,7 +2574,7 @@ const make = Effect.gen(function* () {
               ...(provider.supportedRuntimeModes === undefined ||
               provider.supportedRuntimeModes.length === 0
                 ? {}
-                : { runtimeModes: [...provider.supportedRuntimeModes] }),
+                : { runtimeModes: provider.supportedRuntimeModes.filter(isOfferedRuntimeMode) }),
               canRunChildTask: constraints.length === 0,
               canRunCrossProviderChildTask: constraints.length === 0,
               constraints: [...constraints],
