@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   ProjectId,
+  RunId,
   ProviderInstanceId,
   ThreadId,
   type OrchestrationV2ServerCommand as OrchestrationCommand,
@@ -21,6 +22,9 @@ import {
   type PullRequestTestThread,
   v2PullRequestThread,
 } from "../../../orchestration-v2/testkit/pullRequestFixtures.ts";
+import { PullRequestSyncReactor } from "../../../orchestration-v2/PullRequestSyncReactor.ts";
+import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { listThreadPullRequests, PullRequestsToolkitHandlersLive } from "./handlers.ts";
@@ -124,6 +128,8 @@ function makeLink(
 }
 
 interface HarnessOptions {
+  readonly disabled?: boolean;
+  readonly inactive?: boolean;
   readonly thread?: PullRequestTestThread | null;
   readonly project?: OrchestrationProjectShell | null;
   /** A rejection the orchestrator reports as the dispatch error's cause. */
@@ -148,7 +154,24 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       yield* Ref.update(commands, (recorded) => [...recorded, command]);
       return { sequence: 1, storedEvents: [] };
     });
+  const syncs: number[] = [];
+  const shell = thread && {
+    ...v2PullRequestThread(thread),
+    activeRunId: options.inactive ? null : RunId.make("run:caller"),
+  };
   const dependencies = Layer.mergeAll(
+    ServerSettings.layerTest({ sourceControlProviders: { github: !options.disabled } }),
+    Layer.mock(ThreadManagementService)({
+      getThreadShell: () => Effect.succeed(shell),
+      getProjectThreadRecords: ({ threadId }) =>
+        Effect.succeed({ thread: { ...shell, id: threadId } } as never),
+    }),
+    Layer.mock(PullRequestSyncReactor)({
+      requestSync: ({ number }) =>
+        Effect.sync(() => {
+          syncs.push(number);
+        }),
+    }),
     Layer.mock(ProjectService.ProjectService)({
       getShell: () => Effect.succeed(Option.fromNullishOr(project)),
     }),
@@ -165,7 +188,10 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
   const call = <Name extends keyof typeof PullRequestsToolkit.tools>(
     name: Name,
     params: Parameters<typeof toolkit.handle<Name>>[1],
-    capabilities: ReadonlyArray<McpInvocationContext.McpCapability> = ["pull-requests"],
+    capabilities: ReadonlyArray<McpInvocationContext.McpCapability> = [
+      "pull-requests",
+      "orchestration",
+    ],
   ) =>
     toolkit.handle(name, params).pipe(
       Stream.unwrap,
@@ -177,10 +203,106 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities)),
       Effect.provide(dependencies),
     );
-  return { commands, call };
+  return { commands, call, syncs };
 });
 
 describe("pull request toolkit handlers", () => {
+  it.effect(
+    "links unique URLs to another eligible thread, refreshes existing links and reports invalid inputs",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({ thread: makeThread([makeLink(1)]) });
+        const threadId = ThreadId.make("target");
+        const invalid = [
+          "https://github.com/t3tools/t3code/issues/7",
+          "https://github.com.evil.example/t3tools/t3code/pull/7",
+          "bogus",
+        ];
+        const result = yield* harness.call("link_pull_requests", {
+          threadId,
+          urls: [makeLink(1).url, makeLink(2).url, makeLink(2).url + "/files", ...invalid],
+        });
+        expect(result).toEqual({
+          linked: [{ host: "github.com", repository: "t3tools/t3code", numbers: [2] }],
+          alreadyLinked: [{ host: "github.com", repository: "t3tools/t3code", numbers: [1] }],
+          linkedCount: 1,
+          invalidUrls: invalid,
+        });
+        expect(harness.syncs).toEqual([1]);
+        expect(yield* Ref.get(harness.commands)).toMatchObject([
+          { type: "thread.pull-request.link", threadId, number: 2 },
+        ]);
+      }),
+  );
+
+  it.effect(
+    "keeps unknown and dismissed items out of state-based removal and pages filtered results",
+    () =>
+      Effect.gen(function* () {
+        const closed = makeLink(60, { headBranch: "old" });
+        const harness = yield* makeHarness({
+          thread: makeThread([
+            ...Array.from({ length: 51 }, (_, i) => makeLink(i + 1, { headBranch: "change-" + i })),
+            { ...closed, snapshot: { ...closed.snapshot!, state: "closed" } },
+            makeLink(61),
+            makeLink(62, { source: "stack-dismissed", headBranch: "dismissed" }),
+          ]),
+        });
+        const page = yield* harness.call("list_thread_pull_requests", { states: ["open"] });
+        expect(page.pullRequests).toHaveLength(50);
+        expect(page.nextCursor).toBe("50");
+        const last = yield* harness.call("list_thread_pull_requests", {
+          states: ["open"],
+          cursor: page.nextCursor!,
+        });
+        expect(last.pullRequests.map((link) => link.number)).toEqual([51]);
+        expect(last.nextCursor).toBeNull();
+        const result = yield* harness.call("unlink_pull_requests", {
+          states: ["closed", "merged"],
+        });
+        expect(result).toEqual({
+          unlinked: [
+            { host: "github.com", repository: "t3tools/t3code", state: "closed", numbers: [60] },
+          ],
+          unlinkedCount: 1,
+          remaining: 52,
+        });
+        expect(yield* Ref.get(harness.commands)).toMatchObject([
+          { type: "thread.pull-request.unlink", number: 60 },
+        ]);
+      }),
+  );
+
+  it.effect(
+    "resolves numeric references and refuses disabled, stale and unauthorized operations",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        expect(yield* harness.call("link_pull_request", { number: 7 })).toMatchObject({
+          url: makeLink(7).url,
+        });
+        const disabled = yield* makeHarness({ disabled: true });
+        expect(
+          yield* disabled.call("watch_pull_request", { number: 3 }).pipe(Effect.flip),
+        ).toMatchObject({ code: "capability_denied" });
+        expect(
+          yield* disabled.call("link_pull_requests", { urls: [makeLink(1).url] }).pipe(Effect.flip),
+        ).toMatchObject({ code: "capability_denied" });
+        expect(yield* Ref.get(disabled.commands)).toHaveLength(0);
+        const inactive = yield* makeHarness({ inactive: true });
+        expect(
+          yield* inactive.call("link_pull_request", { number: 7 }).pipe(Effect.flip),
+        ).toMatchObject({ code: "parent_not_active" });
+        expect(
+          yield* harness
+            .call("list_thread_pull_requests", { threadId: ThreadId.make("another") }, [
+              "pull-requests",
+            ])
+            .pipe(Effect.flip),
+        ).toMatchObject({ code: "capability_denied" });
+      }),
+  );
+
   it.effect("refuses a credential without the pull-requests capability", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();

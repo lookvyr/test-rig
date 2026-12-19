@@ -8,6 +8,7 @@ import {
   type OrchestrationProjectShell,
   type OrchestrationV2ThreadShell,
   type SourceControlProviderKind,
+  type PullRequestState,
   type ThreadId,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
@@ -24,10 +25,19 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import { PullRequestSyncReactor } from "../../../orchestration-v2/PullRequestSyncReactor.ts";
+import {
+  assertUnattendedCaller,
+  readMutationCaller,
+  readThread,
+  readWritableThread,
+} from "../../threadAccess.ts";
+import { isGitHubRepository, projectGitHub, requireGitHubEnabled } from "../github/access.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import {
   type ListThreadPullRequestsResult,
+  type ListThreadPullRequestsInput,
   PullRequestLinkFailedError,
   PullRequestUrlInvalidError,
   PullRequestTargetIncompleteError,
@@ -81,7 +91,8 @@ const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(function* (
     }
     return { ...normalizeThreadPullRequestKey(parsed), url: input.url } satisfies ResolvedTarget;
   }
-  if (input.repository === undefined || input.number === undefined) {
+  const repository = input.repository?.toLowerCase() ?? projectGitHub(project)?.repository;
+  if (repository === undefined || input.number === undefined) {
     return yield* new PullRequestTargetIncompleteError({});
   }
   const projectHost = projectHostAndProvider(project);
@@ -89,7 +100,7 @@ const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(function* (
   if (host === undefined) {
     return yield* new PullRequestHostRequiredError({});
   }
-  const repository = input.repository.toLowerCase();
+
   const url =
     changeRequestUrlFor(
       // The project's kind only describes its own host; another host gets no URL guess.
@@ -135,20 +146,60 @@ function entryOf(
   };
 }
 
-/** What the tools report from a thread shell; exported so the shape is testable without a layer. */
+const pageSize = 50;
+
 export function listThreadPullRequests(
   thread: Pick<OrchestrationV2ThreadShell, "pullRequests">,
+  input: ListThreadPullRequestsInput = {},
 ): ListThreadPullRequestsResult {
-  const chains = resolveThreadPullRequestChains(thread.pullRequests ?? []);
+  const links = visibleThreadPullRequests(thread.pullRequests ?? []);
+  const chains = resolveThreadPullRequestChains(links);
+  const filtered = links.filter(
+    (link) =>
+      !input.states?.length || (link.snapshot && input.states.includes(link.snapshot.state)),
+  );
+  const offset = Number(input.cursor ?? 0);
+  const page = filtered.slice(offset, offset + pageSize);
+  const keys = new Set(page.map(threadPullRequestKeyOf));
   return {
-    pullRequests: visibleThreadPullRequests(thread.pullRequests ?? []).map((link) =>
-      entryOf(link, chains),
-    ),
-    chains: chains.map((chain) => ({
-      kind: chain.kind,
-      numbers: chain.layers.map((layer) => layer.number),
-    })),
+    pullRequests: page.map((link) => entryOf(link, chains)),
+    // Keep the whole stack, even when the state filter selects only one layer.
+    chains: chains
+      .filter((chain) => chain.layers.some((link) => keys.has(threadPullRequestKeyOf(link))))
+      .map((chain) => ({
+        kind: chain.kind,
+        numbers: chain.layers.map((layer) => layer.number),
+      })),
+    nextCursor: offset + pageSize < filtered.length ? String(offset + pageSize) : null,
   };
+}
+
+type Group = { host: string; repository: string; numbers: number[] };
+
+function groupByRepository<A extends Group>(
+  groups: Map<string, A>,
+  group: A,
+  number: number,
+  suffix = "",
+) {
+  const key = `${group.host}/${group.repository}/${suffix}`;
+  const existing = groups.get(key) ?? group;
+  existing.numbers.push(number);
+  groups.set(key, existing);
+}
+
+function isGitHubTarget(target: ResolvedTarget, project: OrchestrationProjectShell | undefined) {
+  if (target.host !== "github.com" && target.host !== projectGitHub(project)?.host) return false;
+  if (!isGitHubRepository(target.repository) || !URL.canParse(target.url)) return false;
+  const url = new URL(target.url);
+  return (
+    url.protocol === "https:" &&
+    !url.username &&
+    !url.password &&
+    url.host === target.host &&
+    url.pathname.toLowerCase().split("/").slice(1, 5).join("/") ===
+      `${target.repository}/pull/${target.number}`
+  );
 }
 
 const make = Effect.gen(function* () {
@@ -169,16 +220,25 @@ const make = Effect.gen(function* () {
       | typeof PullRequestUnlinkFailedError
       | typeof PullRequestListFailedError
       | typeof PullRequestWatchFailedError,
+    threadId?: ThreadId,
+    writing = true,
   ) {
     const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
+    if (threadId !== undefined && threadId !== scope.threadId) {
+      const { caller, projection } = yield* writing
+        ? readWritableThread(threadId)
+        : readThread(threadId);
+      if (writing) yield* assertUnattendedCaller(caller, "Changes to another thread's PRs");
+      return { caller, thread: projection.thread };
+    }
     const thread = yield* engine
       .getThreadShell(scope.threadId)
-      .pipe(Effect.map(Option.fromNullishOr))
       .pipe(Effect.mapError((cause) => new Failure({ cause })));
-    if (Option.isNone(thread)) {
+    if (!thread || thread.deletedAt !== null) {
       return yield* new PullRequestThreadNotFoundError({ threadId: scope.threadId });
     }
-    return thread.value;
+    if (writing) yield* readMutationCaller();
+    return { caller: thread, thread };
   });
 
   const projectOf = (
@@ -218,14 +278,22 @@ const make = Effect.gen(function* () {
     input: PullRequestTargetInput,
     watching: boolean,
   ) {
-    const thread = yield* requireThread(PullRequestWatchFailedError);
+    const { thread, caller } = yield* requireThread(PullRequestWatchFailedError, input.threadId);
     const project = yield* projectOf(thread, PullRequestWatchFailedError);
     const target = yield* resolveTarget(input, project);
     const watchedLink = (shell: OrchestrationV2ThreadShell) =>
       threadPullRequestsOf(shell).find(
         (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, target),
       );
-    if (watching && thread.lineage.relationshipToParent === "subagent") {
+    if (watching) {
+      yield* requireGitHubEnabled;
+      if (!isGitHubTarget(target, project)) return yield* new PullRequestUrlInvalidError({});
+    }
+    if (
+      ((watching || caller.id !== thread.id) &&
+        caller.lineage.relationshipToParent === "subagent") ||
+      (watching && thread.lineage.relationshipToParent === "subagent")
+    ) {
       return yield* new PullRequestWatchFromSubagentError();
     }
     const before = watchedLink(thread);
@@ -245,7 +313,11 @@ const make = Effect.gen(function* () {
         ...(watching ? { link: { url: target.url, source: "agent" as const } } : {}),
       })
       .pipe(Effect.catchCause(dispatchFailure(PullRequestWatchFailedError)));
-    const after = yield* requireThread(PullRequestWatchFailedError);
+    const { thread: after } = yield* requireThread(
+      PullRequestWatchFailedError,
+      input.threadId,
+      false,
+    );
     return {
       host: target.host,
       repository: target.repository,
@@ -256,72 +328,135 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const link = Effect.fn("PullRequestsToolkit.link")(function* (
+    thread: OrchestrationV2ThreadShell,
+    target: ResolvedTarget,
+  ) {
+    const existing = visibleThreadPullRequests(threadPullRequestsOf(thread)).some((item) =>
+      threadPullRequestKeysEqual(item, target),
+    );
+    if (existing) {
+      yield* (yield* PullRequestSyncReactor).requestSync(target);
+    } else {
+      yield* engine
+        .dispatch({
+          type: "thread.pull-request.link",
+          commandId: yield* commandId("mcp-pr-link", thread.id),
+          threadId: thread.id,
+          ...target,
+          source: "agent",
+        })
+        .pipe(Effect.catchCause(dispatchFailure(PullRequestLinkFailedError)));
+    }
+    return { ...target, alreadyLinked: existing };
+  });
+
+  const unlink = Effect.fn("PullRequestsToolkit.unlink")(function* (
+    thread: OrchestrationV2ThreadShell,
+    target: ResolvedTarget,
+  ) {
+    const { host, repository, number } = target;
+    const wasLinked = visibleThreadPullRequests(threadPullRequestsOf(thread)).some((item) =>
+      threadPullRequestKeysEqual(item, target),
+    );
+    if (wasLinked) {
+      yield* engine
+        .dispatch({
+          type: "thread.pull-request.unlink",
+          commandId: yield* commandId("mcp-pr-unlink", thread.id),
+          threadId: thread.id,
+          host,
+          repository,
+          number,
+        })
+        .pipe(Effect.catchCause(dispatchFailure(PullRequestUnlinkFailedError)));
+    }
+    return { host, repository, number, wasLinked };
+  });
+
   return PullRequestsToolkit.of({
     link_pull_request: (input) =>
       Effect.gen(function* () {
-        const thread = yield* requireThread(PullRequestLinkFailedError);
+        const { thread, caller } = yield* requireThread(PullRequestLinkFailedError, input.threadId);
         const project = yield* projectOf(thread, PullRequestLinkFailedError);
         const target = yield* resolveTarget(input, project);
-        const existing = threadPullRequestsOf(thread).find((link) =>
-          threadPullRequestKeysEqual(link, target),
-        );
-        if (existing && existing.source !== "stack-dismissed")
-          return { ...target, alreadyLinked: true };
-        const alreadyLinked = yield* engine
-          .dispatch({
-            type: "thread.pull-request.link",
-            commandId: yield* commandId("mcp-pr-link", thread.id),
-            threadId: thread.id,
-            host: target.host,
-            repository: target.repository,
-            number: target.number,
-            url: target.url,
-            source: "agent",
-          })
-          .pipe(
-            Effect.as(false),
-            // The decider rejects a second link of the same PR; for the agent that is
-            // the outcome it asked for, not an error.
-
-            Effect.catchCause(dispatchFailure(PullRequestLinkFailedError)),
+        yield* requireGitHubEnabled;
+        // Retain the old passive local link format. New cross-thread controls are GitHub-only.
+        if (
+          (caller.id !== thread.id || target.host === "github.com" || projectGitHub(project)) &&
+          !isGitHubTarget(target, project)
+        ) {
+          return yield* new PullRequestUrlInvalidError({});
+        }
+        return yield* link(thread, target);
+      }),
+    link_pull_requests: (input) =>
+      Effect.gen(function* () {
+        const { thread } = yield* requireThread(PullRequestLinkFailedError, input.threadId);
+        const project = yield* projectOf(thread, PullRequestLinkFailedError);
+        yield* requireGitHubEnabled;
+        const linked = new Map<string, Group>();
+        const alreadyLinked = new Map<string, Group>();
+        const invalidUrls: string[] = [];
+        const seen = new Set<string>();
+        let linkedCount = 0;
+        for (const url of input.urls) {
+          const parsed = parseChangeRequestUrl(url);
+          const target = parsed && { ...normalizeThreadPullRequestKey(parsed), url };
+          if (!target || !isGitHubTarget(target, project)) {
+            invalidUrls.push(url);
+            continue;
+          }
+          const key = threadPullRequestKeyOf(target);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const result = yield* link(thread, target);
+          if (!result.alreadyLinked) linkedCount++;
+          groupByRepository(
+            result.alreadyLinked ? alreadyLinked : linked,
+            { host: target.host, repository: target.repository, numbers: [] },
+            target.number,
           );
-        return { ...target, alreadyLinked };
+        }
+        return {
+          linked: [...linked.values()],
+          alreadyLinked: [...alreadyLinked.values()],
+          linkedCount,
+          ...(invalidUrls.length ? { invalidUrls } : {}),
+        };
       }),
     unlink_pull_request: (input) =>
       Effect.gen(function* () {
-        const thread = yield* requireThread(PullRequestUnlinkFailedError);
+        const { thread } = yield* requireThread(PullRequestUnlinkFailedError, input.threadId);
         const project = yield* projectOf(thread, PullRequestUnlinkFailedError);
-        const target = yield* resolveTarget(input, project);
-        if (!threadPullRequestsOf(thread).some((link) => threadPullRequestKeysEqual(link, target)))
-          return {
-            host: target.host,
-            repository: target.repository,
-            number: target.number,
-            wasLinked: false,
-          };
-        const wasLinked = yield* engine
-          .dispatch({
-            type: "thread.pull-request.unlink",
-            commandId: yield* commandId("mcp-pr-unlink", thread.id),
-            threadId: thread.id,
-            host: target.host,
-            repository: target.repository,
-            number: target.number,
-          })
-          .pipe(
-            Effect.as(true),
-
-            Effect.catchCause(dispatchFailure(PullRequestUnlinkFailedError)),
-          );
+        return yield* unlink(thread, yield* resolveTarget(input, project));
+      }),
+    unlink_pull_requests: (input) =>
+      Effect.gen(function* () {
+        const { thread } = yield* requireThread(PullRequestUnlinkFailedError, input.threadId);
+        const visible = visibleThreadPullRequests(threadPullRequestsOf(thread));
+        const unlinked = new Map<string, Group & { state: PullRequestState }>();
+        let unlinkedCount = 0;
+        for (const item of visible) {
+          const state = item.snapshot?.state;
+          if (!state || !input.states.includes(state)) continue;
+          const { host, repository, number } = yield* unlink(thread, {
+            ...normalizeThreadPullRequestKey(item),
+            url: item.url,
+          });
+          groupByRepository(unlinked, { host, repository, state, numbers: [] }, number, state);
+          unlinkedCount++;
+        }
         return {
-          host: target.host,
-          repository: target.repository,
-          number: target.number,
-          wasLinked,
+          unlinked: [...unlinked.values()],
+          unlinkedCount,
+          remaining: visible.length - unlinkedCount,
         };
       }),
-    list_thread_pull_requests: () =>
-      requireThread(PullRequestListFailedError).pipe(Effect.map(listThreadPullRequests)),
+    list_thread_pull_requests: (input) =>
+      requireThread(PullRequestListFailedError, input.threadId, false).pipe(
+        Effect.map(({ thread }) => listThreadPullRequests(thread, input)),
+      ),
     watch_pull_request: (input) => setWatching(input, true),
     unwatch_pull_request: (input) => setWatching(input, false),
   });

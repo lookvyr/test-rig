@@ -1,6 +1,8 @@
 import {
   McpCapabilityUnavailableError,
   PositiveInt,
+  ThreadId,
+  OrchestratorMcpFailure,
   PullRequestState,
   ThreadPullRequestLinkSource,
   TrimmedNonEmptyString,
@@ -13,7 +15,14 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 
+import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
+import { PullRequestSyncReactor } from "../../../orchestration-v2/PullRequestSyncReactor.ts";
+import { ServerSettingsService } from "../../../serverSettings.ts";
+
 const dependencies = [
+  ThreadManagementService,
+  PullRequestSyncReactor,
+  ServerSettingsService,
   McpInvocationContext.McpInvocationContext,
   Orchestrator.OrchestratorV2,
   ProjectService.ProjectService,
@@ -24,7 +33,12 @@ const dependencies = [
  * resolve to the same host-level identity, so the agent can pass whichever
  * the host CLI handed back.
  */
+const threadId = Schema.optional(
+  ThreadId.annotate({ description: "The target thread. Defaults to this thread." }),
+);
+
 export const PullRequestTargetInput = Schema.Struct({
+  threadId,
   url: Schema.optional(
     TrimmedNonEmptyString.annotate({
       description:
@@ -40,12 +54,12 @@ export const PullRequestTargetInput = Schema.Struct({
       ),
     ).annotate({
       description:
-        "Repository path below the host, for example owner/repo or group/subgroup/repo. Do not include a URL scheme or host. Required with number when url is omitted.",
+        "GitHub repository path, for example owner/repo. Defaults to the target thread’s GitHub repository.",
     }),
   ),
   number: Schema.optional(
     PositiveInt.annotate({
-      description: "With `repository`, when no `url`.",
+      description: "PR number when no URL is supplied.",
     }),
   ),
   host: Schema.optional(
@@ -149,6 +163,7 @@ export class PullRequestListFailedError extends Schema.TaggedError<PullRequestLi
 
 export const PullRequestToolError = Schema.Union([
   McpCapabilityUnavailableError,
+  OrchestratorMcpFailure,
   PullRequestUrlInvalidError,
   PullRequestTargetIncompleteError,
   PullRequestHostRequiredError,
@@ -210,7 +225,14 @@ export const ThreadPullRequestEntry = Schema.Struct({
 });
 export type ThreadPullRequestEntry = typeof ThreadPullRequestEntry.Type;
 
+const ListThreadPullRequestsInput = Schema.Struct({
+  threadId,
+  states: Schema.optional(Schema.Array(PullRequestState)),
+  cursor: Schema.optional(Schema.String.check(Schema.isPattern(/^[1-9][0-9]{0,8}$/u))),
+});
+export type ListThreadPullRequestsInput = typeof ListThreadPullRequestsInput.Type;
 export const ListThreadPullRequestsResult = Schema.Struct({
+  nextCursor: Schema.NullOr(Schema.String),
   pullRequests: Schema.Array(ThreadPullRequestEntry),
   chains: Schema.Array(
     Schema.Struct({
@@ -224,7 +246,7 @@ export type ListThreadPullRequestsResult = typeof ListThreadPullRequestsResult.T
 
 const LinkPullRequestTool = Tool.make("link_pull_request", {
   description:
-    "Register every PR you create or work on, including each stack layer, immediately after creating or taking it over. Links it to this thread for status and settlement on merge. Pass url or repository plus number; repository is a path, host defaults to the project. Repeating a link succeeds with alreadyLinked=true.",
+    "Register every PR you create or work on, including each stack layer, immediately after creating or taking it over. Links it to a thread for status. Pass url or repository plus number; repository is a path, host defaults to the project. Repeating a link refreshes its status and succeeds with alreadyLinked=true.",
   parameters: PullRequestTargetInput,
   success: LinkPullRequestResult,
   failure: PullRequestToolError,
@@ -250,8 +272,57 @@ const UnlinkPullRequestTool = Tool.make("unlink_pull_request", {
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false);
 
+const byRepository = {
+  host: Schema.String,
+  repository: Schema.String,
+  numbers: Schema.Array(Schema.Int),
+};
+const LinkPullRequestsTool = Tool.make("link_pull_requests", {
+  description:
+    "Link up to 100 GitHub PRs to a thread. Repeated links refresh their snapshots. Returns invalid URLs separately.",
+  parameters: Schema.Struct({
+    threadId,
+    urls: Schema.Array(TrimmedNonEmptyString).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  }),
+  success: Schema.Struct({
+    linked: Schema.Array(Schema.Struct(byRepository)),
+    alreadyLinked: Schema.Array(Schema.Struct(byRepository)),
+    linkedCount: Schema.Int,
+    invalidUrls: Schema.optional(Schema.Array(Schema.String)),
+  }),
+  failure: PullRequestToolError,
+  dependencies,
+})
+  .annotate(Tool.Title, "Link pull requests to thread")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false);
+
+const UnlinkPullRequestsTool = Tool.make("unlink_pull_requests", {
+  description:
+    "Remove all thread links in the selected last known states. PRs without a known state stay linked. This also stops their watches.",
+  parameters: Schema.Struct({
+    threadId,
+    states: Schema.Array(PullRequestState).check(Schema.isMinLength(1)),
+  }),
+  success: Schema.Struct({
+    unlinked: Schema.Array(Schema.Struct({ ...byRepository, state: PullRequestState })),
+    unlinkedCount: Schema.Int,
+    remaining: Schema.Int,
+  }),
+  failure: PullRequestToolError,
+  dependencies,
+})
+  .annotate(Tool.Title, "Unlink pull requests by state")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false);
+
 const ListThreadPullRequestsTool = Tool.make("list_thread_pull_requests", {
-  description: `List the pull requests linked to this thread with their last known host state, and how they chain into stacks (bottom to top). Register every PR created or worked on, including each stack layer.`,
+  description: `List the PRs linked to a thread with last known host state and stack order (bottom to top). Filter by states and pass nextCursor as cursor for the next page.`,
+  parameters: ListThreadPullRequestsInput,
   success: ListThreadPullRequestsResult,
   failure: PullRequestToolError,
   dependencies,
@@ -291,7 +362,9 @@ const UnwatchPullRequestTool = Tool.make("unwatch_pull_request", {
 
 export const PullRequestsToolkit = Toolkit.make(
   LinkPullRequestTool,
+  LinkPullRequestsTool,
   UnlinkPullRequestTool,
+  UnlinkPullRequestsTool,
   ListThreadPullRequestsTool,
   WatchPullRequestTool,
   UnwatchPullRequestTool,
