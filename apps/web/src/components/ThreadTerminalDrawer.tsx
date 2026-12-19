@@ -42,12 +42,15 @@ import {
   type GhosttyTerminalSurfaceOptions,
 } from "~/terminal/ghostty/surface";
 import { type GhosttyColor, type GhosttyTheme } from "~/terminal/ghostty/core";
+import { type TerminalFindStatus } from "~/terminal/ghostty/find";
+import { TerminalFindBar } from "./TerminalFindBar";
 import { useOpenInPreferredEditor } from "../editorPreferences";
-import { isTerminalLinkActivation, resolvePathLinkTarget } from "../terminal-links";
+import { isTerminalLinkActivation, resolveTerminalPathTarget } from "../terminal-links";
 import {
   resolveShortcutCommand,
   isDiffToggleShortcut,
   isTerminalClearShortcut,
+  isTerminalFindShortcut,
   isTerminalNewShortcut,
   isTerminalSplitShortcut,
   isTerminalSplitVerticalShortcut,
@@ -316,6 +319,22 @@ export function TerminalViewport({
 }: TerminalViewportProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<GhosttyTerminalSurface | null>(null);
+  const findInputRef = useRef<HTMLInputElement>(null);
+  const [find, setFind] = useState<(TerminalFindStatus & { query: string }) | null>(null);
+  const openFind = useEffectEvent(() => {
+    if (findInputRef.current) {
+      findInputRef.current.focus();
+      findInputRef.current.select();
+      return;
+    }
+    setFind({ query: "", active: -1, count: 0 });
+  });
+  const closeFind = () => {
+    terminalRef.current?.find("");
+    setFind(null);
+    terminalRef.current?.focus();
+  };
+  const dismissFind = useEffectEvent(closeFind);
   const focusRequest = useTerminalFocusStore((state) =>
     state.request?.threadRef.environmentId === threadRef.environmentId &&
     state.request.threadRef.threadId === threadRef.threadId &&
@@ -459,6 +478,8 @@ export function TerminalViewport({
         onData: (data) => handleData(data),
         onResize: (cols, rows) => void resizeTerminal(cols, rows),
         onSelectionChange: () => handleSelectionChange(),
+        onFindChange: ({ active, count }) =>
+          setFind((current) => current && { ...current, active, count }),
         onCopy: (text) => handleCopy(text),
         beforeKey: (event) => handleBeforeKey(event),
         onLinkActivate: (text, event) => handleLinkActivate(text, event),
@@ -630,6 +651,20 @@ export function TerminalViewport({
         if (preventTerminalCloseShortcut(event, currentKeybindings)) {
           return false;
         }
+        if (!event.isComposing && event.keyCode !== 229) {
+          if (isTerminalFindShortcut(event)) {
+            event.preventDefault();
+            event.stopPropagation();
+            openFind();
+            return false;
+          }
+          if (event.key === "Escape" && findInputRef.current) {
+            event.preventDefault();
+            event.stopPropagation();
+            dismissFind();
+            return false;
+          }
+        }
         if (
           resolveShortcutCommand(event, currentKeybindings, options) === "pullRequest.open" ||
           isTerminalToggleShortcut(event, currentKeybindings, options) ||
@@ -668,7 +703,7 @@ export function TerminalViewport({
         if (!isTerminalLinkActivation(event)) return;
         const latestTerminal = terminalRef.current;
         if (!latestTerminal) return;
-        if (/^https?:\/\//u.test(text)) {
+        if (/^https?:\/\//iu.test(text)) {
           if (!localApi) {
             writeSystemMessage(latestTerminal, "Opening links is unavailable in this browser.");
             return;
@@ -691,7 +726,11 @@ export function TerminalViewport({
           });
           return;
         }
-        const target = resolvePathLinkTarget(text, cwd);
+        const target = resolveTerminalPathTarget(text, cwd);
+        if (!target) {
+          writeSystemMessage(latestTerminal, "Only local files and web links can be opened.");
+          return;
+        }
         void (async () => {
           const result = await openTerminalPath(target);
           if (result._tag === "Success" || isAtomCommandInterrupted(result)) {
@@ -769,9 +808,20 @@ export function TerminalViewport({
             event.stopPropagation();
             const requestId = ++selectionActionRequestIdRef.current;
             void localApi.contextMenu
-              .show([{ id: "paste", label: "Paste" }], { x: event.clientX, y: event.clientY })
+              .show(
+                [
+                  { id: "paste", label: "Paste" },
+                  { id: "find", label: "Find in terminal…" },
+                ],
+                { x: event.clientX, y: event.clientY },
+              )
               .then(async (action) => {
-                if (action !== "paste" || requestId !== selectionActionRequestIdRef.current) return;
+                if (requestId !== selectionActionRequestIdRef.current) return;
+                if (action === "find") {
+                  openFind();
+                  return;
+                }
+                if (action !== "paste") return;
                 await terminal.pasteFromClipboard(
                   readTerminalClipboard,
                   () => requestId === selectionActionRequestIdRef.current,
@@ -964,10 +1014,23 @@ export function TerminalViewport({
     };
   }, [drawerHeight, environmentId, resizeEpoch, terminalId, threadId]);
   return (
-    <div
-      ref={containerRef}
-      className="relative h-full w-full overflow-hidden rounded-[4px] bg-background"
-    />
+    <div className="relative h-full w-full">
+      <div
+        ref={containerRef}
+        className="relative h-full w-full overflow-hidden rounded-[4px] bg-background"
+      />
+      {find && (
+        <TerminalFindBar
+          {...find}
+          inputRef={findInputRef}
+          onFind={(query, direction) => {
+            const status = terminalRef.current?.find(query, direction);
+            if (status) setFind({ query, ...status });
+          }}
+          onClose={closeFind}
+        />
+      )}
+    </div>
   );
 }
 

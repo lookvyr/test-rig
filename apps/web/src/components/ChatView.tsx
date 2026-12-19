@@ -201,7 +201,11 @@ import {
 
 import { DiffWorkerPoolProvider } from "./DiffWorkerPoolProvider";
 import { BranchToolbar, type BranchToolbarProps } from "./BranchToolbar";
-import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
+import {
+  isTerminalFindShortcut,
+  resolveShortcutCommand,
+  shortcutLabelForCommand,
+} from "../keybindings";
 import ThreadTerminalDrawer from "./ThreadTerminalDrawer";
 import {
   AlarmClockIcon,
@@ -4817,6 +4821,8 @@ function ChatViewContent(props: ChatViewProps) {
         (event.target instanceof Element && event.target.closest("[data-side-chat]") !== null) ||
         document.querySelector("[data-side-chat] [data-composer-model-picker-open]") !== null;
       const terminalFocusOwner = getTerminalFocusOwner();
+      // Let the focused pane handle Find before the right-panel maximize binding.
+      if (terminalFocusOwner !== null && isTerminalFindShortcut(event)) return;
       if (event.defaultPrevented && terminalFocusOwner === null) {
         return;
       }

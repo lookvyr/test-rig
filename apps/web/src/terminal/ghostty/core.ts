@@ -765,6 +765,43 @@ export class GhosttyTerminalCore {
     };
   }
 
+  /** Read the active screen, including scrollback, without disturbing a user selection. */
+  screenText(unwrap: boolean): string {
+    this.ensureActive();
+    const runtime = this.runtime;
+    const size = runtime.layout("GhosttyFormatterTerminalOptions").size;
+    const options = runtime.alloc(size);
+    const slot = runtime.allocOpaque();
+    const output = runtime.allocOpaque();
+    const written = runtime.alloc(4);
+    let formatter = 0;
+    try {
+      runtime.setField(options, "GhosttyFormatterTerminalOptions", "size", size);
+      runtime.setField(options, "GhosttyFormatterTerminalOptions", "unwrap", unwrap ? 1 : 0);
+      this.assertSuccess(
+        "ghostty_formatter_terminal_new",
+        runtime.call("ghostty_formatter_terminal_new", 0, slot, this.terminal, options),
+      );
+      formatter = runtime.readPointer(slot);
+      this.assertSuccess(
+        "ghostty_formatter_format_alloc",
+        runtime.call("ghostty_formatter_format_alloc", formatter, 0, output, written),
+      );
+      return decoder.decode(
+        runtime.bytes(runtime.readPointer(output), runtime.readPointer(written)),
+      );
+    } finally {
+      if (runtime.readPointer(output)) {
+        runtime.call("ghostty_free", 0, runtime.readPointer(output), runtime.readPointer(written));
+      }
+      if (formatter) runtime.call("ghostty_formatter_free", formatter);
+      runtime.free(written, 4);
+      runtime.freeOpaque(output);
+      runtime.freeOpaque(slot);
+      runtime.free(options, size);
+    }
+  }
+
   selectionText(): string {
     this.ensureActive();
     const options = this.runtime.alloc(SELECTION_FORMAT_OPTIONS_SIZE);
@@ -964,7 +1001,8 @@ export class GhosttyTerminalCore {
         this.runtime.free(codepoints, bufferSize);
       }
       let wide = 0;
-      if (text.length === 0 && cells.at(-1)?.text.length) {
+      // A wrap spacer in the final column can follow a spacer tail.
+      if (text.length === 0 && (cells.at(-1)?.text.length || cells.length === cols - 1)) {
         this.assertSuccess(
           "ghostty_render_state_row_cells_get(raw)",
           this.runtime.call(

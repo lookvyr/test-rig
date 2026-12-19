@@ -1,11 +1,13 @@
 import { isMacPlatform } from "../../lib/utils";
 import { collectWrappedTerminalLinkLine, extractTerminalLinks } from "../../terminal-links";
 import {
+  GHOSTTY_CELL_WIDE,
   GhosttyTerminalCore,
   type GhosttyScrollbar,
   type GhosttySnapshot,
   type GhosttyTheme,
 } from "./core";
+import { TerminalFind, terminalCellText, type TerminalFindStatus } from "./find";
 import {
   measureGhosttyCell,
   renderGhosttySnapshot,
@@ -231,14 +233,15 @@ export function terminalGridCellAt(options: {
 }
 
 function terminalRowText(row: GhosttySnapshot["rowData"][number], trimRight: boolean): string {
-  const text = row.cells.map((cell) => cell.text || " ").join("");
+  const text = row.cells.map(terminalCellText).join("");
   return trimRight ? text.trimEnd() : text;
 }
 
 function terminalColumnOffset(row: GhosttySnapshot["rowData"][number], column: number): number {
   let offset = 0;
   for (let cellIndex = 0; cellIndex < column; cellIndex += 1) {
-    offset += row.cells[cellIndex]?.text.length || 1;
+    const cell = row.cells[cellIndex];
+    offset += cell ? terminalCellText(cell).length : 1;
   }
   return offset;
 }
@@ -257,8 +260,10 @@ export interface TerminalLinkWithRange {
 }
 
 function terminalColumnAtOffset(row: GhosttySnapshot["rowData"][number], offset: number): number {
+  let nextOffset = 0;
   for (let column = 0; column < row.cells.length; column += 1) {
-    const nextOffset = terminalColumnOffset(row, column + 1);
+    const cell = row.cells[column];
+    nextOffset += cell ? terminalCellText(cell).length : 1;
     if (offset < nextOffset) return column;
   }
   return Math.max(0, row.cells.length - 1);
@@ -292,7 +297,8 @@ export function terminalLinkAtPositionWithRange(
   // Ghostty's soft-wrap flag is authoritative: when the last collected row
   // still wraps onward, its continuation is outside the viewport.
   const continuesBelowViewport = lastRow !== undefined && lastRow.wrapsToNext;
-  const offset = segment.startIndex + terminalColumnOffset(row, column);
+  const hitColumn = row.cells[column]?.wide === GHOSTTY_CELL_WIDE.spacerTail ? column - 1 : column;
+  const offset = segment.startIndex + terminalColumnOffset(row, hitColumn);
   for (const match of extractTerminalLinks(wrappedLine.text)) {
     if (offset >= match.start && offset < match.end) {
       // A truncated tail must not activate as a complete link.
@@ -306,6 +312,7 @@ export function terminalLinkAtPositionWithRange(
       const startRow = startSegment ? rows[startSegment.bufferLineNumber - 1] : undefined;
       const endRow = endSegment ? rows[endSegment.bufferLineNumber - 1] : undefined;
       if (!startSegment || !endSegment || !startRow || !endRow) return null;
+      const endColumn = terminalColumnAtOffset(endRow, match.end - 1 - endSegment.startIndex);
       return {
         text: match.text,
         range: {
@@ -314,7 +321,10 @@ export function terminalLinkAtPositionWithRange(
             y: startSegment.bufferLineNumber - 1,
           },
           end: {
-            x: terminalColumnAtOffset(endRow, match.end - 1 - endSegment.startIndex),
+            x:
+              endRow.cells[endColumn + 1]?.wide === GHOSTTY_CELL_WIDE.spacerTail
+                ? endColumn + 1
+                : endColumn,
             y: endSegment.bufferLineNumber - 1,
           },
         },
@@ -463,6 +473,7 @@ export interface GhosttyTerminalSurfaceOptions {
   readonly onData: (data: string) => void;
   readonly onResize: (cols: number, rows: number) => void;
   readonly onSelectionChange: () => void;
+  readonly onFindChange?: (status: TerminalFindStatus) => void;
   readonly onCopy: (text: string) => void;
   readonly beforeKey: (event: KeyboardEvent) => boolean;
   readonly onLinkActivate: (text: string, event: MouseEvent) => void;
@@ -501,6 +512,8 @@ export class GhosttyTerminalSurface {
   private scrollbarPointerOffset = 0;
   private disposed = false;
   private resizeNotifyTimer: number | null = null;
+  private findResults: TerminalFind | null = null;
+  private findRefreshTimer: number | null = null;
   private originY = CONTENT_PADDING;
   private mountHeight = 0;
   private selectionEnd: { x: number; y: number } | null = null;
@@ -665,6 +678,7 @@ export class GhosttyTerminalSurface {
   write(data: string): void {
     if (this.disposed) return;
     this.core.write(data);
+    this.invalidateFind();
     // Restart the blink cycle from the visible phase so the cursor never sits
     // invisible through a stream of output or a burst of typing echo.
     this.cursorOn = true;
@@ -675,6 +689,7 @@ export class GhosttyTerminalSurface {
   resetAndWrite(data: string): void {
     if (this.disposed) return;
     this.core.resetAndWrite(data);
+    this.invalidateFind();
     // A replayed session starts from the visible phase like any other write:
     // reattaching mid-blink must not open on an invisible cursor.
     this.cursorOn = true;
@@ -788,6 +803,7 @@ export class GhosttyTerminalSurface {
       this.cols = grid.cols;
       this.rows = grid.rows;
       this.core.resize(grid.cols, grid.rows, this.metrics.width, this.metrics.height);
+      this.invalidateFind();
       this.notifyResize();
       this.forceFullRender = true;
       this.scrollbarDirty = true;
@@ -891,6 +907,37 @@ export class GhosttyTerminalSurface {
     this.requestRender();
   }
 
+  find(query: string, direction: -1 | 0 | 1 = 0): TerminalFindStatus {
+    if (this.findRefreshTimer !== null) window.clearTimeout(this.findRefreshTimer);
+    this.findRefreshTimer = null;
+    this.findResults ??= new TerminalFind();
+    const { active, count, row } = this.findResults.search(this.core, query, direction);
+    if (!query) this.findResults = null;
+    const state = this.readScrollbarState();
+    if (row !== null && state && (row < state.offset || row >= state.offset + state.len)) {
+      this.scrollViewport(row - state.offset - Math.floor(state.len / 2));
+    }
+    this.forceFullRender = true;
+    this.requestRender();
+    return { active, count };
+  }
+
+  private invalidateFind(): void {
+    if (!this.findResults) return;
+    this.findResults.invalidate();
+    if (this.findRefreshTimer !== null) return;
+    // Coalesce bursts without starving Find when a command streams continuously.
+    // Only explicit navigation scrolls the viewport.
+    this.findRefreshTimer = window.setTimeout(() => {
+      this.findRefreshTimer = null;
+      if (!this.findResults || this.disposed) return;
+      const status = this.findResults.search(this.core, this.findResults.query);
+      this.options.onFindChange?.(status);
+      this.forceFullRender = true;
+      this.requestRender();
+    }, 180);
+  }
+
   scrollToBottom(): void {
     this.core.scrollToBottom();
     this.forceFullRender = true;
@@ -906,6 +953,7 @@ export class GhosttyTerminalSurface {
     if (this.disposed) return;
     this.disposed = true;
     this.resizeObserver.disconnect();
+    if (this.findRefreshTimer !== null) window.clearTimeout(this.findRefreshTimer);
     document.fonts.removeEventListener("loadingdone", this.onFontsLoaded);
     this.dprMedia?.removeEventListener("change", this.onDevicePixelRatioChange);
     this.dprMedia = null;
@@ -1586,6 +1634,9 @@ export class GhosttyTerminalSurface {
       previousCursorY: this.renderedCursorY,
       focused: this.focused,
       hoveredLinkRange: this.hoveredLink?.range ?? null,
+      find: this.findResults
+        ? { results: this.findResults, offset: scrollState?.offset ?? 0 }
+        : null,
       ...(this.theme.selectionBackground !== undefined
         ? { selectionBackground: this.theme.selectionBackground }
         : {}),

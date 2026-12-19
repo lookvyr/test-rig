@@ -5,6 +5,7 @@ import {
   extractTerminalLinks,
   isTerminalLinkActivation,
   resolvePathLinkTarget,
+  resolveTerminalPathTarget,
   resolveWrappedTerminalLinkRange,
   wrappedTerminalLinkRangeIntersectsBufferLine,
   type TerminalBufferLineLike,
@@ -18,6 +19,84 @@ function createBufferLine(text: string, isWrapped = false): TerminalBufferLineLi
 }
 
 describe("extractTerminalLinks", () => {
+  it.each([
+    ["    at main (", "/tmp/Hello World/index.ts:2:9", ")"],
+    ["    at async ", "/tmp/what's-new/index.ts:2:9", ""],
+    ["    at load (", "/tmp/queue:old/source dir/index.js:14:6", ")"],
+    ["    at main (", "C:\\Users\\Jane Doe\\index.ts:2:9", ")"],
+    ['see "', "C:\\Users\\Jane Doe\\index.ts:2:9", '".'],
+    ["see '", "src/日本 語/main.ts:2:9", "'"],
+    ["see ", "żółć/main.ts:12", ": failed"],
+    ["see ", "src\\cafe\u0301.ts:12", ": failed"],
+    ["see [(", "src/docs/(guide).ts:12:7", ")]."],
+  ])("preserves the entire path in %s%s%s", (prefix, text, suffix) => {
+    expect(extractTerminalLinks(prefix + text + suffix)).toEqual([
+      { kind: "path", text, start: prefix.length, end: prefix.length + text.length },
+    ]);
+  });
+
+  it.each([
+    ["src/one\\ two\\ three.ts:2:3", "src/one two three.ts:2:3"],
+    ["/tmp/hello\\ world.ts", "/tmp/hello world.ts"],
+    ["file:///tmp/my%20app/index.ts:2:9", "/tmp/my app/index.ts:2:9"],
+    ["file://localhost/c%3A/my%20app/index.ts:2:9", "c:/my app/index.ts:2:9"],
+  ])("keeps the printed range while decoding %s", (printed, text) => {
+    expect(extractTerminalLinks("see " + printed + ",")).toEqual([
+      { kind: "path", text, start: 4, end: 4 + printed.length },
+    ]);
+  });
+
+  it("includes a position after the closing quote in the clickable range", () => {
+    const printed = '"src/my file.ts":12:4';
+    expect(extractTerminalLinks(printed)).toEqual([
+      { kind: "path", text: "src/my file.ts:12:4", start: 1, end: printed.length },
+    ]);
+  });
+
+  it("respects URL boundaries and balanced trailing delimiters", () => {
+    const text = "https://example.org/a/(b)?next=/src/name.ts:12:1";
+    expect(extractTerminalLinks("url=" + text)).toEqual([
+      { kind: "url", text, start: 4, end: 4 + text.length },
+    ]);
+    expect(extractTerminalLinks("[" + text + "].")).toEqual([
+      { kind: "url", text, start: 1, end: 1 + text.length },
+    ]);
+    expect(extractTerminalLinks("src/a.ts" + ")".repeat(4096))).toEqual([
+      { kind: "path", text: "src/a.ts", start: 0, end: 8 },
+    ]);
+  });
+
+  it("accepts explicit local OSC 8 file links with an editor position", () => {
+    expect(resolveTerminalPathTarget("file:///tmp/my%20app/app.ts#L12C4", "/repo")).toBe(
+      "/tmp/my app/app.ts:12:4",
+    );
+  });
+
+  it("keeps separate diagnostic locations separate", () => {
+    expect(
+      extractTerminalLinks("    at /tmp/a.js: see /tmp/b.js:3:4").map((link) => link.text),
+    ).toEqual(["/tmp/a.js", "/tmp/b.js:3:4"]);
+  });
+
+  it.each([
+    "\\\\server\\share\\index.ts",
+    "//server/share/index.ts",
+    "file://server/share/index.ts",
+    "file:////server/share/index.ts",
+    "file:///%5cserver/share/index.ts",
+    "file:///tmp/%00a.ts",
+    "ssh://other/share/index.ts",
+    "javascript:alert(1)//example.com",
+  ])("rejects unsafe inferred and explicit targets %s", (target) => {
+    expect(extractTerminalLinks(target)).toEqual([]);
+    expect(resolveTerminalPathTarget(target, "/project")).toBeNull();
+  });
+
+  it("skips non-links even when long and punctuation-heavy", () => {
+    expect(extractTerminalLinks("Test output: " + "a".repeat(4096) + ".")).toEqual([]);
+    expect(extractTerminalLinks("No path: main.ts:12:4 ... <done>")).toEqual([]);
+  });
+
   it("finds http urls and path tokens", () => {
     const line =
       "failed at https://example.com/docs and src/components/ThreadTerminalDrawer.tsx:42";

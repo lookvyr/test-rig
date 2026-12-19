@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import type { GhosttyCell, GhosttyRow } from "./core";
+import { GhosttyTerminalCore, type GhosttyCell, type GhosttyRow } from "./core";
+import { TerminalFind } from "./find";
 import {
   GhosttyTerminalSurface,
   DEFAULT_TERMINAL_FONT_FAMILY,
@@ -28,6 +29,13 @@ import {
   terminalWheelArrowData,
   terminalWheelDeltaRows,
 } from "./surface";
+
+// Run the actual renderer core with the vendored binaries in Node.
+vi.mock("./vendor/ghostty-vt.wasm?url", () => import("./vendor/ghostty-vt.wasm?url&inline"));
+vi.mock(
+  "./vendor/ghostty-write-pty.wasm?url&no-inline",
+  () => import("./vendor/ghostty-write-pty.wasm?url&inline"),
+);
 
 const cell = (text: string): GhosttyCell => ({
   text,
@@ -109,7 +117,106 @@ describe("shouldBlinkTerminalCursor", () => {
   });
 });
 
+describe("terminal Find", () => {
+  it("includes scrollback, preserves selection, and maps wide characters across a soft wrap", async () => {
+    const core = await GhosttyTerminalCore.create(
+      8,
+      3,
+      8,
+      16,
+      {
+        foreground: { r: 255, g: 255, b: 255 },
+        background: { r: 0, g: 0, b: 0 },
+        cursor: { r: 255, g: 255, b: 255 },
+      },
+      () => {},
+    );
+    try {
+      core.write("  first\r\n12 日本語z\r\n\r\nx\r\n1234567 next foo\r\nend");
+      core.setSelection({ x: 0, y: 2 }, { x: 2, y: 2 });
+      const find = new TerminalFind();
+      const read = vi.spyOn(core, "screenText");
+      expect(find.search(core, "first")).toEqual({ count: 1, active: 0, row: 0 });
+      expect(find.search(core, "first12")).toMatchObject({ count: 0 });
+      expect(find.search(core, "7 next")).toEqual({ count: 1, active: 0, row: 5 });
+      expect(find.search(core, "日本語")).toEqual({ count: 1, active: 0, row: 1 });
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(core.selectionText()).toBe("end");
+      expect(core.scrollbarState()?.offset).toBe(5);
+      core.scroll(-5);
+      const rows = core.snapshot().rowData;
+      expect(find.highlights(1, rows[1]!.cells)).toEqual([{ start: 3, end: 6, active: true }]);
+      expect(find.highlights(2, rows[2]!.cells)).toEqual([{ start: 0, end: 1, active: true }]);
+      expect(find.search(core, "FIRST").row).toBe(0);
+      expect(find.highlights(0, rows[0]!.cells)).toEqual([{ start: 2, end: 6, active: true }]);
+      core.resize(20, 3, 8, 16);
+      find.invalidate();
+      expect(find.search(core, "日本語").row).toBe(1);
+      expect(read).toHaveBeenCalledTimes(4);
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it("starts at the newest literal hit, cycles, and refreshes after streaming output", () => {
+    let text = "[x]x[x]\nX";
+    const core = { screenText: vi.fn(() => text) };
+    const find = new TerminalFind();
+    expect(find.search(core, "[x]")).toEqual({ count: 2, active: 1, row: 0 });
+    expect(find.highlights(0, Array.from("[x]x[x]", cell))).toEqual([
+      { start: 0, end: 2, active: false },
+      { start: 4, end: 6, active: true },
+    ]);
+    expect(find.search(core, "[x]", 1).active).toBe(0);
+    expect(find.search(core, "[x]", -1).active).toBe(1);
+    expect(core.screenText).toHaveBeenCalledTimes(2);
+    text += "\n[X]";
+    find.invalidate();
+    expect(find.search(core, "[x]", 1)).toEqual({ count: 3, active: 2, row: 2 });
+    expect(find.search(core, "")).toEqual({ count: 0, active: -1, row: null });
+    expect(find.highlights(0, Array.from("[x]", cell))).toEqual([]);
+    expect(find.search(core, "missing")).toEqual({ count: 0, active: -1, row: null });
+    expect(core.screenText).toHaveBeenCalledTimes(6);
+  });
+});
+
 describe("terminalLinkAtColumn", () => {
+  it.each([
+    { text: "https://example.com/日本", cols: 80, end: { x: 23, y: 0 } },
+    { text: "src/日本/main.ts:3:1", cols: 80, end: { x: 19, y: 0 } },
+    { text: "https://example.com/🙂", cols: 80, end: { x: 21, y: 0 } },
+    { text: "https://example.com/日本", cols: 23, end: { x: 1, y: 1 } },
+  ])("maps all cells of $text at $cols columns", async ({ text, cols, end }) => {
+    const core = await GhosttyTerminalCore.create(
+      cols,
+      3,
+      8,
+      16,
+      {
+        foreground: { r: 255, g: 255, b: 255 },
+        background: { r: 0, g: 0, b: 0 },
+        cursor: { r: 255, g: 255, b: 255 },
+      },
+      () => {},
+    );
+    try {
+      core.write(text + " next");
+      const rows = core.snapshot().rowData;
+      for (let y = 0; y <= end.y; y++) {
+        const lastColumn = y === end.y ? end.x : cols - 2;
+        for (let x = 0; x <= lastColumn; x++) {
+          expect(terminalLinkAtPositionWithRange(rows, y, x)).toEqual({
+            text,
+            range: { start: { x: 0, y: 0 }, end },
+          });
+        }
+      }
+      expect(terminalLinkAtPositionWithRange(rows, end.y, end.x + 1)).toBeNull();
+    } finally {
+      core.dispose();
+    }
+  });
+
   it("maps terminal cells to UTF-16 offsets after a wide emoji", () => {
     const cells = [
       cell("🙂"),

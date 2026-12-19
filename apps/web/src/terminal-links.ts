@@ -36,66 +36,84 @@ export interface WrappedTerminalLinkLine {
   segments: ReadonlyArray<WrappedTerminalLinkLineSegment>;
 }
 
-const URL_PATTERN = /https?:\/\/[^\s"'`<>]+/g;
-const FILE_PATH_PATTERN =
-  /(?:~\/|\.{1,2}\/|\/|[A-Za-z]:[\\/]|\\\\)[^\s"'`<>]+|[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+(?::\d+){0,2}/g;
-const TRAILING_PUNCTUATION_PATTERN = /[.,;!?]+$/;
+// Bounds are always UTF-16 offsets in the original, printed line. The editor
+// target can be shorter (shell escapes, file URLs, or a quote before :line).
+const TOKEN =
+  /"[^"\r\n]+"(?::\d+){0,2}|'[^'\r\n]+'(?::\d+){0,2}|\x60[^\x60\r\n]+\x60(?::\d+){0,2}|(?:\\ |[^\s"'\x60<>“”‘’])+/gu;
+const QUOTE = /^["'\x60]/u;
+const WEB_URL = /https?:\/\/[^\s"'\x60<>“”‘’]+/iu;
+const POSITION_AFTER_QUOTE = /["'\x60]((?::\d+){0,2})$/u;
+const URL_SCHEME = /^[a-z][a-z\d+.-]*:/iu;
+const PATH_PREFIX = /^(?:~?\/|[a-z]:[\\/]|[\p{L}\p{M}\p{N}._$+@-]+[\\/])/iu;
+// Only a complete frame makes spaces and apostrophes in an unquoted path
+// unambiguous. Avoid joining diagnostics separated by ": " or two locations.
+const NODE_LOCATION = String.raw`(?:(?:\/(?!\/)|[A-Za-z]:[\\/])(?:[^:]|:(?!\s|\/\/|\d+:\d+ ))+|file:\/\/\/(?:[A-Za-z]:)?[^:]+):\d+:\d+`;
+const NODE_FRAME = new RegExp(
+  String.raw`^\s*at (?:[^(]+ \((${NODE_LOCATION})\)|(?:async )?(${NODE_LOCATION}))\s*$`,
+  "du",
+);
 
-function trimClosingDelimiters(value: string): string {
-  let output = value.replace(TRAILING_PUNCTUATION_PATTERN, "");
-  if (output.length === 0) return output;
+const CLOSERS = new Map([
+  [")", "("],
+  ["]", "["],
+  ["}", "{"],
+]);
+const OPENERS = new Set(CLOSERS.values());
 
-  const trimUnbalanced = (open: string, close: string) => {
-    while (output.endsWith(close)) {
-      const opens = output.split(open).length - 1;
-      const closes = output.split(close).length - 1;
-      if (opens >= closes) return;
-      output = output.slice(0, -1);
+function trimClosingDelimiters(raw: string): string {
+  let end = raw.length;
+  let balance: Map<string, number> | undefined;
+  while (end > 0) {
+    const tail = raw[end - 1]!;
+    if (".,;:!?…。！？、".includes(tail)) {
+      end--;
+      continue;
     }
-  };
-
-  trimUnbalanced("(", ")");
-  trimUnbalanced("[", "]");
-  trimUnbalanced("{", "}");
-  return output;
-}
-
-function overlaps(a: { start: number; end: number }, b: { start: number; end: number }): boolean {
-  return a.start < b.end && b.start < a.end;
-}
-
-function collectMatches(
-  line: string,
-  kind: TerminalLinkKind,
-  pattern: RegExp,
-  existing: TerminalLinkMatch[],
-): TerminalLinkMatch[] {
-  const matches: TerminalLinkMatch[] = [];
-  pattern.lastIndex = 0;
-
-  for (const rawMatch of line.matchAll(pattern)) {
-    const raw = rawMatch[0];
-    const start = rawMatch.index ?? -1;
-    if (start < 0 || raw.length === 0) continue;
-
-    const trimmed = trimClosingDelimiters(raw);
-    if (trimmed.length === 0) continue;
-    if (kind === "path" && /^https?:\/\//i.test(trimmed)) continue;
-
-    const candidate: TerminalLinkMatch = {
-      kind,
-      text: trimmed,
-      start,
-      end: start + trimmed.length,
-    };
-
-    const collides = [...existing, ...matches].some((other) => overlaps(candidate, other));
-    if (collides) continue;
-
-    matches.push(candidate);
+    const opener = CLOSERS.get(tail);
+    if (!opener) break;
+    // Count once, even for a long sequence of unmatched closing delimiters.
+    if (!balance) {
+      balance = new Map<string, number>();
+      for (const character of raw) {
+        const key = CLOSERS.get(character) ?? character;
+        if (OPENERS.has(key)) {
+          balance.set(key, (balance.get(key) ?? 0) + (character === key ? 1 : -1));
+        }
+      }
+    }
+    const count = balance.get(opener) ?? 0;
+    if (count >= 0) break;
+    balance.set(opener, count + 1);
+    end--;
   }
+  return raw.slice(0, end);
+}
 
-  return matches;
+/** Used for both inferred links and explicit OSC 8 hyperlinks. Never send an
+ * untrusted URI scheme or network share to the local editor. */
+function localTerminalPath(raw: string): string | null {
+  let path = raw;
+  if (/^file:\/\//iu.test(raw)) {
+    if (!/^file:\/\/(?:localhost)?\/(?![\\/])/iu.test(raw) || /%2f|%5c/iu.test(raw)) return null;
+    try {
+      const url = new URL(raw);
+      if (url.hostname) return null;
+      path = decodeURIComponent(url.pathname).replace(/^\/([a-z]:\/)/iu, "$1");
+      const position = /^#L(\d+)(?:C(\d+))?$/iu.exec(url.hash);
+      if (position) path += ":" + position[1] + (position[2] ? ":" + position[2] : "");
+    } catch {
+      return null;
+    }
+  }
+  if (/^[\\/]{2}|[\p{Cc}]/u.test(path) || (URL_SCHEME.test(path) && !/^[a-z]:[\\/]/iu.test(path))) {
+    return null;
+  }
+  return path;
+}
+
+export function resolveTerminalPathTarget(raw: string, cwd: string): string | null {
+  const path = localTerminalPath(raw);
+  return path ? resolvePathLinkTarget(path, cwd) : null;
 }
 
 function isWindowsAbsolutePath(value: string): boolean {
@@ -167,9 +185,45 @@ export function splitPathAndPosition(value: string): {
 }
 
 export function extractTerminalLinks(line: string): TerminalLinkMatch[] {
-  const urlMatches = collectMatches(line, "url", URL_PATTERN, []);
-  const pathMatches = collectMatches(line, "path", FILE_PATH_PATTERN, urlMatches);
-  return [...urlMatches, ...pathMatches].toSorted((a, b) => a.start - b.start);
+  // Every supported path and URL requires a slash. Skip scanning e.g. build
+  // output, progress bars, and multi-kilobyte base64url tokens on hover.
+  if (!line.includes("/") && !line.includes("\\")) return [];
+  const frame = NODE_FRAME.exec(line)?.indices;
+  const location = frame?.[1] ?? frame?.[2];
+  if (location) {
+    const [start, end] = location;
+    const text = localTerminalPath(line.slice(start, end));
+    return text ? [{ kind: "path", text, start, end }] : [];
+  }
+
+  const links: TerminalLinkMatch[] = [];
+  for (const token of line.matchAll(TOKEN)) {
+    const raw = token[0];
+    if (!raw.includes("/") && !raw.includes("\\")) continue;
+    // A URL can be embedded in a diagnostic or assignment. Its path and
+    // query string belong to the URL, never to a second inferred file link.
+    const url = WEB_URL.exec(raw);
+    if (url) {
+      const text = trimClosingDelimiters(url[0]);
+      const start = token.index + url.index;
+      links.push({ kind: "url", text, start, end: start + text.length });
+      continue;
+    }
+    const quoted = QUOTE.test(raw);
+    const position = quoted ? (POSITION_AFTER_QUOTE.exec(raw)?.[1] ?? "") : "";
+    const prefix = quoted ? 1 : (/^(?:[a-z_][\w.-]*=)?[([{]*/iu.exec(raw)?.[0].length ?? 0);
+    const start = token.index + prefix;
+    const printed = quoted
+      ? raw.slice(1, -1 - position.length)
+      : trimClosingDelimiters(raw.slice(prefix));
+    const end = position ? token.index + raw.length : start + printed.length;
+    const value = quoted ? printed + position : printed.replaceAll("\\ ", " ");
+    if (!PATH_PREFIX.test(value) && !/^file:\/\//iu.test(value)) continue;
+    const text = localTerminalPath(value);
+    if (!text || text === "/" || text.endsWith(":")) continue;
+    links.push({ kind: "path", text, start, end });
+  }
+  return links;
 }
 
 export function collectWrappedTerminalLinkLine(

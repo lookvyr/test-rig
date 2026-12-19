@@ -134,9 +134,14 @@ to customize them. Existing `terminal.previousGroup` and `terminal.nextGroup` bi
 the same keys can be assigned another action with `when: "!terminalFocus"`.
 Right-panel terminals retain the separate Left/Right tab shortcuts below.
 
+With a terminal pane focused, **Cmd+F** on macOS or **Ctrl+Shift+F** elsewhere
+searches that pane’s output and scrollback. Use **Enter** and **Shift+Enter** to
+step through matches. **Escape** returns focus to the shell.
+
 **Cmd+Shift+F** on macOS or **Ctrl+Shift+F** elsewhere toggles the open right panel
-between its normal width and full view, keeping the left sidebar visible. It works
-from the chat, terminal, and embedded browser. With the right panel hidden and focus outside a terminal, the
+between its normal width and full view, keeping the left sidebar visible. Terminal
+Find takes priority when a terminal pane has focus on Windows/Linux.
+With the right panel hidden and focus outside a terminal, the
 same shortcut opens project search. Customize **Right Panel: Toggle Full View**
 (`rightPanel.toggleMaximized`) in Settings → Keybindings.
 
