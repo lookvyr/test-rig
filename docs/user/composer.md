@@ -300,12 +300,19 @@ it in the sidebar. The marker disappears when you return to that thread or clear
 its composer. Changing a model or another thread setting alone does not mark a
 thread as having an unsent draft.
 
-Press **Cmd+S** on macOS or **Ctrl+S** elsewhere to stash the current prompt and
-images, including chat references. With an empty composer and exactly one ready stashed prompt, press the
-shortcut again to restore it directly. If there are several entries or images
-are still being prepared, the shortcut opens the stash menu. While the agent is
-waiting on your answer to a question, the shortcut opens the stash to look
-without stashing.
+Press **Cmd+S** on macOS or **Ctrl+S** elsewhere to stash the current prompt,
+images and chat references. The stash holds 20 prompts. At capacity your draft
+stays in place. Delete or restore an entry to make room. If a pasted image is
+still processing, wait for its thumbnail and try again.
+
+With an empty composer and one saved prompt, press the shortcut again to
+restore it. With several prompts the shortcut opens the stash menu. You can
+look through the stash while answering an agent's question. Finish the answer
+before stashing or restoring a prompt.
+
+If an image is too large or the browser cannot save the complete prompt, the
+draft stays in place. Restoring appends to your draft and keeps the selected
+model. If the draft cannot be saved, the prompt stays in the stash.
 
 Stashed prompts sit behind the **Stash** tab on the composer's top edge, which
 shows the count and briefly highlights when you stash. Select it to open the
@@ -313,7 +320,7 @@ stash above the composer: navigate with the arrow keys, restore with Enter, and
 delete an entry with **Cmd+Backspace** (**Ctrl+Backspace** elsewhere) or its
 **×** button. Escape, the stash header, or a click outside closes it. A prompt that ends
 in a file, skill, or chat chip restores with that chip intact. Stashes made in
-another window are kept when you stash or restore here. Custom keybindings for
+another window appear here automatically. Custom keybindings for
 the stash action also use this behavior.
 
 ## Moving between turns

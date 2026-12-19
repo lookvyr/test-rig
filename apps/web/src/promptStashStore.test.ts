@@ -115,16 +115,21 @@ describe("promptStashStore", () => {
     expect(entries.map((entry) => entry.id)).toEqual(["second", "first"]);
   });
 
-  it("evicts the oldest entry past the cap and returns it", () => {
+  it("refuses overflow without eviction, then admits a retry after a removal", () => {
     const store = usePromptStashStore.getState();
     for (let index = 0; index < MAX_STASH_ENTRIES; index += 1) {
-      expect(store.stashEntry(makeEntry({ id: `entry-${index}` })).evicted).toBeNull();
+      expect(store.stashEntry(makeEntry({ id: `entry-${index}` })).written).toBe(true);
     }
-    const { evicted } = store.stashEntry(makeEntry({ id: "overflow" }));
-    expect(evicted?.id).toBe("entry-0");
-    const entries = usePromptStashStore.getState().entries;
+    const original = store.refresh();
+    const overflow = makeEntry({ id: "overflow", attachmentChars: 200 });
+    expect(store.stashEntry(overflow)).toMatchObject({ full: true, written: false });
+    expect(store.refresh()).toEqual(original);
+    expect(store.takeEntry("entry-1").entry?.id).toBe("entry-1");
+    expect(store.stashEntry(overflow).written).toBe(true);
+    const entries = store.refresh();
     expect(entries).toHaveLength(MAX_STASH_ENTRIES);
-    expect(entries[0]?.id).toBe("overflow");
+    expect(entries?.[0]).toEqual(overflow);
+    expect(entries?.at(-1)?.id).toBe("entry-0");
   });
 
   // This test environment has no `localStorage`, so the store runs on its
@@ -150,44 +155,12 @@ describe("promptStashStore", () => {
     expect(entries.map((entry) => entry.id)).toEqual(["keep"]);
   });
 
-  it("finalizeEntryImages attaches images and clears the pending count", () => {
+  it("leaves unreadable data untouched on both add and remove", () => {
     const store = usePromptStashStore.getState();
-    store.stashEntry({ ...makeEntry({ id: "pending" }), pendingImageCount: 2 });
-
-    const { attached } = store.finalizeEntryImages("pending", {
-      attachments: [
-        {
-          id: "img-1",
-          name: "a.webp",
-          mimeType: "image/webp",
-          sizeBytes: 10,
-          dataUrl: "data:image/webp;base64,AAAA",
-        },
-      ],
-      droppedImageNames: ["big.png"],
-      unreadableImageNames: [],
-    });
-
-    expect(attached).toBe(true);
-    const entry = usePromptStashStore.getState().entries[0];
-    expect(entry?.attachments).toHaveLength(1);
-    expect(entry?.droppedImageNames).toEqual(["big.png"]);
-    expect(entry?.pendingImageCount).toBe(0);
-  });
-
-  it("finalizeEntryImages reports false when the entry was already taken", () => {
-    const store = usePromptStashStore.getState();
-    store.stashEntry({ ...makeEntry({ id: "racing" }), pendingImageCount: 1 });
-    // Restored (or deleted) while its images were still encoding.
-    store.takeEntry("racing");
-
-    const { attached } = store.finalizeEntryImages("racing", {
-      attachments: [],
-      droppedImageNames: [],
-      unreadableImageNames: [],
-    });
-
-    expect(attached).toBe(false);
+    writePromptStashStorageForTest("invalid json");
+    expect(store.stashEntry(makeEntry({ id: "new" })).written).toBe(false);
+    expect(store.takeEntry("saved").durable).toBe(false);
+    expect(store.refresh()).toBeNull();
   });
 
   it("settles a pending count left behind by a crashed or closed session", () => {
