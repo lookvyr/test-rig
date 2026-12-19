@@ -32,7 +32,7 @@ import {
   readThread,
   readWritableThread,
 } from "../../threadAccess.ts";
-import { isGitHubRepository, projectGitHub, requireGitHubEnabled } from "../github/access.ts";
+import { isGitHubTarget, projectGitHub, requireGitHubEnabled } from "../github/access.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import {
@@ -186,20 +186,6 @@ function groupByRepository<A extends Group>(
   const existing = groups.get(key) ?? group;
   existing.numbers.push(number);
   groups.set(key, existing);
-}
-
-function isGitHubTarget(target: ResolvedTarget, project: OrchestrationProjectShell | undefined) {
-  if (target.host !== "github.com" && target.host !== projectGitHub(project)?.host) return false;
-  if (!isGitHubRepository(target.repository) || !URL.canParse(target.url)) return false;
-  const url = new URL(target.url);
-  return (
-    url.protocol === "https:" &&
-    !url.username &&
-    !url.password &&
-    url.host === target.host &&
-    url.pathname.toLowerCase().split("/").slice(1, 5).join("/") ===
-      `${target.repository}/pull/${target.number}`
-  );
 }
 
 const make = Effect.gen(function* () {
