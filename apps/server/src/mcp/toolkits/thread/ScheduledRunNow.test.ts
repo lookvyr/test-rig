@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -44,6 +45,7 @@ it.effect.each([
       } as never;
       let runs = 0;
       const dependencies = Layer.mergeAll(
+        NodeCrypto.layer,
         Layer.succeed(McpInvocationContext.McpInvocationContext, {
           environmentId,
           threadId: callerId,

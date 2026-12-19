@@ -100,7 +100,6 @@ import {
   resolveMessageDispatchIntent,
   unattendedSteerAllowed,
 } from "./CommandPolicy.ts";
-import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { CommandReceiptStoreV2 } from "./CommandReceiptStore.ts";
 import { ContextHandoffServiceV2, visibleConversationItems } from "./ContextHandoffService.ts";
 import { notificationTurnItem } from "./Notification.ts";

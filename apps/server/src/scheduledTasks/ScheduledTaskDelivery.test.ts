@@ -13,6 +13,7 @@ import {
   type ScheduledTask,
   type ScheduledTaskUpsertInput,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -30,7 +31,7 @@ import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as Tasks from "./ScheduledTaskService.ts";
 
 const start = Date.parse("2026-10-06T12:00:00.000Z");
-const at = (seconds: number) => new Date(start + seconds * 1_000).toISOString();
+const at = (seconds: number) => DateTime.formatIso(DateTime.makeUnsafe(start + seconds * 1_000));
 const threadId = ThreadId.make("thread:destination");
 const projectId = ProjectId.make("project:local");
 const input: ScheduledTaskUpsertInput = {
