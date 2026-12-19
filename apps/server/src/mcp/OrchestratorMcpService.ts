@@ -1,3 +1,8 @@
+import {
+  interactionModeRank,
+  isLiveCallerShell,
+  runtimeModeRank,
+} from "../orchestration-v2/DispatchModeLimit.ts";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { groupSpawnedThread } from "./spawnGroup.ts";
@@ -70,7 +75,6 @@ import {
   type OrchestratorMcpThreadWaitInput,
   type OrchestratorMcpThreadWaitResult,
   type ProviderInteractionMode,
-  type ProviderInstanceId,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
   type RuntimeMode,
@@ -131,7 +135,10 @@ const DEFAULT_THREAD_RUN_LIMIT = 10;
 const DEFAULT_THREAD_ITEM_MAX_CHARS = 20_000;
 const THREAD_PULL_REQUEST_PREVIEW_LIMIT = 5;
 
+export { isLiveCallerShell };
+
 interface ResolvedTarget {
+  readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
   readonly modelSelection: ModelSelection;
 }
 
@@ -222,29 +229,6 @@ const isThreadManagementError = Schema.is(ThreadManagementService.ThreadManageme
 function failure(code: OrchestratorMcpFailure["code"], message: string): OrchestratorMcpFailure {
   return new OrchestratorMcpFailure({ code, message });
 }
-
-/**
- * A caller's thread is live while it is not archived, runs on the caller's
- * provider instance, and has an active run or a background subagent that
- * instance started. A background subagent outlives its run and calls tools
- * with its thread's credential, which is revoked when the provider process
- * goes away.
- */
-export const isLiveCallerShell = (
-  shell: Pick<
-    OrchestrationV2ThreadShell,
-    "archivedAt" | "activeRunId" | "providerInstanceId" | "pendingBackgroundTasks"
-  > | null,
-  providerInstanceId: ProviderInstanceId | undefined,
-) =>
-  shell !== null &&
-  shell.archivedAt === null &&
-  shell.providerInstanceId === providerInstanceId &&
-  (shell.activeRunId !== null ||
-    (shell.pendingBackgroundTasks?.some(
-      (task) => task.kind === "subagent" && task.providerInstanceId === providerInstanceId,
-    ) ??
-      false));
 
 function threadManagementFailure(error: unknown): OrchestratorMcpFailure {
   if (!isThreadManagementError(error)) return failure("orchestration_error", errorMessage(error));
@@ -666,24 +650,6 @@ function canExposeTaskRunResult(run: OrchestrationV2Run | undefined): run is Orc
   );
 }
 
-function runtimeModeRank(mode: RuntimeMode): number {
-  switch (mode) {
-    case "approval-required":
-      return 0;
-    case "auto-accept-edits":
-      return 1;
-    // Auto and full access are one tier: an auto thread may drive a full-access
-    // one, and the classifier reviews each tool call it makes to do so.
-    case "auto":
-    case "full-access":
-      return 2;
-  }
-}
-
-function interactionModeRank(mode: ProviderInteractionMode): number {
-  return mode === "plan" ? 0 : 1;
-}
-
 export function resolveRuntimeMode(
   parentMode: RuntimeMode,
   requested: OrchestratorMcpRuntimeMode | RuntimeMode | undefined,
@@ -700,22 +666,38 @@ export function resolveRuntimeMode(
 }
 
 /**
- * The mode a new thread or scheduled task starts in. Spawned work runs in Auto or Full access
- * only, so a thread in a manual mode cannot start any.
+ * Test Rig only offers Auto and Full access for new work. These are peers for
+ * explicit requests, but never silently switch inherited Auto to Full access.
  */
-export function resolveSpawnRuntimeMode(
+export const resolveSpawnRuntimeMode = (
   parentMode: RuntimeMode,
   requested: OrchestratorMcpRuntimeMode | undefined,
-): Effect.Effect<RuntimeMode, OrchestratorMcpFailure> {
-  return isOfferedRuntimeMode(parentMode)
-    ? resolveRuntimeMode(parentMode, requested)
-    : Effect.fail(
-        failure(
-          "capability_denied",
-          `A thread in the ${parentMode} permission mode cannot start threads or scheduled tasks. Ask the user to switch it to Auto.`,
-        ),
+  target?: ResolvedTarget,
+): Effect.Effect<RuntimeMode, OrchestratorMcpFailure> =>
+  Effect.gen(function* () {
+    if (!isOfferedRuntimeMode(parentMode)) {
+      return yield* failure(
+        "capability_denied",
+        `A thread in the ${parentMode} permission mode cannot start threads or scheduled tasks. Ask the user to switch it to Auto.`,
       );
-}
+    }
+    const resolved = yield* resolveRuntimeMode(parentMode, requested);
+    const supported = target?.supportedRuntimeModes;
+    if (supported === undefined || supported.length === 0 || supported.includes(resolved)) {
+      return resolved;
+    }
+    if (
+      (requested === undefined || requested === "inherit") &&
+      resolved === "full-access" &&
+      supported.includes("auto")
+    ) {
+      return "auto";
+    }
+    return yield* failure(
+      "invalid_request",
+      `Provider ${target?.modelSelection.instanceId} does not offer runtime mode ${resolved}. Test Rig starts work in Auto or Full access. Choose a compatible provider or explicitly request a supported mode.`,
+    );
+  });
 
 export function resolveInteractionMode(
   parentMode: ProviderInteractionMode,
@@ -1489,6 +1471,7 @@ const make = Effect.gen(function* () {
             )
           : undefined);
       return {
+        supportedRuntimeModes: provider.supportedRuntimeModes,
         modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
       };
     });
@@ -2300,6 +2283,7 @@ const make = Effect.gen(function* () {
         const runtimeMode = yield* resolveSpawnRuntimeMode(
           parent.thread.runtimeMode,
           input.runtimeMode,
+          target,
         );
         const interactionMode = yield* resolveInteractionMode(
           parent.thread.interactionMode,
@@ -2618,6 +2602,7 @@ const make = Effect.gen(function* () {
               const runtimeMode = yield* resolveSpawnRuntimeMode(
                 parent.thread.runtimeMode,
                 request.runtimeMode,
+                target,
               );
               const interactionMode = yield* resolveInteractionMode(
                 parent.thread.interactionMode,

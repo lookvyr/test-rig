@@ -1,6 +1,8 @@
 import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  ProjectId,
+  type OrchestrationV2ThreadProjection,
   ProviderInstanceId,
   RunId,
   ThreadId,
@@ -12,7 +14,7 @@ import * as DateTime from "effect/DateTime";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { resolveRuntimeMode, resolveSpawnRuntimeMode } from "./OrchestratorMcpService.ts";
-import { assertUnattendedCaller, readMutationCaller } from "./threadAccess.ts";
+import { assertUnattendedCaller, readMutationCaller, readWritableThread } from "./threadAccess.ts";
 
 const owner = ProviderInstanceId.make("codex");
 const other = ProviderInstanceId.make("claude");
@@ -130,4 +132,75 @@ it.effect("auto and full-access threads may drive each other", () =>
     const denied = yield* resolveRuntimeMode("approval-required", "auto").pipe(Effect.flip);
     assert.strictEqual(denied.code, "runtime_mode_escalation_denied");
   }),
+);
+
+it.effect.each([
+  [
+    "inherit Full as Auto when Full is unavailable",
+    "full-access",
+    "inherit",
+    ["approval-required", "auto"],
+    "auto",
+  ],
+  [
+    "do not offer manual modes even when supported",
+    "auto",
+    undefined,
+    ["approval-required"],
+    "invalid_request",
+  ],
+  [
+    "reject an explicit unsupported mode",
+    "full-access",
+    "auto",
+    ["full-access"],
+    "invalid_request",
+  ],
+  ["do not silently switch Auto to Full", "auto", undefined, ["full-access"], "invalid_request"],
+  ["Auto can request Full", "auto", "full-access", ["full-access"], "full-access"],
+  ["manual modes cannot spawn", "auto-accept-edits", "auto", ["auto"], "capability_denied"],
+] as const)("provider permissions: %s", ([, parent, requested, supportedRuntimeModes, expected]) =>
+  Effect.gen(function* () {
+    const result = yield* resolveSpawnRuntimeMode(parent, requested, {
+      modelSelection: { instanceId: owner, model: "test" },
+      supportedRuntimeModes,
+    }).pipe(Effect.match({ onSuccess: (mode) => mode, onFailure: (error) => error.code }));
+    assert.strictEqual(result, expected);
+  }),
+);
+
+it.effect.each([
+  ["auto", "default", "allowed"],
+  ["full-access", "default", "allowed"],
+  ["auto", "plan", "interaction_mode_escalation_denied"],
+] as const)(
+  "checks local cross-project access for %s with a %s caller",
+  ([runtimeMode, interactionMode, expected]) =>
+    Effect.gen(function* () {
+      const caller = shell({ projectId: ProjectId.make("source"), interactionMode });
+      const target = shell({
+        id: ThreadId.make("thread:other"),
+        projectId: ProjectId.make("other"),
+        runtimeMode,
+      });
+      const result = yield* readWritableThread(target.id).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
+            Layer.mock(ThreadManagement.ThreadManagementService)({
+              getThreadShell: (id) => Effect.succeed(id === caller.id ? caller : target),
+              getProjectThreadRecords: ({ projectId, threadId }) => {
+                assert.equal(projectId, target.projectId);
+                assert.equal(threadId, target.id);
+                return Effect.succeed({
+                  thread: target,
+                } as unknown as OrchestrationV2ThreadProjection);
+              },
+            }),
+          ),
+        ),
+        Effect.match({ onSuccess: () => "allowed", onFailure: (error) => error.code }),
+      );
+      assert.strictEqual(result, expected);
+    }),
 );

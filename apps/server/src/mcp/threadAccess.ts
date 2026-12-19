@@ -99,23 +99,32 @@ export const readMutationCaller = Effect.fn("mcp.readMutationCaller")(function* 
   return context;
 });
 
-/** Resolve the credential's project before looking up a caller-supplied thread. */
+/** A local thread ID identifies its owning project. Never trust a caller-supplied project ID. */
 export const readThread = Effect.fn("mcp.readThread")(function* <
   K extends ProjectionRecordField = never,
 >(threadId?: ThreadId, fields: ReadonlyArray<K> = [], filter?: ProjectionRecordFilter) {
   const { scope, threads, caller } = yield* readCaller();
+  const target =
+    threadId === undefined || threadId === caller.id
+      ? caller
+      : yield* threads.getThreadShell(threadId).pipe(Effect.mapError(unavailable));
+  if (target === null || target.deletedAt !== null) {
+    return yield* new OrchestratorMcpFailure({
+      code: "thread_not_found",
+      message: "The target thread was not found.",
+    });
+  }
   const projection = yield* threads
-    .getProjectThreadRecords(
-      { projectId: caller.projectId, threadId: threadId ?? caller.id },
-      fields,
-      { turnItemTypes: ["user_input_request"], ...filter },
-    )
+    .getProjectThreadRecords({ projectId: target.projectId, threadId: target.id }, fields, {
+      turnItemTypes: ["user_input_request"],
+      ...filter,
+    })
     .pipe(
       Effect.mapError((error) =>
         error._tag === "ThreadManagementThreadNotFoundError"
           ? new OrchestratorMcpFailure({
               code: "thread_not_found",
-              message: "The thread was not found in the calling project.",
+              message: "The target thread was not found.",
             })
           : unavailable(),
       ),
