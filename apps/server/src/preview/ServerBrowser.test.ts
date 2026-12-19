@@ -26,6 +26,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import type { BrowserContext, Page } from "playwright-core";
@@ -1031,7 +1032,7 @@ it.live("an HTTP Basic challenge asks for credentials and sends them to Chromium
       });
       const authChallengeId = pending.dialog?.authChallengeId;
       const forged = yield* broker
-        .invoke({
+        .invoke<void>({
           scope,
           tabId,
           operation: "dialog",
@@ -1056,7 +1057,7 @@ it.live("an HTTP Basic challenge asks for credentials and sends them to Chromium
       });
       for (const operation of ["dialog", "close"] as const) {
         const blocked = yield* broker
-          .invoke({
+          .invoke<void>({
             scope,
             tabId,
             operation,
@@ -1086,8 +1087,9 @@ it.live("an HTTP Basic challenge asks for credentials and sends them to Chromium
         },
       });
       const outputs = yield* Queue.clear(viewer.output);
-      expect(JSON.stringify(outputs)).not.toContain("hunter2");
-      expect(JSON.stringify(yield* Queue.clear(watcher.output))).not.toContain("hunter2");
+      const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+      expect(encodeJson(outputs)).not.toContain("hunter2");
+      expect(encodeJson(yield* Queue.clear(watcher.output))).not.toContain("hunter2");
       expect(outputs).toContainEqual(expect.objectContaining({ _tag: "control", dialog: null }));
     }),
   ).pipe(Effect.provide(layer)),
@@ -1101,7 +1103,7 @@ it.live("agents can only dismiss the current HTTP prompt with the matching chall
       const status = () =>
         broker.invoke<PreviewAutomationStatus>({ scope, tabId, operation: "status", input: {} });
       const dismiss = (authChallengeId: string | undefined) =>
-        broker.invoke({
+        broker.invoke<PreviewAutomationStatus>({
           scope,
           tabId,
           operation: "dialog",
@@ -2101,7 +2103,7 @@ it.live("agents can watch a user tab and act after the human releases control", 
       });
       yield* viewer.input({ type: "text", text: "human" });
       const blocked = yield* broker
-        .invoke({
+        .invoke<void>({
           scope,
           tabId,
           operation: "navigate",

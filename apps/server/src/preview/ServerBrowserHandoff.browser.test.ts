@@ -13,6 +13,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as Broker from "../mcp/PreviewAutomationBroker.ts";
@@ -115,7 +116,12 @@ it.live(
         expect(authChallengeId).not.toBe(opened.dialog?.authChallengeId);
         expect(pending.dialog?.type).toBe("auth");
         const forbidden = yield* broker
-          .invoke({ scope, tabId, operation: "dialog", input: { accept: true, authChallengeId } })
+          .invoke<void>({
+            scope,
+            tabId,
+            operation: "dialog",
+            input: { accept: true, authChallengeId },
+          })
           .pipe(Effect.flip);
         expect(forbidden).toMatchObject({ reason: "dialogPending" });
         const viewer = yield* browser.attachViewer({
@@ -142,7 +148,7 @@ it.live(
           input: { text: "Signed in", timeoutMs: 6000 },
         });
         const pageTitle = () =>
-          broker.invoke({
+          broker.invoke<string>({
             scope,
             tabId,
             operation: "evaluate",
@@ -152,7 +158,8 @@ it.live(
         yield* viewer.input({ type: "releaseControl" });
         const released = yield* status();
         expect(released.control?.owner).toBe("agent");
-        expect(JSON.stringify(released)).not.toContain("synthetic");
+        const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+        expect(encodeJson(released)).not.toContain("synthetic");
         expect(yield* pageTitle()).toBe("Authorized");
       }).pipe(Effect.scoped, Effect.provide(layer(executable)));
     }).pipe(Effect.scoped),
