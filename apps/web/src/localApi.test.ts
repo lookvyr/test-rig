@@ -15,6 +15,7 @@ const showContextMenuFallbackMock =
 
 vi.mock("./contextMenuFallback", () => ({
   showContextMenuFallback: showContextMenuFallbackMock,
+  isContextMenuOpen: () => false,
 }));
 
 function createLocalStorageStub(): Storage {
@@ -60,6 +61,22 @@ afterEach(() => {
 });
 
 describe("LocalApi", () => {
+  it("blocks thread shortcuts only while a native menu is outstanding, even on failure", async () => {
+    const { createLocalApi, hasOpenContextMenu } = await import("./localApi");
+    const showContextMenu = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error("closed"));
+    testWindow().desktopBridge = { showContextMenu } as unknown as DesktopBridge;
+    const api = createLocalApi();
+    const result = api.contextMenu.show([{ id: "pin", label: "Pin" }]);
+    expect(hasOpenContextMenu()).toBe(true);
+    await expect(result).resolves.toBeNull();
+    expect(hasOpenContextMenu()).toBe(false);
+    await expect(api.contextMenu.show([])).rejects.toThrow("closed");
+    expect(hasOpenContextMenu()).toBe(false);
+  });
+
   it("keeps backend operations out of the local host facade", async () => {
     const { createLocalApi } = await import("./localApi");
     const api = createLocalApi();

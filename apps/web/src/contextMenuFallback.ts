@@ -343,10 +343,12 @@ export function showContextMenuFallback<T extends string>(
           return;
         case "ArrowLeft":
         case "Escape": {
-          const parent = submenuTriggerStack[level];
+          // A pointer-opened submenu leaves focus on its parent trigger.
+          const top = menuStack.length - 1;
+          const parent = submenuTriggerStack[top];
           if (parent) {
             parent.focus({ preventScroll: true });
-            closeMenusFromLevel(level);
+            closeMenusFromLevel(top);
           } else if (event.key === "Escape") cleanup(null);
           return;
         }

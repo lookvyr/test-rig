@@ -44,7 +44,7 @@ import {
   PRIMARY_LOCAL_ENVIRONMENT_ID,
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
+import { useThreadRouteRef, useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import * as Option from "effect/Option";
 import {
   ArrowLeftIcon,
@@ -92,7 +92,7 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { threadEnvironment } from "../state/threads";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
-import { useProjects, useThreadShells } from "../state/entities";
+import { useProjects, useThreadShell, useThreadShells } from "../state/entities";
 import { useThreadActionMenu } from "../hooks/useThreadActionMenu";
 import { buildCurrentThreadPaletteItems } from "./CommandPaletteThreadActions";
 import { useThreadSearch } from "../state/queries";
@@ -1717,17 +1717,20 @@ function OpenCommandPaletteDialog(props: {
 
   const rootGroups = buildRootGroups({ actionItems, recentThreadItems });
   const { createThreadMenu } = useThreadActionMenu();
+  // A settled conversation may have a shell before its full history loads.
+  // Keep streaming message deltas out of the action list's dependencies.
+  const menuShell = useThreadShell(useThreadRouteRef());
   const currentThreadItems = useMemo(
     () =>
       buildCurrentThreadPaletteItems(
-        activeThread
+        menuShell
           ? createThreadMenu({
-              threadRef: scopeThreadRef(activeThread.environmentId, activeThread.id),
+              threadRef: scopeThreadRef(menuShell.environmentId, menuShell.id),
               surface: "palette",
             })
           : null,
       ),
-    [activeThread, createThreadMenu],
+    [menuShell, createThreadMenu],
   );
   // Leave recent threads within reach when the palette first opens.
   if (currentThreadItems.length) {
