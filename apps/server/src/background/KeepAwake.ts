@@ -8,6 +8,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 
 import * as OrchestrationEventStore from "../orchestration-v2/Services/OrchestrationEventStore.ts";
@@ -94,6 +95,97 @@ class KeepAwakeInhibitorExited extends Schema.TaggedError<KeepAwakeInhibitorExit
   { exitCode: Schema.Number },
 ) {}
 
+// Events that can change whether any run, background task or checks-pending watch is holding work.
+const workEvents: ReadonlySet<OrchestrationV2DomainEvent["type"]> = new Set([
+  "run.created",
+  "run.updated",
+  "provider-thread.updated",
+  "thread.pull-request-synced",
+  "thread.pull-request-link-updated",
+  // Carries a pull request unlink made through `thread.metadata.update`.
+  "thread.metadata-updated",
+  "thread.archived",
+  "thread.unarchived",
+  "thread.settled",
+  "thread.deleted",
+]);
+
+// Background work `backgroundWorkHoldsCompletion` holds a thread for.
+const pendingBackgroundWork = (sql: SqlClient.SqlClient) => sql`
+      EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_provider_threads AS provider_thread
+          INDEXED BY orchestration_v2_projection_provider_threads_pending_tasks_idx
+        WHERE (CASE WHEN json_valid(provider_thread.payload_json)
+               THEN json_array_length(provider_thread.payload_json, '$.pendingBackgroundTasks') > 0
+               ELSE 0 END)
+          -- Recovery skips deleted threads, so their pending tasks are never cleared.
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_threads AS owner
+            WHERE owner.thread_id = provider_thread.thread_id AND (owner.deleted_at IS NOT NULL OR owner.archived_at IS NOT NULL)
+          )
+          AND EXISTS (
+            SELECT 1 FROM json_each(
+              CASE WHEN json_valid(provider_thread.payload_json)
+              THEN provider_thread.payload_json ELSE '{}' END,
+              '$.pendingBackgroundTasks'
+            ) AS task
+            WHERE json_extract(task.value, '$.awaited') = 1
+              OR json_extract(task.value, '$.kind') IN ('subagent', 'background_task')
+          )
+      )
+`;
+
+// An active run, background work `backgroundWorkHoldsCompletion` holds a thread for, or a pull
+// request watch with checks running (or unanswered after a push). One waiting on a person must not
+// hold: it can stay open for days. Payload filters match their partial indexes; json_each throws on
+// a payload that is not JSON, which would stop run detection too.
+export const hasActiveWork = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly active: number }>`
+    SELECT (
+      EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_runs
+          INDEXED BY orchestration_v2_projection_runs_recovery_idx
+        -- SQLite needs the index's own WHERE term to pick a partial index; the narrower IN does not count.
+        WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+          AND status IN ('preparing', 'starting', 'running')
+      )
+      OR ${pendingBackgroundWork(sql)}
+      -- Test Rig also tracks provider-native background agents as active
+      -- turn items when the provider omitted them from its task roster.
+      OR EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+          INDEXED BY orchestration_v2_projection_turn_items_recovery_idx
+        JOIN orchestration_v2_projection_threads AS owner ON owner.thread_id = item.thread_id
+        LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
+        WHERE item.type IN ('command_execution', 'dynamic_tool', 'subagent')
+          AND item.status IN ('pending', 'running', 'waiting')
+          AND item.type = 'subagent' AND run.status IS NOT 'rolled_back'
+          AND owner.deleted_at IS NULL AND owner.archived_at IS NULL
+      )
+      OR EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_threads AS thread
+          INDEXED BY orchestration_v2_projection_threads_pull_requests_idx
+        WHERE thread.deleted_at IS NULL
+          AND thread.archived_at IS NULL
+          AND (CASE WHEN json_valid(thread.payload_json)
+               THEN json_type(thread.payload_json, '$.pullRequests[0]')
+               END) IS NOT NULL
+          AND EXISTS (
+            SELECT 1 FROM json_each(
+              CASE WHEN json_valid(thread.payload_json) THEN thread.payload_json ELSE '{}' END,
+              '$.pullRequests'
+            ) AS link
+            WHERE json_type(link.value, '$.watch') = 'object'
+              AND json_extract(link.value, '$.source') IS NOT 'stack-dismissed'
+              AND IFNULL(json_extract(link.value, '$.watch.checksPending'), 1) = 1
+          )
+      )
+    ) AS active
+  `;
+  return rows[0]?.active === 1;
+});
+
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const command = inhibitorCommand(yield* HostProcessPlatform, process.pid);
@@ -103,14 +195,9 @@ export const layer = Layer.effectDiscard(
     const sql = yield* SqlClient.SqlClient;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-    const hasActiveRun = sql<{ readonly active: number }>`
-      SELECT EXISTS (
-        SELECT 1 FROM orchestration_v2_projection_runs
-        WHERE status IN ('preparing', 'starting', 'running')
-      ) AS active
-    `.pipe(
-      Effect.map((rows) => rows[0]?.active === 1),
-      retryWithBackoff("keep-awake could not read active runs"),
+    const hasWork = hasActiveWork.pipe(
+      Effect.provideService(SqlClient.SqlClient, sql),
+      retryWithBackoff("keep-awake could not read active work"),
     );
     // Read the cursor before the snapshot so a run changing in between is replayed, not missed.
     const active = Stream.unwrap(
@@ -125,14 +212,16 @@ export const layer = Layer.effectDiscard(
                 Stream.filter(
                   (stored) =>
                     "event" in stored &&
-                    (stored.event.type === "run.created" || stored.event.type === "run.updated"),
+                    (workEvents.has(stored.event.type) ||
+                      (stored.event.type === "turn-item.updated" &&
+                        stored.event.payload.type === "subagent")),
                 ),
               ),
           ),
         ),
       ),
     ).pipe(
-      Stream.mapEffect(() => hasActiveRun),
+      Stream.mapEffect(() => hasWork),
       // A failed subscription resubscribes, which re-reads the cursor and the snapshot.
       Stream.tapCause((cause) =>
         Effect.logWarning("keep-awake run event stream failed", { cause }),
