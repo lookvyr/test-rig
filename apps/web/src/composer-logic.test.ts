@@ -7,6 +7,7 @@ import {
   expandCollapsedComposerCursor,
   isCollapsedCursorAdjacentToInlineToken,
   parseSideChatCommand,
+  parseThreadSlashCommand,
   parseStandaloneComposerSlashCommand,
   prepareComposerChipInsertion,
   replaceTextRange,
@@ -16,6 +17,16 @@ import {
   INLINE_TERMINAL_CONTEXT_PLACEHOLDER,
   insertInlineTerminalContextPlaceholder,
 } from "./lib/terminalContext";
+
+describe("local thread commands", () => {
+  it("recognizes only complete commands", () => {
+    expect(parseThreadSlashCommand("  /FORK\n")).toBe("fork");
+    expect(parseThreadSlashCommand("/clear ")).toBe("clear");
+    expect(parseThreadSlashCommand("explain /clear")).toBeNull();
+    expect(parseThreadSlashCommand("/forking")).toBeNull();
+    expect(parseThreadSlashCommand("/clear extra")).toBeNull();
+  });
+});
 
 describe("send shortcut", () => {
   it("needs Cmd/Ctrl+Enter to send under mod-enter", () => {

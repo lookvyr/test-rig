@@ -174,6 +174,8 @@ interface StartThreadBootstrap {
 
 export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly manualContinuationOfRunId?: RunId;
+  /** Start a clean conversation in an existing thread. This can never steer a live turn. */
+  readonly freshContext?: boolean;
   readonly message: {
     readonly messageId: MessageId;
     readonly role: "user";
@@ -718,9 +720,10 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
   }
 
   const requestedMode = input.dispatchMode ?? "steer";
-  if (requestedMode === "start") {
+  if (requestedMode === "start" || input.freshContext === true) {
     return yield* dispatch({
       type: "message.dispatch",
+      ...(input.freshContext === true ? { freshContext: true } : {}),
       commandId,
       createdBy: "user",
       creationSource: input.creationSource ?? "web",

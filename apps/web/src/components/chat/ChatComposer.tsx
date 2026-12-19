@@ -65,6 +65,7 @@ import {
   expandCollapsedComposerCursor,
   replaceTextRange,
   parseSideChatCommand,
+  parseThreadSlashCommand,
   prepareComposerChipInsertion,
   shouldSubmitComposerOnEnter,
 } from "../../composer-logic";
@@ -674,6 +675,9 @@ export interface ChatComposerProps {
   onSend: (e?: { preventDefault: () => void }) => void;
   /** Offers `/side` in the slash menu. */
   sideChatAvailable?: boolean | undefined;
+  onForkLatest?: (() => void) | undefined;
+  onFreshSession?: (() => void) | undefined;
+  onCancelFreshSession?: (() => void) | undefined;
   onInterrupt: () => void;
   onImplementPlanInNewThread: () => void;
   /** Approvals the typing guard holds back; the timeline hides them until typing pauses. */
@@ -766,6 +770,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerElementContextsRef,
     onSend,
     sideChatAvailable,
+    onForkLatest,
+    onFreshSession,
+    onCancelFreshSession,
     onInterrupt,
     onImplementPlanInNewThread,
     onHeldRequestIdsChange,
@@ -1110,7 +1117,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   }, [nativeResumeCompactionDismissed, resumeCompactionDismissed, setResumeCompactionDismissed]);
   const resumeCompactionTokens = useMemo(
     () =>
-      compactDisabledReason !== null || !compactCommandAvailable
+      onCancelFreshSession || compactDisabledReason !== null || !compactCommandAvailable
         ? null
         : deriveResumeCompactionTokens({
             projection: activeThreadProjection,
@@ -1123,6 +1130,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       activeThreadProjection,
       compactCommandAvailable,
       compactDisabledReason,
+      onCancelFreshSession,
       nowMinute,
       resumeCompactionDismissed,
       selectedModelSelection,
@@ -1296,6 +1304,28 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }
     if (composerTrigger.kind === "slash-command") {
       const builtInSlashCommandItems = [
+        ...(onForkLatest
+          ? ([
+              {
+                id: "slash:fork",
+                type: "slash-command",
+                command: "fork",
+                label: "/fork",
+                description: "Continue from the latest completed reply in a new chat",
+              },
+            ] as const)
+          : []),
+        ...(onFreshSession
+          ? ([
+              {
+                id: "slash:clear",
+                type: "slash-command",
+                command: "clear",
+                label: "/clear",
+                description: "Start a fresh session on the next message and keep chat history",
+              },
+            ] as const)
+          : []),
         ...(sideChatAvailable
           ? ([
               {
@@ -1340,14 +1370,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       const providerSlashCommandItems = getProviderSlashCommandsForSlashMenu(
         selectedProviderStatus?.slashCommands ?? [],
         slashMenuSkills,
-      ).map((command) => ({
-        id: `provider-slash-command:${selectedProvider}:${command.name}`,
-        type: "provider-slash-command" as const,
-        provider: selectedProvider,
-        command,
-        label: `/${command.name}`,
-        description: command.description ?? command.input?.hint ?? "Run provider command",
-      }));
+      )
+        .filter((command) => parseThreadSlashCommand("/" + command.name) === null)
+        .map((command) => ({
+          id: `provider-slash-command:${selectedProvider}:${command.name}`,
+          type: "provider-slash-command" as const,
+          provider: selectedProvider,
+          command,
+          label: `/${command.name}`,
+          description: command.description ?? command.input?.hint ?? "Run provider command",
+        }));
       const skillItems = slashMenuSkills.map((skill) => ({
         id: `skill:${selectedProvider}:${skill.name}`,
         type: "skill" as const,
@@ -1389,6 +1421,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   }, [
     composerTrigger,
     sideChatAvailable,
+    onForkLatest,
+    onFreshSession,
     planModeUiEnabled,
     selectedProvider,
     selectedProviderStatus,
@@ -1973,6 +2007,27 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     };
   }, [readComposerSnapshot]);
 
+  const runThreadCommand = useCallback(
+    (command: "fork" | "clear", text: string, start: number, end: number) => {
+      const execute = command === "fork" ? onForkLatest : onFreshSession;
+      if (!execute) {
+        toastManager.add({
+          type: "info",
+          title:
+            command === "fork"
+              ? "Fork needs a completed reply in an idle chat"
+              : "A fresh session needs an idle chat on a supported server",
+        });
+        return;
+      }
+      if (applyPromptReplacement(start, end, "", { expectedText: text.slice(start, end) })) {
+        setComposerHighlightedItemId(null);
+        execute();
+      }
+    },
+    [applyPromptReplacement, onForkLatest, onFreshSession],
+  );
+
   const onSelectComposerItem = useCallback(
     (item: ComposerCommandItem) => {
       if (composerSelectLockRef.current) return;
@@ -2023,6 +2078,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         return;
       }
       if (item.type === "slash-command") {
+        if (item.command === "fork" || item.command === "clear") {
+          if (trigger.kind === "slash-command") {
+            runThreadCommand(item.command, snapshot.value, trigger.rangeStart, trigger.rangeEnd);
+          }
+          return;
+        }
         if (item.command === "side") {
           // The question follows the command; sending `/side` alone opens an empty side chat.
           const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "/side ", {
@@ -2091,6 +2152,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     [
       applyPromptReplacement,
       handleInteractionModeChange,
+      runThreadCommand,
       resolveActiveComposerTrigger,
       getComposerDraft,
       composerDraftTarget,
@@ -2168,6 +2230,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const submitComposer = useCallback(
     (event?: { preventDefault: () => void }) => {
+      // A pasted command, the Send button, or a dismissed menu uses this path.
+      const localCommand = !activePendingProgress
+        ? parseThreadSlashCommand(promptRef.current)
+        : null;
+      if (localCommand) {
+        event?.preventDefault();
+        runThreadCommand(localCommand, promptRef.current, 0, promptRef.current.length);
+        return;
+      }
       if (noProviderAvailable || isSendDisabled) {
         event?.preventDefault();
         return;
@@ -2196,6 +2267,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       activePendingProgress,
       promptRef,
       blurMobileComposerAfterSend,
+      runThreadCommand,
       isSendDisabled,
       noProviderAvailable,
       onSend,
@@ -3297,6 +3369,26 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             scheduleComposerCollapseCheck();
           }}
         >
+          {onCancelFreshSession && (
+            <div className="flex items-center justify-between gap-3 rounded-t-[19px] border-b border-border/65 bg-muted/20 px-4 py-2.5">
+              <div role="status" className="min-w-0 text-sm">
+                <div className="font-medium">Your next message starts a fresh session</div>
+                <div className="text-xs text-muted-foreground">
+                  The agent starts without earlier messages. Chat history and files stay here.
+                </div>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isSendBusy}
+                onClick={onCancelFreshSession}
+                aria-label="Cancel fresh session"
+              >
+                Cancel
+              </Button>
+            </div>
+          )}
           {!isComposerCollapsedMobile &&
             (pendingUserInputs.length > 0 ? (
               <div className="rounded-t-[19px] border-b border-border/65 bg-muted/20">

@@ -35,7 +35,17 @@ import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
 import { usageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import type { OrchestrationMessageContext } from "@t3tools/contracts";
-import { canSendThreadFollowUp } from "@t3tools/client-runtime/state/thread-workflows";
+import {
+  canRunIdleThreadCommand,
+  canSendThreadFollowUp,
+  resolveLatestForkTarget,
+} from "@t3tools/client-runtime/state/thread-workflows";
+import {
+  armFreshSession,
+  disarmFreshSession,
+  readFreshSession,
+  useFreshSession,
+} from "./chat/freshSession";
 import { usePullRequestDraftWorkspace } from "../hooks/usePullRequestDraftWorkspace";
 import { useScratchDraftWorkspace } from "../hooks/useScratchDraftWorkspace";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
@@ -2285,7 +2295,9 @@ function ChatViewContent(props: ChatViewProps) {
   const composerHasAttachments = useComposerDraftStore(
     (store) => (store.getComposerDraft(composerDraftTarget)?.images.length ?? 0) > 0,
   );
+  const freshSession = useFreshSession(routeThreadKey);
   const showPlanFollowUpPrompt =
+    freshSession === undefined &&
     !composerHasAttachments &&
     pendingUserInputs.length === 0 &&
     interactionMode === "plan" &&
@@ -5191,6 +5203,33 @@ function ChatViewContent(props: ChatViewProps) {
     pendingApprovals.length > 0 ||
     pendingUserInputs.length > 0;
 
+  const threadCommandsAvailable =
+    sideChatAvailable && !standaloneCommandBlocked && canRunIdleThreadCommand(threadProjection);
+  const freshSessionAvailable =
+    threadCommandsAvailable &&
+    activeThreadMessages.length > 0 &&
+    serverConfig?.environment.capabilities.freshContext === true;
+  const latestForkTarget = useMemo(
+    () => (threadCommandsAvailable ? resolveLatestForkTarget(threadProjection) : null),
+    [threadCommandsAvailable, threadProjection],
+  );
+  const forkInFlight = useRef(false);
+  const forkLatest = useCallback(() => {
+    if (!latestForkTarget || forkInFlight.current || sendInFlightRef.current) return;
+    forkInFlight.current = true;
+    void onForkFromRun(latestForkTarget).finally(() => {
+      forkInFlight.current = false;
+    });
+  }, [latestForkTarget, onForkFromRun]);
+  const startFreshSession = useCallback(() => {
+    armFreshSession(routeThreadKey);
+  }, [routeThreadKey]);
+  const cancelFreshSession = useCallback(() => {
+    if (freshSession !== undefined && !sendInFlightRef.current) {
+      disarmFreshSession(routeThreadKey, freshSession);
+    }
+  }, [freshSession, routeThreadKey]);
+
   const sendStandaloneCommand = async (text: string, continuationOfRunId?: RunId) => {
     if (!activeThread || standaloneCommandBlocked || sendInFlightRef.current) return;
     const context = composerRef.current?.getSendContext();
@@ -5397,6 +5436,15 @@ function ChatViewContent(props: ChatViewProps) {
       }
       if (activePendingUserInput?.responseCapability === "not_resumable") return;
       onAdvanceActivePendingUserInput();
+      return;
+    }
+    const freshArm = readFreshSession(routeThreadKey);
+    if (freshArm !== undefined && !freshSessionAvailable) {
+      toastManager.add({
+        type: "info",
+        title: "A fresh session needs an idle chat",
+        description: "Wait for the chat to finish or cancel the fresh session before sending.",
+      });
       return;
     }
     if (!canSendThreadFollowUp(threadProjection)) {
@@ -5655,6 +5703,7 @@ function ChatViewContent(props: ChatViewProps) {
     // whole history uncached. The message queues behind the /compact run; `/compact` with
     // instructions is itself the compaction.
     const compactBeforeSend =
+      freshArm === undefined &&
       sendCtx.compactBeforeSend &&
       isServerThread &&
       !COMPACT_COMMAND_PATTERN.test(messageTextForSend.trim());
@@ -5855,6 +5904,7 @@ function ChatViewContent(props: ChatViewProps) {
           titleSeed: title,
           runtimeMode,
           interactionMode,
+          ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(compactBeforeSend ? { dispatchMode: "queue" as const } : {}),
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,
@@ -5864,6 +5914,7 @@ function ChatViewContent(props: ChatViewProps) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        if (freshArm !== undefined) disarmFreshSession(routeThreadKey, freshArm);
         composerRef.current?.clearKeepFullHistory();
         if (isFirstMessage) setStickyComposerModelSelection(ctxSelectedModelSelection);
         acknowledgeActiveThreadWoke();
@@ -7079,6 +7130,15 @@ function ChatViewContent(props: ChatViewProps) {
                                 onSend={onSend}
                                 onResume={onResume}
                                 sideChatAvailable={sideChatAvailable}
+                                onForkLatest={latestForkTarget ? forkLatest : undefined}
+                                onFreshSession={
+                                  freshSessionAvailable && freshSession === undefined
+                                    ? startFreshSession
+                                    : undefined
+                                }
+                                onCancelFreshSession={
+                                  freshSession === undefined ? undefined : cancelFreshSession
+                                }
                                 onInterrupt={onInterrupt}
                                 onImplementPlanInNewThread={onImplementPlanInNewThread}
                                 onHeldRequestIdsChange={onHeldRequestIdsChange}

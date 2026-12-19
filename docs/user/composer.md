@@ -132,6 +132,18 @@ A structured question can be collapsed while you read the conversation. Expand
 it to answer. If its provider process can no longer accept an answer, the
 controls explain that it cannot resume instead of offering an unusable submission.
 
+## Start fresh in a chat
+
+In an idle chat, choose `/clear` from the slash menu or send that command by
+itself. A banner confirms that your next message will start a new provider
+session. Choose **Cancel** to keep the current session. Switching chats keeps
+the banner with its chat until you send, cancel, or reload the app.
+
+Earlier messages remain readable and files stay in place. The agent starts
+without the prior conversation, including when you switch providers. Anything
+you attach or quote in the new message still goes to the agent. A failed send
+leaves the banner in place so you can retry or cancel.
+
 ## Context compaction
 
 A fork can run `/compact` as its first message when it inherits conversation
@@ -335,6 +347,10 @@ Tool details show the input, status, and command exit code when available. Raw
 tool output is omitted from the conversation details.
 
 ## Continue from an earlier response
+
+In an idle chat, choose `/fork` from the slash menu to continue from the latest
+completed reply in a new chat. Your draft and attachments stay in the original.
+The shortcut appears when there is a reply you can fork from.
 
 Choose **Fork from this response** to start a separate conversation from an
 earlier response. The fork opens with history through that response; later turns
