@@ -5281,6 +5281,7 @@ function workEntryIconName(workEntry: TimelineWorkEntry): WorkEntryIconName {
         return "terminal";
       case "monitor":
         return "eye";
+      case "system":
       case "background_task":
         return "zap";
       default:

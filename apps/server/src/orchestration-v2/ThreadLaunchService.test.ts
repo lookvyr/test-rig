@@ -2936,7 +2936,7 @@ it.effect(
       const denied = yield* launch(input).pipe(
         Effect.provideService(McpInvocation.McpInvocationContext, {
           ...scope,
-          capabilities: new Set(["orchestration"]),
+          capabilities: new Set(["orchestration"] as const),
         }),
       );
       assert.include(denied, { code: "capability_denied" });
@@ -2947,13 +2947,13 @@ it.effect(
       const [first, raced] = yield* Effect.all([launch(input), launch(input)], {
         concurrency: "unbounded",
       });
-      if (!("threadId" in first)) throw new Error(first.message);
+      if (!("threadId" in first)) throw new Error("The first launch failed.");
       assert.include(raced, { threadId: first.threadId, runId: first.runId });
       assert.include(first.link, first.threadId);
       const threadId = first.threadId;
       const original = yield* threads.getThreadProjection(threadId);
       assert.equal(original.thread.title, "Review code");
-      const review = original.thread.pullRequests?.[0];
+      const review = original.thread.pullRequests?.[0]!;
       assert.include(review, {
         source: "agent",
         reviewTarget: true,
