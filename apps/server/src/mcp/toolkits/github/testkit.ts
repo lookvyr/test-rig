@@ -15,11 +15,13 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { GitVcsDriver } from "../../../vcs/GitVcsDriver.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type { Tool } from "effect/unstable/ai";
 
@@ -39,6 +41,8 @@ import {
 import { McpInvocationContext } from "../../McpInvocationContext.ts";
 import { GitHubHandlersLive } from "./handlers.ts";
 import { GitHubToolkit } from "./tools.ts";
+
+const encodeFixture = Schema.encodeSync(Schema.UnknownFromJsonString);
 
 export const head = "a".repeat(40);
 export const projectId = ProjectId.make("github-project");
@@ -81,7 +85,18 @@ export const caller = {
   },
 } as OrchestrationV2ThreadShell;
 
-export const detail = {
+export const detail: PullRequestDetail = {
+  projectTitle: project.title,
+  workspaceRoot: project.workspaceRoot,
+  additions: 3,
+  deletions: 1,
+  changedFiles: 1,
+  createdAt: project.createdAt,
+  updatedAt: project.updatedAt,
+  closedAt: null,
+  mergedAt: null,
+  reviewers: [],
+  labels: [],
   number: 7,
   projectId,
   provider: "github",
@@ -108,6 +123,10 @@ export const detail = {
   ],
   capabilities: {
     diff: true,
+    edit: { changeRequest: true, comment: true },
+    labels: true,
+    stacks: true,
+    stackActions: true,
     comment: true,
     actions: ["merge", "ready", "draft", "close", "reopen", "enable-auto-merge"],
     mergeMethods: ["merge", "squash", "rebase"],
@@ -129,9 +148,10 @@ export const detail = {
     labels: true,
   },
   mergeCapabilities: { merge: true, squash: true, rebase: true },
-} as PullRequestDetail;
+};
 
 export interface Options {
+  readonly git?: (args: ReadonlyArray<string>) => string;
   readonly disabled?: boolean;
   readonly caller?: OrchestrationV2ThreadShell;
   readonly decision?: "accept" | "decline" | "acceptForSession" | "cancel";
@@ -158,7 +178,20 @@ export function dependencies(options: Options = {}) {
   const attemptId = RunAttemptId.make("github-attempt");
   const providerThreadId = ProviderThreadId.make("github-provider");
   const layer = Layer.mergeAll(
-    NodeCrypto.layer,
+    NodeServices.layer,
+    Layer.mock(GitVcsDriver)({
+      execute: (input) =>
+        Effect.sync(
+          () =>
+            ({
+              exitCode: 0,
+              stdout: options.git?.(input.args) ?? "",
+              stderr: "",
+              stdoutTruncated: false,
+              stderrTruncated: false,
+            }) as never,
+        ),
+    }),
     ServerSettings.layerTest({ sourceControlProviders: { github: !options.disabled } }),
     Layer.succeed(McpInvocationContext, {
       environmentId: EnvironmentId.make("env"),
@@ -278,7 +311,7 @@ export function dependencies(options: Options = {}) {
           return {
             status: 200,
             headers: {},
-            body: typeof value === "string" ? value : JSON.stringify(value),
+            body: typeof value === "string" ? value : encodeFixture(value),
             invalidUtf8: false,
             truncated: false,
           };
@@ -286,7 +319,7 @@ export function dependencies(options: Options = {}) {
       graphql: (input) =>
         Effect.sync(() => {
           queries.push(input);
-          return JSON.stringify(options.graph?.(input) ?? {});
+          return encodeFixture(options.graph?.(input) ?? {});
         }),
     }),
   );

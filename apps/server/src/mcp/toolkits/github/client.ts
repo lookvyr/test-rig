@@ -158,7 +158,12 @@ export const rest = Effect.fn("GitHubTools.rest")(function* (
   yield* requireGitHubEnabled;
   const api = yield* GitHubApi;
   return yield* api
-    .rest({ ...options, host: repo.host, operation, path: `repos/${repo.repository}/${path}` })
+    .rest({
+      ...options,
+      host: repo.host,
+      operation,
+      path: `repos/${repo.repository}${path ? "/" + path : ""}`,
+    })
     .pipe(Effect.mapError(gitHubFailure));
 });
 

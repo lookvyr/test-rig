@@ -11,6 +11,7 @@ import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { EventSinkV2 } from "../../../orchestration-v2/EventSink.ts";
@@ -19,6 +20,8 @@ import { ProjectionStoreV2 } from "../../../orchestration-v2/ProjectionStore.ts"
 import { isTerminalRunStatus } from "../../../orchestration-v2/ThreadManagementService.ts";
 import { assertUnattendedCaller, unavailable } from "../../threadAccess.ts";
 import { denied } from "./access.ts";
+
+const encodeApproval = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown, { space: 2 }));
 
 /**
  * A local MCP operation runs inside the provider's tool call. Use the existing
@@ -128,7 +131,7 @@ export const requestGitHubApproval = Effect.fn("GitHubTools.requestApproval")(fu
         requestId,
         requestKind: "mcp-elicitation",
         appName: "Test Rig · GitHub",
-        prompt: `${action}\n\n${JSON.stringify(summary, null, 2)}`,
+        prompt: `${action}\n\n${encodeApproval(summary)}`,
         options: [
           { decision: "accept", label: "Allow once" },
           { decision: "decline", label: "Decline" },

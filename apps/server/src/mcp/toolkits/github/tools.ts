@@ -9,6 +9,8 @@ import {
   PullRequestInvolvement,
   PullRequestListState,
   PullRequestMergeability,
+  PullRequestMergeMethod,
+  PullRequestReviewVerdict,
   PullRequestMergeReadiness,
   PullRequestReviewDecision,
   PullRequestReviewThread,
@@ -16,6 +18,7 @@ import {
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
+import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/unstable/ai";
 
@@ -28,6 +31,7 @@ import { ProjectService } from "../../../project/ProjectService.ts";
 import { PullRequestService } from "../../../pullRequest/PullRequestService.ts";
 import { ServerSettingsService } from "../../../serverSettings.ts";
 import { GitHubApi } from "../../../sourceControl/GitHubApi.ts";
+import { GitVcsDriver } from "../../../vcs/GitVcsDriver.ts";
 import { McpInvocationContext } from "../../McpInvocationContext.ts";
 
 export const gitHubDependencies = [
@@ -251,4 +255,188 @@ const retry = Tool.make("ci_rerun", {
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true);
 
-export const GitHubToolkit = Toolkit.make(list, read, logs, retry);
+const body = Schema.String.check(Schema.isMaxLength(65_536));
+const title = TrimmedNonEmptyString.check(Schema.isMaxLength(1024));
+const names = Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(128))).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(25),
+);
+const existing = { ...target, expectedHeadSha: Schema.optional(sha) };
+
+export const CreateInput = Schema.Struct({
+  head: Schema.optional(TrimmedNonEmptyString),
+  base: Schema.optional(TrimmedNonEmptyString),
+  title,
+  body,
+  draft: Schema.optional(Schema.Boolean),
+  private: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "GitHub does not support private PRs. A true value is refused before publication.",
+    }),
+  ),
+  labels: Schema.optional(names),
+  push: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Defaults to true if the branch needs publishing. A separate approval is required.",
+    }),
+  ),
+  stack: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "Offer to join the base PR's native stack when supported.",
+    }),
+  ),
+});
+const create = Tool.make("pull_request_create", {
+  description:
+    "Open and link a GitHub PR from this repository's branch, or link an existing open PR. Requests separate confirmation for publishing the branch and for the PR text.",
+  parameters: CreateInput,
+  success: Schema.Struct({
+    ...identity,
+    headBranch: Schema.String,
+    created: Schema.Boolean,
+    stack: Schema.optional(
+      Schema.Struct({
+        number: PositiveInt,
+        url: Schema.String,
+        numbers: Schema.Array(PositiveInt),
+      }),
+    ),
+    note: Schema.optional(Schema.String),
+  }),
+  failure: gitHubError,
+  dependencies: [...writes, GitVcsDriver, FileSystem.FileSystem],
+})
+  .annotate(Tool.Title, "Open GitHub pull request")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true);
+
+export const UpdateInput = Schema.Struct({
+  ...existing,
+  title: Schema.optional(title),
+  body: Schema.optional(body),
+  ready: Schema.optional(Schema.Boolean),
+  state: Schema.optional(Schema.Literals(["open", "closed"])),
+  addLabels: Schema.optional(names),
+  removeLabels: Schema.optional(names),
+  requestReviewers: Schema.optional(
+    names.annotate({ description: "User logins or organization/team slugs." }),
+  ),
+});
+const update = Tool.make("pull_request_update", {
+  description:
+    "Request one-time approval to edit a GitHub PR, change its state, add or remove labels, or request reviews.",
+  parameters: UpdateInput,
+  success: Schema.Struct(identity),
+  failure: gitHubError,
+  dependencies: writes,
+})
+  .annotate(Tool.Title, "Edit GitHub pull request")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true);
+
+export const RespondInput = Schema.Struct({
+  ...existing,
+  reviewThreadId: Schema.optional(TrimmedNonEmptyString),
+  body: Schema.optional(body),
+  resolved: Schema.optional(Schema.Boolean),
+});
+const respond = Tool.make("pull_request_respond", {
+  description:
+    "Request one-time approval for an exact PR comment, review-thread reply or resolution. Pass a reviewThreadId from pull_request_read for replies or resolution.",
+  parameters: RespondInput,
+  success: Schema.Struct({
+    ...identity,
+    replied: Schema.Boolean,
+    resolved: Schema.NullOr(Schema.Boolean),
+  }),
+  failure: gitHubError,
+  dependencies: writes,
+})
+  .annotate(Tool.Title, "Respond to a GitHub review")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true);
+
+export const ReviewInput = Schema.Struct({
+  ...existing,
+  verdict: PullRequestReviewVerdict,
+  body: Schema.optional(body),
+  comments: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        path: TrimmedNonEmptyString,
+        line: PositiveInt,
+        startLine: Schema.optional(PositiveInt),
+        side: Schema.optional(Schema.Literals(["new", "old"])),
+        body,
+      }),
+    ).check(Schema.isMaxLength(50)),
+  ),
+});
+const review = Tool.make("pull_request_review", {
+  description:
+    "Submit a GitHub review after one-time approval. Approving requires expectedHeadSha. Use line numbers on the new or old side of the diff.",
+  parameters: ReviewInput,
+  success: Schema.Struct(identity),
+  failure: gitHubError,
+  dependencies: writes,
+})
+  .annotate(Tool.Title, "Submit a GitHub review")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true);
+
+export const MergeInput = Schema.Struct({
+  ...target,
+  expectedHeadSha: sha,
+  method: Schema.optional(PullRequestMergeMethod),
+  auto: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Request ongoing auto-merge, including later pushes. Requires its own explicit approval.",
+    }),
+  ),
+  stack: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "Include open layers below this PR in a GitHub native stack.",
+    }),
+  ),
+});
+const merge = Tool.make("pull_request_merge", {
+  description:
+    "Request approval for a revision-pinned GitHub merge. The user must explicitly authorize auto-merge separately from a one-time or stack merge. Never infer consent from passing checks or a review.",
+  parameters: MergeInput,
+  success: Schema.Struct({
+    ...identity,
+    state: Schema.NullOr(PullRequestState),
+    note: Schema.optional(Schema.String),
+    commitSha: Schema.optional(Schema.String),
+  }),
+  failure: gitHubError,
+  dependencies: writes,
+})
+  .annotate(Tool.Title, "Merge GitHub pull request")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true);
+
+export const GitHubToolkit = Toolkit.make(
+  list,
+  read,
+  logs,
+  retry,
+  create,
+  update,
+  respond,
+  review,
+  merge,
+);
