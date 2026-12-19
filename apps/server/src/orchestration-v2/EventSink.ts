@@ -244,6 +244,8 @@ const baseLayer: Layer.Layer<
     >();
     const publishLiveEvents = (events: ReadonlyArray<OrchestrationV2StoredEvent>) =>
       Effect.gen(function* () {
+        if (effectOutbox.observeLaunchEvents !== undefined)
+          yield* effectOutbox.observeLaunchEvents(events);
         yield* PubSub.publishAll(liveEvents, events);
         for (const [type, pubsub] of liveEventsByType) {
           yield* PubSub.publishAll(

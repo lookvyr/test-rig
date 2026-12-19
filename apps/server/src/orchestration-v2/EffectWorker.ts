@@ -92,6 +92,13 @@ export interface OrchestrationEffectWorkerOptions {
   readonly maxAttempts?: number;
 }
 
+const PoolConcurrency = Context.Reference<number | undefined>(
+  "t3/orchestration-v2/EffectWorker/PoolConcurrency",
+  {
+    defaultValue: () => undefined,
+  },
+);
+
 export const layerWithOptions = (
   options: OrchestrationEffectWorkerOptions = {},
 ): Layer.Layer<
@@ -199,8 +206,14 @@ export const layerWithOptions = (
 
       const runOnce = (excludeRestartContinuations = false) =>
         Effect.gen(function* () {
+          const workerConcurrency = yield* PoolConcurrency;
           const claimExit = yield* Effect.exit(
-            outbox.claimNext({ workerId, leaseDurationMs, excludeRestartContinuations }),
+            outbox.claimNext({
+              workerId,
+              leaseDurationMs,
+              excludeRestartContinuations,
+              ...(workerConcurrency === undefined ? {} : { workerConcurrency }),
+            }),
           );
           if (Exit.isFailure(claimExit)) return yield* Effect.failCause(claimExit.cause);
           const claimed = claimExit.value;
@@ -350,6 +363,7 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
       const runWorker = Effect.gen(function* () {
         while (true) {
           const outcome = yield* worker.runOnce.pipe(
+            Effect.provideService(PoolConcurrency, concurrency),
             Effect.map((worked) => (worked ? ("worked" as const) : ("idle" as const))),
             Effect.catchCause((cause) =>
               Effect.logWarning("Orchestration effect worker failed", cause).pipe(

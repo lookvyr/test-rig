@@ -6,6 +6,11 @@ or Claude, including a different provider or model from the parent.
 Provider-native subagents are a separate workflow and follow their provider's
 context and workspace behavior.
 
+Delegated conversations stay with the parent in **Agents**. They start without
+the parent's sidebar group, pin, or linked pull requests. A live native
+background agent can also delegate after its foreground turn ends, while it
+still owns the latest run. Stop prevents further delegation from that run.
+
 ## Questions
 
 A delegated child's question notifies its parent. The parent can answer from your
@@ -71,6 +76,16 @@ the child's conversation history or perform a Git merge. Shared-checkout edits
 are already present; changes made in a separate worktree need a separate Git
 integration step.
 
+If a follow-up finishes without an answer, Test Rig can still show the last
+report for that same task. If a provider fails after giving an answer, the
+error appears alongside those findings. A held user follow-up keeps the result
+open until you resume it or cancel the task.
+
+A queued user message keeps its place ahead of newer task results. If the
+provider fails to accept a completion notice, Test Rig can retry after five
+seconds and once more after thirty seconds. Accepting the notice or stopping
+the parent ends those retries.
+
 For a Claude parent, automatic results wait for the current turn to finish so
 delivery does not interrupt its tools. You can still explicitly steer the parent
 while it works.
@@ -131,6 +146,17 @@ For app-owned children, hover cards also show saved effort and fast speed when
 those settings match the child's model and account. Provider-native children
 do not inherit these labels from the parent's settings.
 
+## Waiting and launch limits
+
+When Claude marks a background task as needing a human step, such as signing
+in, the conversation shows **Waiting for you**. In **Settings → Maintenance**,
+**Keep awake while agents work** also covers awaited background tasks, running
+subagents and pending pull request checks. This can use more battery.
+
+If a local provider reports overload or a rate limit, Test Rig delays new
+delegated starts for that provider. Waiting parents take turns, and successful
+starts gradually restore capacity. You can still stop queued work.
+
 ## Stopping delegated work
 
 Stopping the parent stops its app-owned delegated children and their delegated
@@ -148,6 +174,15 @@ Cancelling an already completed task also stops later work in its child
 conversation. Its published result remains available. Provider-native subagents
 follow their provider's interruption behavior and do not have this Lineage
 shortcut.
+
+A user Stop holds queued messages for Resume. Asking the parent to cancel one
+task also removes that task's queued turns, including held requests from its
+parent. An abandoned task without a surviving run can be cancelled too.
+
+Finish or cancel active delegated work before archiving its parent. Deleting
+a parent conversation also deletes its app-owned children, including archived
+descendants. Independent forks stay available. Removing a worktree is a separate
+decision.
 
 ## Follow-ups
 

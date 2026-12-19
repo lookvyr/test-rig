@@ -2068,7 +2068,7 @@ function KeepAwakeRow() {
     <SwitchSettingRow
       {...searchableSetting("keep-awake")}
       settingKeys={["keepAwakeWhileAgentsWork"]}
-      description="Keep this computer from sleeping while agents are working. The display can still turn off."
+      description="Keep this computer awake during agent work, including awaited background tasks, active subagents and pending pull request checks. The display can still turn off."
       checked={keepAwake}
       defaultChecked={DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork}
       onChange={(keepAwakeWhileAgentsWork) => updateSettings({ keepAwakeWhileAgentsWork })}

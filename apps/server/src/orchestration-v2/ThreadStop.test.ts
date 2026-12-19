@@ -1030,10 +1030,16 @@ it.effect.each(["orphan", "held", "native"] as const)(
       yield* createWatchingThread(parentThreadId, 1);
       yield* send(parentThreadId, "Review", "start_immediately");
       const threadId = yield* delegate(parentThreadId, "Cancel my report");
+      const sql = yield* SqlClient.SqlClient;
+      const [launch] = yield* sql<{ readonly parent: string }>`
+        SELECT json_extract(payload_json,'$.delegate.parentThreadId') AS parent
+        FROM orchestration_v2_effect_outbox
+        WHERE effect_type='provider-turn.start' AND thread_id=${threadId}
+      `;
+      assert.equal(launch?.parent, parentThreadId);
       const task = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0]!;
       if (kind === "orphan") {
         // Simulate a legacy/imported child whose execution row did not survive.
-        const sql = yield* SqlClient.SqlClient;
         yield* sql`DELETE FROM orchestration_v2_projection_runs WHERE thread_id = ${threadId}`;
       } else if (kind === "held") {
         yield* send(threadId, "Preserve this user note", "queue_after_active");

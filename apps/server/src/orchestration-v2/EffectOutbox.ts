@@ -4,6 +4,8 @@ import {
   CommandId,
   MessageId,
   ProviderSessionId,
+  ProviderInstanceId,
+  type OrchestrationV2StoredEvent,
   RunAttemptId,
   ProviderApprovalDecision,
   ProviderUserInputAnswers,
@@ -21,6 +23,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import { makeDelegateLaunches } from "./DelegateLaunches.ts";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 export const OrchestrationEffectRequestV2 = Schema.Union([
@@ -43,6 +47,12 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("provider-turn.start"),
     runId: RunId,
+    delegate: Schema.optional(
+      Schema.Struct({
+        parentThreadId: ThreadId,
+        instanceId: ProviderInstanceId,
+      }),
+    ),
   }),
   Schema.Struct({
     type: Schema.Literal("provider-turn.interrupt"),
@@ -219,7 +229,12 @@ export interface EffectOutboxV2Shape {
     { readonly requeued: number; readonly cancelled: number },
     EffectOutboxError
   >;
+  /** Only committed local provider events can change admission. */
+  readonly observeLaunchEvents?: (
+    events: ReadonlyArray<OrchestrationV2StoredEvent>,
+  ) => Effect.Effect<void>;
   readonly claimNext: (input: {
+    readonly workerConcurrency?: number;
     readonly workerId: string;
     readonly leaseDurationMs: number;
     readonly excludeRestartContinuations?: boolean;
@@ -303,6 +318,22 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         (signal) => Deferred.succeed(signal, undefined),
         { discard: true },
       );
+    const launches = makeDelegateLaunches();
+    // Serialize the SQL claim and local reservation, never provider work.
+    const admission = yield* Semaphore.make(1);
+    const eligible = ({ saturated, blocked }: ReturnType<typeof launches.policy>) =>
+      saturated
+        ? sql`(candidate.effect_type != 'provider-turn.start' OR json_type(candidate.payload_json, '$.delegate') IS NULL)`
+        : blocked.length === 0
+          ? sql`1 = 1`
+          : sql`(candidate.effect_type != 'provider-turn.start' OR json_type(candidate.payload_json, '$.delegate') IS NULL OR json_extract(candidate.payload_json, '$.delegate.instanceId') NOT IN ${sql.in(blocked)})`;
+    const priority = (parents: ReadonlyArray<ThreadId>) =>
+      parents.length === 0
+        ? sql``
+        : sql`CASE WHEN candidate.effect_type = 'provider-turn.start' AND json_type(candidate.payload_json, '$.delegate') IS NOT NULL THEN
+        1 + COALESCE((SELECT CAST(turn.key AS INTEGER)+1 FROM json_each(${JSON.stringify(parents)}) AS turn
+          WHERE turn.value=json_extract(candidate.payload_json, '$.delegate.parentThreadId')),0)
+        ELSE 0 END ASC,`;
     const notifyAvailable = (count = 1) =>
       Queue.offerAll(
         available,
@@ -369,6 +400,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       );
 
     const service: EffectOutboxV2Shape = {
+      observeLaunchEvents: (events) =>
+        Effect.suspend(() => (launches.observe(events) ? notifyAvailable() : Effect.void)),
       enqueue: (effects) =>
         Effect.gen(function* () {
           const now = yield* DateTime.now;
@@ -518,6 +551,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           yield* Effect.forEach(
             effectIds,
             (effectId) => {
+              launches.release(effectId);
               const signal = cancellationSignals.get(effectId);
               return signal === undefined ? Effect.void : Deferred.succeed(signal, undefined);
             },
@@ -572,17 +606,25 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           (cause) => new EffectOutboxError({ operation: "reconcile-process-loss", cause }),
         ),
       ),
-      claimNext: ({ workerId, leaseDurationMs, excludeRestartContinuations = false }) =>
-        Effect.gen(function* () {
-          const now = yield* DateTime.now;
-          const nowIso = DateTime.formatIso(now);
-          const leaseExpiresAt = DateTime.formatIso(
-            DateTime.add(now, { milliseconds: Math.max(1, leaseDurationMs) }),
-          );
-          // Empty safety claims are expected while the daemon is idle. Tracing
-          // this query records the full SQL text on every poll and can dominate
-          // the local trace without adding actionable information.
-          const claimStatement = sql<EffectRow>`
+      claimNext: ({
+        workerId,
+        workerConcurrency,
+        leaseDurationMs,
+        excludeRestartContinuations = false,
+      }) =>
+        admission
+          .withPermit(
+            Effect.gen(function* () {
+              const now = yield* DateTime.now;
+              const gate = launches.policy(DateTime.toEpochMillis(now), workerConcurrency);
+              const nowIso = DateTime.formatIso(now);
+              const leaseExpiresAt = DateTime.formatIso(
+                DateTime.add(now, { milliseconds: Math.max(1, leaseDurationMs) }),
+              );
+              // Empty safety claims are expected while the daemon is idle. Tracing
+              // this query records the full SQL text on every poll and can dominate
+              // the local trace without adding actionable information.
+              const claimStatement = sql<EffectRow>`
             UPDATE orchestration_v2_effect_outbox
             SET
               status = 'running',
@@ -595,25 +637,49 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               SELECT candidate.effect_id
               FROM orchestration_v2_effect_outbox AS candidate
               WHERE ${claimableCandidatePredicate(nowIso, excludeRestartContinuations)}
+                AND ${eligible(gate)}
                 AND ${excludeRestartContinuations ? sql`candidate.effect_type != 'provider-runtime.continue'` : sql`1 = 1`}
-              ORDER BY candidate.available_at ASC, candidate.created_at ASC, candidate.effect_id ASC
+              ORDER BY ${priority(gate.parents)} candidate.available_at ASC, candidate.created_at ASC, candidate.effect_id ASC
               LIMIT 1
             )
             RETURNING *
           `;
-          const rows = yield* claimStatement.pipe(Effect.withTracerEnabled(false));
-          const row = rows[0];
-          if (row === undefined) return Option.none();
-          cancellationSignals.set(row.effect_id, Deferred.makeUnsafe<void>());
-          return Option.some(yield* rowToEffect(row));
-        }).pipe(Effect.mapError((cause) => new EffectOutboxError({ operation: "claim", cause }))),
+              const rows = yield* claimStatement.pipe(Effect.withTracerEnabled(false));
+              const row = rows[0];
+              if (row === undefined) return Option.none();
+              cancellationSignals.set(row.effect_id, Deferred.makeUnsafe<void>());
+              const effect = yield* rowToEffect(row);
+              if (
+                effect.request.type === "provider-turn.start" &&
+                effect.request.delegate !== undefined
+              ) {
+                launches.launch(
+                  effect.id,
+                  effect.request.runId,
+                  effect.request.delegate.instanceId,
+                  effect.request.delegate.parentThreadId,
+                  DateTime.toEpochMillis(now),
+                );
+              }
+              return Option.some(effect);
+            }),
+          )
+          .pipe(Effect.mapError((cause) => new EffectOutboxError({ operation: "claim", cause }))),
       nextClaimableAt: Effect.gen(function* () {
+        const gate = launches.policy(DateTime.toEpochMillis(yield* DateTime.now));
         const rows = yield* sql<{ readonly available_at: string | null }>`
           SELECT MIN(candidate.available_at) AS available_at
           FROM orchestration_v2_effect_outbox AS candidate
           WHERE ${claimableCandidatePredicate()}
+            AND ${eligible(gate)}
         `.pipe(Effect.withTracerEnabled(false));
         const availableAt = rows[0]?.available_at;
+        if (
+          Number.isFinite(gate.nextAt) &&
+          (availableAt == null || Date.parse(availableAt) > gate.nextAt)
+        ) {
+          return Option.some(DateTime.makeUnsafe(gate.nextAt));
+        }
         if (availableAt === undefined || availableAt === null) return Option.none();
         const parsed = DateTime.make(availableAt);
         if (Option.isNone(parsed)) {
@@ -648,6 +714,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             RETURNING effect_id
           `;
           if (rows.length === 1) {
+            launches.release(effectId, Date.parse(now));
             cancellationSignals.delete(effectId);
             yield* signalSettled(effectId);
             yield* notifyAvailable();
@@ -680,6 +747,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             RETURNING effect_id
           `;
           if (rows.length === 1) {
+            launches.release(effectId);
             cancellationSignals.delete(effectId);
             yield* notifyAvailable();
           }
@@ -707,6 +775,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             RETURNING effect_id
           `;
           if (rows.length === 1) {
+            launches.release(effectId);
             cancellationSignals.delete(effectId);
             yield* signalSettled(effectId);
             yield* notifyAvailable();

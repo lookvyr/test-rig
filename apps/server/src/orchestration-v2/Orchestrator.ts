@@ -608,6 +608,20 @@ function metadataUpdateContinuation(
   };
 }
 
+/** Record lineage once at enqueue. Legacy effects and ordinary threads stay immediately eligible. */
+function providerStartRequest(thread: OrchestrationV2AppThread, run: OrchestrationV2Run) {
+  const parent = thread.lineage.parentThreadId;
+  return {
+    type: "provider-turn.start" as const,
+    runId: run.id,
+    ...(thread.lineage.relationshipToParent !== "subagent" || parent === null
+      ? {}
+      : {
+          delegate: { parentThreadId: parent, instanceId: run.providerInstanceId },
+        }),
+  };
+}
+
 function isBlockingRun(run: OrchestrationV2Run): boolean {
   return (
     run.status === "preparing" ||
@@ -2216,7 +2230,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             id: `effect:${commandId}:provider-turn.start:${queuedRun.id}`,
             commandId,
             threadId,
-            request: { type: "provider-turn.start", runId: queuedRun.id },
+            request: providerStartRequest(projection.thread, startingRun),
           },
         ],
       );
@@ -6439,7 +6453,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           id: `effect:${command.commandId}:provider-turn.start:${runId}`,
           commandId: command.commandId,
           threadId: command.threadId,
-          request: { type: "provider-turn.start", runId },
+          request: providerStartRequest(projection.thread, run),
         } satisfies PendingOrchestrationEffectV2;
         if (dispatchMode.type !== "defer_start") {
           yield* Ref.update(effects, (existing) => [...existing, pendingEffect]);
@@ -7445,7 +7459,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         id: `effect:${command.commandId}:provider-turn.start:${runId}`,
         commandId: command.commandId,
         threadId: command.threadId,
-        request: { type: "provider-turn.start", runId },
+        request: providerStartRequest(projection.thread, run),
       } satisfies PendingOrchestrationEffectV2;
       yield* Ref.update(effects, (existing) => [...existing, pendingEffect]);
     });
@@ -9411,7 +9425,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           id: `effect:${command.commandId}:provider-turn.start:${state.run.id}`,
           commandId: command.commandId,
           threadId: command.threadId,
-          request: { type: "provider-turn.start", runId: state.run.id },
+          request: providerStartRequest(projection.thread, state.run),
         } satisfies PendingOrchestrationEffectV2,
       ]);
     });
@@ -12470,7 +12484,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return yield* dispatch;
   });
 
-  const dispatchWithReceipt = (command: OrchestrationV2ServerCommand) =>
+  const dispatchWithReceipt: OrchestratorV2Shape["dispatch"] = (command) =>
     Effect.gen(function* () {
       if (command.type === "thread.group.set") return yield* dispatchGroup(command);
       if (command.type === "thread.fork" && command.sideChat !== true) {
@@ -12514,7 +12528,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const parentOwner = yield* resolveThreadLockOwner(command.cancelTask.parentThreadId);
         // A held-only or already settled run may produce no later provider event.
         // Finalize under the parent lock, without holding a distinct child lock.
-        const settle = Effect.tap(
+        const settle = Effect.tap((_receipt: OrchestratorV2DispatchResult) =>
           finalizeAppOwnedSubagent(command.threadId).pipe(mapDispatchError(command)),
         );
         return yield* parentOwner === childOwner
