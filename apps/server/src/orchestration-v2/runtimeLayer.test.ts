@@ -1,3 +1,7 @@
+import * as Environment from "../environment/ServerEnvironment.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
+import { EnvironmentHandlersLive } from "../mcp/toolkits/environment/handlers.ts";
 import { requestGitHubApproval } from "../mcp/toolkits/github/approval.ts";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import { runFinalizationDependenciesTestLayer } from "./RunFinalizationService.testkit.ts";
@@ -241,7 +245,6 @@ const makeTestLayer = (
     OrchestrationV2EventSinkLayerLive,
     ProjectionStore.layer,
     EffectOutbox.layer,
-    ThreadCommandExecutor.layer,
     RunExecutionServiceLayerLive,
     RunFinalizationServiceLayerLive,
   ).pipe(
@@ -517,7 +520,6 @@ const ProjectDeletionTestLayer = Layer.mergeAll(
   OrchestrationV2LayerLive.pipe(Layer.provide(ProjectServiceLayerLive)),
   ProjectServiceLayerLive,
   OrchestrationV2EventSinkLayerLive,
-  ThreadCommandExecutor.layer,
 ).pipe(
   Layer.provide(
     Layer.mock(ProjectEnrichmentService.ProjectEnrichmentService)({
@@ -1185,6 +1187,43 @@ it.layer(TestLayer)("OrchestrationV2LayerLive", (it) => {
         now,
       };
     });
+
+  it.effect("provides the dispatch lock to live preference tools", () =>
+    Effect.gen(function* () {
+      const { threadId, providerSession } = yield* seedActiveToolTurn("preference-tool-test");
+      const environmentId = EnvironmentId.make("preference-tool-test");
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const enabled = !(yield* settings.getSettings).newWorktreesStartFromOrigin;
+      const toolkit = yield* EnvironmentToolkit.pipe(Effect.provide(EnvironmentHandlersLive));
+      const results = yield* toolkit
+        .handle("t3_environment_preferences_update", { newWorktreesStartFromOrigin: enabled })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            environmentId,
+            threadId,
+            providerInstanceId: providerSession.providerInstanceId,
+            providerSessionId: providerSession.id,
+            capabilities: new Set(["orchestration" as const]),
+            issuedAt: 0,
+          }),
+          Effect.provide(
+            Layer.mock(Environment.ServerEnvironment)({
+              getDescriptor: Effect.succeed({
+                environmentId,
+                label: "Test",
+                serverVersion: "test",
+                platform: { os: "darwin", arch: "arm64" },
+                capabilities: { repositoryIdentity: true },
+              }),
+            }),
+          ),
+        );
+      assert.propertyVal(results.at(-1)?.result, "newWorktreesStartFromOrigin", enabled);
+      assert.equal((yield* settings.getSettings).newWorktreesStartFromOrigin, enabled);
+    }),
+  );
 
   it.effect(
     "records one-time GitHub approval in the live turn without forwarding it to a provider",

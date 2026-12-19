@@ -326,6 +326,9 @@ const providerRuntimeRecoveryProvided = providerRuntimeRecoveryLayer.pipe(
 );
 
 export const OrchestrationV2LayerLive = Layer.mergeAll(
+  // Expose the same memoized executor used by the orchestrator and provider
+  // events. MCP settings writes revalidate the caller under that thread lock.
+  ThreadCommandExecutor.layer,
   commandOutputHubProvided,
   orchestratorProvided,
   threadManagementProvided,
