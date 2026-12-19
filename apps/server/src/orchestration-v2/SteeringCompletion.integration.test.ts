@@ -46,6 +46,9 @@ it.effect.each(
           "during delivery",
           "before dispatch",
           "after delivery",
+          "with unread steer",
+          "with dropped steer",
+          "with confirmed steer",
           "without native steering",
           "with interrupting native steering",
           "settled only",
@@ -56,12 +59,12 @@ it.effect.each(
         label: mailbox ? "mailbox notification" : "steering",
       })),
     )
-    .filter(
-      ({ mailbox, timing }) =>
-        mailbox ||
-        (timing !== "without native steering" &&
+    .filter(({ mailbox, timing }) =>
+      mailbox
+        ? !timing.endsWith(" steer")
+        : timing !== "without native steering" &&
           timing !== "with interrupting native steering" &&
-          timing !== "settled only"),
+          timing !== "settled only",
     ),
 )("delivers $label when completion wins $timing", ({ mailbox, timing }) =>
   Effect.scoped(
@@ -151,6 +154,23 @@ it.effect.each(
                 Effect.gen(function* () {
                   steerCalls += 1;
                   if (timing === "after delivery") return;
+                  if (timing.endsWith(" steer")) {
+                    const receipt = {
+                      type: "steer.updated",
+                      driver,
+                      threadId: turn.threadId,
+                      runId: turn.runId,
+                      messageId: turn.message.messageId,
+                    } as const;
+                    yield* Queue.offer(events, { ...receipt, status: "pending" });
+                    if (timing !== "with unread steer") {
+                      yield* Queue.offer(events, {
+                        ...receipt,
+                        status: timing === "with dropped steer" ? "dropped" : "read",
+                      });
+                    }
+                    return;
+                  }
                   yield* Deferred.succeed(steerEntered, undefined);
                   yield* Deferred.await(rejectSteer);
                   return yield* new ProviderAdapterSteerRunError({
@@ -300,6 +320,38 @@ it.effect.each(
         });
         if (timing !== "before dispatch") yield* dispatchSteer;
         if (timing === "after delivery") yield* worker.drain();
+        if (timing.endsWith(" steer")) {
+          const expectedStatus =
+            timing === "with dropped steer"
+              ? "dropped"
+              : timing === "with unread steer"
+                ? "pending"
+                : "read";
+          const receipt = yield* watch(
+            (event) =>
+              event.type === "turn-item.updated" &&
+              event.payload.type === "user_message" &&
+              event.payload.steerDelivery === expectedStatus,
+          );
+          yield* worker.drain();
+          yield* Fiber.join(receipt);
+          assert.equal(
+            yield* orchestrator.hasUnreadSteer(threadId, messageId),
+            expectedStatus !== "read",
+          );
+        }
+        const settled =
+          timing === "with dropped steer" || timing === "with unread steer"
+            ? yield* watch(
+                (event) =>
+                  event.type === "turn-item.updated" &&
+                  ((event.payload.type === "user_message" &&
+                    event.payload.messageId === messageId &&
+                    event.payload.runId !== first.runId) ||
+                    (event.payload.type === "system_notice" &&
+                      event.payload.title === "Follow-up delivery unconfirmed")),
+              )
+            : null;
         const delivery =
           timing === "during delivery" ? yield* worker.runOnce.pipe(Effect.forkScoped) : null;
         if (delivery !== null) yield* Deferred.await(steerEntered);
@@ -333,8 +385,22 @@ it.effect.each(
         }
         if (timing === "before dispatch") yield* dispatchSteer;
         yield* worker.drain();
+        if (settled !== null) yield* Fiber.join(settled);
         yield* orchestrator.resumeQueuedRuns;
         yield* worker.drain();
+        if (timing === "with unread steer" || timing === "with confirmed steer") {
+          assert.equal(steerCalls, 1);
+          assert.equal(started.length, 1);
+          const final = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(
+            final.turnItems.filter(
+              (item) =>
+                item.type === "system_notice" && item.title === "Follow-up delivery unconfirmed",
+            ).length,
+            timing === "with unread steer" ? 1 : 0,
+          );
+          return;
+        }
         if (timing === "after delivery") {
           assert.equal(steerCalls, 1);
           assert.equal(started.length, 1);
@@ -380,7 +446,10 @@ it.effect.each(
             sizeBytes: 10,
           },
         ]);
-        assert.equal(steerCalls, timing === "during delivery" ? 1 : 0);
+        assert.equal(
+          steerCalls,
+          timing === "during delivery" || timing === "with dropped steer" ? 1 : 0,
+        );
         const final = yield* orchestrator.getThreadProjection(threadId);
         assert.equal(final.messages.filter((message) => message.id === messageId).length, 1);
         assert.equal(

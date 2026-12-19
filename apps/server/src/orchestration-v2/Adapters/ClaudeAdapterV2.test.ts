@@ -2565,10 +2565,13 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           Extract<ProviderAdapterV2Event, { type: "runtime_request.updated" }>
         >();
       const events: Array<ProviderAdapterV2Event> = [];
+      const steerReceipts =
+        yield* Queue.unbounded<Extract<ProviderAdapterV2Event, { type: "steer.updated" }>>();
       yield* runtime.events.pipe(
         Stream.runForEach((event) =>
           Effect.gen(function* () {
             events.push(event);
+            if (event.type === "steer.updated") yield* Queue.offer(steerReceipts, event);
             if (event.type === "runtime_request.updated")
               yield* Queue.offer(runtimeRequestReceipts, event);
             if (event.type === "turn.terminal") {
@@ -2601,6 +2604,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         processQueues,
         offerAndWait,
         offeredMessages,
+        steerReceipts,
         promptUuid,
         promptUuidForAttempt,
         continuationRequests,
@@ -7058,6 +7062,62 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect.each([
+    ["started", "read"],
+    ["discarded", "dropped"],
+    ["refused", "dropped"],
+    ["cancelled", "dropped"],
+  ] as const)(
+    "tracks a live steer by Claude prompt id when its lifecycle is %s",
+    ([state, expected]) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const harness = yield* makeWakeHarness;
+          const attemptId = RunAttemptId.make("attempt-claude-live-steer");
+          const input = makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId,
+            text: "Review.",
+            attachments: [],
+          });
+          yield* harness.runtime.startTurn(input);
+          const messageId = MessageId.make("msg:follow-up");
+          const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+            driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+            nativeTurnId: "turn:" + attemptId,
+          });
+          yield* harness.runtime.steerTurn({
+            threadId: harness.threadId,
+            runId: input.runId,
+            providerThread: harness.providerThread,
+            providerTurnId,
+            message: { ...input.message, messageId, text: "Include tests." },
+          });
+          const pending = yield* Queue.take(harness.steerReceipts);
+          assert.equal(pending.status, "pending");
+          assert.equal(pending.messageId, messageId);
+          const steerUuid = harness.offeredMessages.at(-1)?.uuid;
+          assert.isString(steerUuid);
+          assert.notEqual(steerUuid, harness.promptUuid(0));
+          yield* Queue.offer(
+            harness.sdkMessages,
+            claudeSdkFrame({
+              type: "command_lifecycle",
+              command_uuid: steerUuid,
+              state,
+              uuid: "00000000-0000-4000-8000-000000000790",
+              session_id: WAKE_NATIVE_SESSION,
+            }),
+          );
+          assert.deepStrictEqual(yield* Queue.take(harness.steerReceipts), {
+            ...pending,
+            status: expected,
+          });
+        }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
+      ),
+  );
   it.effect("keeps a started prompt running until its result", () =>
     Effect.scoped(
       Effect.gen(function* () {

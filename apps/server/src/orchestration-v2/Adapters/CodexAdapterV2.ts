@@ -1146,6 +1146,7 @@ function codexErrorInfoCode(value: unknown): string | null {
 }
 
 interface ActiveCodexTurnContext {
+  pendingSteers?: Map<string, Extract<ProviderAdapterV2Event, { type: "steer.updated" }>>;
   latestProviderFailure?: {
     readonly nativeMessage: string;
     readonly failure: OrchestrationV2ProviderFailure;
@@ -4473,6 +4474,18 @@ export function makeCodexAdapterV2(adapterOptions: CodexAdapterV2Options): Provi
           });
         });
 
+        // The request reply only acknowledges buffering. A recorded client id proves delivery.
+        const recordSteer = (
+          context: ActiveCodexTurnContext,
+          clientId: string | null | undefined,
+        ) => {
+          if (clientId == null) return Effect.void;
+          const pending = context.pendingSteers?.get(clientId);
+          if (pending === undefined) return Effect.void;
+          context.pendingSteers?.delete(clientId);
+          return emitProviderEvent({ ...pending, status: "read" });
+        };
+
         yield* client.handleServerNotification("item/started", (payload) =>
           Effect.gen(function* () {
             const context = yield* awaitActiveTurn(payload.turnId);
@@ -4491,6 +4504,7 @@ export function makeCodexAdapterV2(adapterOptions: CodexAdapterV2Options): Provi
             }
 
             if (payload.item.type === "userMessage") {
+              yield* recordSteer(context, payload.item.clientId);
               yield* emitSubagentUserMessage(
                 context,
                 payload.item,
@@ -4643,6 +4657,7 @@ export function makeCodexAdapterV2(adapterOptions: CodexAdapterV2Options): Provi
             }
 
             if (payload.item.type === "userMessage") {
+              yield* recordSteer(context, payload.item.clientId);
               if (yield* emitSubagentUserMessage(context, payload.item)) {
                 return;
               }
@@ -6663,11 +6678,32 @@ export function makeCodexAdapterV2(adapterOptions: CodexAdapterV2Options): Provi
               }
 
               const codexInput = yield* toCodexInput(turnInput);
-              yield* client.request("turn/steer", {
-                expectedTurnId: activeTurn.nativeTurnId,
-                input: codexInput,
-                threadId,
-              });
+              const clientUserMessageId = turnInput.message.messageId;
+              const pending = {
+                type: "steer.updated",
+                driver: CODEX_PROVIDER,
+                threadId: turnInput.threadId,
+                runId: turnInput.runId,
+                messageId: clientUserMessageId,
+                status: "pending",
+              } as const;
+              const pendingSteers = (activeTurn.pendingSteers ??= new Map());
+              pendingSteers.set(clientUserMessageId, pending);
+              yield* emitProviderEvent(pending);
+              yield* client
+                .request("turn/steer", {
+                  clientUserMessageId,
+                  expectedTurnId: activeTurn.nativeTurnId,
+                  input: codexInput,
+                  threadId,
+                })
+                .pipe(
+                  Effect.onError(() =>
+                    Effect.sync(() => {
+                      pendingSteers.delete(clientUserMessageId);
+                    }),
+                  ),
+                );
             }).pipe(
               Effect.mapError(
                 (cause) =>

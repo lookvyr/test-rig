@@ -3013,6 +3013,11 @@ interface ActiveClaudeTurnContext {
   // Set on turns that offered a prompt. Claude runs a wake turn it queued
   // for background work before the next prompt's turn, and only the
   // prompt's turn echoes this uuid (see handleSdkMessage).
+  readonly pendingSteers: Map<
+    string,
+    Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "steer.updated" }>
+  >;
+  steersClosed?: boolean;
   readonly promptUuid: string | null;
   promptEcho: "pending" | "confirmed";
   // Claude acknowledged starting the prompt (command_lifecycle "started").
@@ -6280,6 +6285,7 @@ export function makeClaudeAdapterV2(
           readonly threadDisposition?: "reusable" | "broken";
           readonly result?: SDKResultMessage;
         }) {
+          input.context.steersClosed = true;
           yield* reasoningDeltas.flushTurn(input.context.nativeTurnId);
           if (input.context.compaction?.status === "running") {
             const reason = input.result?.subtype === "success" ? input.result.result.trim() : "";
@@ -8384,6 +8390,33 @@ export function makeClaudeAdapterV2(
           const context = yield* Ref.get(activeTurn);
           const liveQuery = yield* Ref.get(queryContext);
           if (
+            context !== null &&
+            context.pendingSteers.size > 0 &&
+            liveQuery?.query === input.query
+          ) {
+            const lifecycle = claudePromptLifecycle(message);
+            const echoed =
+              lifecycle === null
+                ? claudeEchoedPromptUuids(message)
+                : lifecycle.state === "started"
+                  ? [lifecycle.uuid]
+                  : [];
+            for (const uuid of echoed) {
+              const steer = context.pendingSteers.get(uuid);
+              if (steer === undefined) continue;
+              context.pendingSteers.delete(uuid);
+              yield* emitProviderEvent({ ...steer, status: "read" });
+            }
+            // A completion without a started event is ambiguous. Retry only explicit discards.
+            if (lifecycle && ["cancelled", "discarded", "refused"].includes(lifecycle.state)) {
+              const steer = context.pendingSteers.get(lifecycle.uuid);
+              if (steer) {
+                context.pendingSteers.delete(lifecycle.uuid);
+                yield* emitProviderEvent({ ...steer, status: "dropped" });
+              }
+            }
+          }
+          if (
             context === null ||
             context.promptUuid === null ||
             context.promptEcho === "confirmed" ||
@@ -9206,6 +9239,7 @@ export function makeClaudeAdapterV2(
               subagentsByToolUseId: new Map(),
               subagentNodesByTaskId: new Map(),
               promptUuid,
+              pendingSteers: new Map(),
               promptEcho: isClaudeProviderContinuationTurn(turnInput) ? "confirmed" : "pending",
               promptStarted: false,
               gatedFramesBeforeEcho: 0,
@@ -9505,7 +9539,9 @@ export function makeClaudeAdapterV2(
                 detail: `Claude provider turn ${turnInput.providerTurnId} is not the active turn.`,
               });
             }
+            const steerUuid = NodeCrypto.randomUUID();
             const userMessage = yield* makeClaudeUserMessageWithAttachments({
+              uuid: steerUuid,
               text: applyClaudePromptEffortPrefix(
                 turnInput.message.text,
                 compileClaudeModelSelection(currentTurn.input.modelSelection, modelCatalog)
@@ -9523,19 +9559,36 @@ export function makeClaudeAdapterV2(
             // the steer fails and the orchestrator starts the follow-up turn.
             if (
               (yield* Ref.get(activeTurn))?.providerTurnId !== turnInput.providerTurnId ||
-              (yield* Ref.get(queryContext)) !== existing
+              (yield* Ref.get(queryContext)) !== existing ||
+              currentTurn.steersClosed
             ) {
               return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                 driver: CLAUDE_PROVIDER,
                 detail: `Claude provider turn ${turnInput.providerTurnId} ended before the steer was sent.`,
               });
             }
+            const pending = {
+              type: "steer.updated",
+              driver: CLAUDE_PROVIDER,
+              threadId: turnInput.threadId,
+              runId: turnInput.runId,
+              messageId: turnInput.message.messageId,
+              status: "pending",
+            } as const;
+            currentTurn.pendingSteers.set(steerUuid, pending);
+            yield* emitProviderEvent(pending);
             yield* Ref.update(steeredTurns, (current) => {
               const next = new Set(current);
               next.add(turnInput.providerTurnId);
               return next;
             });
-            yield* existing.query.offer(userMessage);
+            yield* existing.query.offer(userMessage).pipe(
+              Effect.onError(() =>
+                Effect.sync(() => {
+                  currentTurn.pendingSteers.delete(steerUuid);
+                }),
+              ),
+            );
           },
           (effect, turnInput) =>
             effect.pipe(

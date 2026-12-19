@@ -1346,6 +1346,25 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
 });
 export type OrchestrationV2RuntimeRequest = typeof OrchestrationV2RuntimeRequest.Type;
 
+/** Only provider questions that are still blocking a live turn. */
+export function liveQuestionRequestIds(projection: {
+  readonly runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>;
+  readonly providerTurns: ReadonlyArray<Pick<OrchestrationV2ProviderTurn, "id" | "status">>;
+}): Array<RuntimeRequestId> {
+  const running = new Set(
+    projection.providerTurns.flatMap((turn) => (turn.status === "running" ? [turn.id] : [])),
+  );
+  return projection.runtimeRequests.flatMap((request) =>
+    request.status === "pending" &&
+    request.kind === "user_input" &&
+    request.responseCapability.type === "live" &&
+    request.providerTurnId !== null &&
+    running.has(request.providerTurnId)
+      ? [request.id]
+      : [],
+  );
+}
+
 const SubagentNotificationSource = Schema.Struct({
   kind: Schema.Literal("subagent"),
   /** The subagent's own thread, when the notification reports one subagent. */
@@ -1712,6 +1731,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
     /** The message started a new provider session without the earlier context. */
     freshContext: OrchestrationV2Run.fields.freshContext,
     inputIntent: OrchestrationV2UserMessageInputIntent,
+    /** Explicit provider receipt. Dispatch alone does not prove a live follow-up was read. */
+    steerDelivery: Schema.optional(Schema.Literals(["pending", "read", "dropped", "interrupted"])),
     text: Schema.String,
     context: Schema.optional(OrchestrationMessageContext),
     attachments: Schema.Array(ChatAttachment),
@@ -2616,6 +2637,8 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     /** The message started a new provider session without the earlier context. */
     freshContext: OrchestrationV2Run.fields.freshContext,
     inputIntent: OrchestrationV2UserMessageInputIntent,
+    /** Explicit provider receipt. Dispatch alone does not prove a live follow-up was read. */
+    steerDelivery: Schema.optional(Schema.Literals(["pending", "read", "dropped", "interrupted"])),
     text: Schema.String,
     context: Schema.optional(OrchestrationMessageContext),
     attachments: Schema.Array(ChatAttachment),

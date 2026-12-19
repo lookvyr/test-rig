@@ -152,6 +152,7 @@ export interface ThreadManagementSendResult {
   /** Null for queued sends: the user turn item materializes when the queued turn starts. */
   readonly turnItem: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }> | null;
   readonly delivery: "started" | "queued" | "steered" | "restarted";
+  readonly read?: boolean;
 }
 
 export interface ThreadManagementWaitInput {
@@ -364,6 +365,8 @@ export interface ThreadManagementServiceShape {
     readonly threadId: ThreadId;
     readonly itemId: TurnItemId;
   }) => Effect.Effect<OrchestrationV2GetTurnItemResult, Orchestrator.OrchestratorV2Error>;
+  readonly hasUnreadSteer: Orchestrator.OrchestratorV2["Service"]["hasUnreadSteer"];
+  readonly awaitActiveSteerDelivery: Orchestrator.OrchestratorV2["Service"]["awaitActiveSteerDelivery"];
   readonly getThreadRecords: Orchestrator.OrchestratorV2["Service"]["getThreadRecords"];
   readonly getThreadProjection: (
     threadId: ThreadId,
@@ -788,7 +791,11 @@ const make = Effect.gen(function* () {
               };
             }
 
-            return yield* orchestrator.dispatch({ ...command, dispatchMode });
+            return yield* orchestrator.dispatch({
+              ...command,
+              dispatchMode,
+              ...(mode === "auto" ? { deliveryIntent: "auto" as const } : {}),
+            });
           });
       const projection = yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
         messageIds: [input.messageId],
@@ -828,7 +835,15 @@ const make = Effect.gen(function* () {
             : input.mode === "restart"
               ? "restarted"
               : "steered";
-      return { dispatch, projection, message, run, turnItem, delivery };
+      return {
+        dispatch,
+        projection,
+        message,
+        run,
+        turnItem,
+        delivery,
+        ...(delivery === "steered" ? { read: turnItem?.steerDelivery === "read" } : {}),
+      };
     });
 
   const submitRunOutput: ThreadManagementServiceShape["submitRunOutput"] = Effect.fn(
@@ -1347,6 +1362,8 @@ const make = Effect.gen(function* () {
         Effect.andThen(orchestrator.getTurnItem(input)),
         Effect.map((item) => ({ item: item === null ? null : projectTurnItemForDetail(item) })),
       ),
+    hasUnreadSteer: orchestrator.hasUnreadSteer,
+    awaitActiveSteerDelivery: orchestrator.awaitActiveSteerDelivery,
     getThreadRecords: (threadId, fields, filter) =>
       ensureProjectionTranscript(threadId).pipe(
         Effect.andThen(orchestrator.getThreadRecords(threadId, fields, filter)),

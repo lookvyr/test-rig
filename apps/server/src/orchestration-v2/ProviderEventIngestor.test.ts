@@ -586,6 +586,80 @@ layer("ProviderEventIngestorV2", (it) => {
       }),
   );
 
+  it.effect("steer receipts apply only to the matching turn and cannot regress after a read", () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const ids = yield* IdAllocator.IdAllocatorV2;
+      const threadEvent = yield* threadCreatedEvent(now);
+      const threadId = threadEvent.threadId;
+      const runId = RunId.make("run:steer");
+      const messageId = MessageId.make("msg:steer");
+      const itemId = ids.derive.userTurnItem({ messageId });
+      const providerSessionId = yield* ids.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      const context = {
+        threadId,
+        runId,
+        providerSessionId,
+        providerInstanceId: modelSelection.instanceId,
+      };
+      const item = {
+        id: itemId,
+        threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 100,
+        status: "completed",
+        title: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "user_message",
+        messageId,
+        inputIntent: "steer",
+        text: "Hold the release",
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "mcp",
+      } satisfies OrchestrationV2TurnItem;
+      yield* eventSink.write({ events: [threadEvent] });
+      yield* ingestor.ingestNormalized({
+        ...context,
+        event: { type: "turn_item.updated", driver: CODEX_DRIVER, turnItem: item },
+      });
+      const ingest = (status: "pending" | "read" | "dropped", target = runId) =>
+        ingestor.ingestNormalized({
+          ...context,
+          event: {
+            type: "steer.updated",
+            driver: CODEX_DRIVER,
+            threadId,
+            runId: target,
+            messageId,
+            status,
+          },
+        });
+      assert.lengthOf(yield* ingest("read", RunId.make("run:old")), 0);
+      assert.lengthOf(yield* ingest("pending"), 1);
+      assert.equal((yield* projections.getTurnItem({ threadId, itemId }))?.status, "pending");
+      assert.lengthOf(yield* ingest("read"), 1);
+      assert.lengthOf(yield* ingest("pending"), 0);
+      assert.lengthOf(yield* ingest("dropped"), 0);
+      const read = yield* projections.getTurnItem({ threadId, itemId });
+      assert.equal(read?.type === "user_message" && read.steerDelivery, "read");
+      assert.equal(read?.status, "completed");
+    }),
+  );
+
   it.effect("persists an interrupted run's inherited terminal through the live run router", () =>
     Effect.gen(function* () {
       const now = yield* DateTime.now;

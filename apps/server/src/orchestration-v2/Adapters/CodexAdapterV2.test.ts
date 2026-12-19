@@ -2721,6 +2721,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               params: {
                 expectedTurnId: nativeTurnId,
                 input: [{ type: "text", text: "then $ship it" }],
+                clientUserMessageId: "message-skill-sigil-steer",
                 threadId: nativeThreadId,
               },
             },
@@ -2730,9 +2731,32 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             label: "turn/steer",
             frame: { id: 4, result: { turnId: nativeTurnId } },
           },
+          {
+            type: "emit_inbound",
+            label: "recorded steer",
+            frame: {
+              method: "item/started",
+              params: {
+                threadId: nativeThreadId,
+                turnId: nativeTurnId,
+                startedAtMs: 1782622445000,
+                item: {
+                  type: "userMessage",
+                  id: "recorded-steer",
+                  clientId: "message-skill-sigil-steer",
+                  content: [{ type: "text", text: "then $ship it", text_elements: [] }],
+                },
+              },
+            },
+          },
         ],
       });
-      const harness = yield* makeCodexReplayHarness(transcript);
+      const received = yield* Deferred.make<void>();
+      const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+        event.type === "steer.updated" && event.status === "read"
+          ? Deferred.succeed(received, undefined)
+          : Effect.void,
+      );
       const turnInput = makeCodexTestTurnInput({
         threadId: harness.threadId,
         providerThread: harness.providerThread,
@@ -2755,6 +2779,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           text: "then £ship it",
         },
       });
+      yield* Deferred.await(received);
+      assert.deepStrictEqual(
+        harness.events.flatMap((event) => (event.type === "steer.updated" ? [event.status] : [])),
+        ["pending", "read"],
+      );
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
   );
 

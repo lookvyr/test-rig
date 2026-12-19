@@ -473,6 +473,41 @@ export const layer: Layer.Layer<
                 nodeId: input.event.message.nodeId,
               }),
             ];
+          case "steer.updated": {
+            const receipt = input.event;
+            const item = yield* projections.getTurnItem({
+              threadId: receipt.threadId,
+              itemId: idAllocator.derive.userTurnItem({ messageId: receipt.messageId }),
+            });
+            // A late or repeated acknowledgement must never alter a replacement or stopped turn.
+            if (
+              item?.type !== "user_message" ||
+              item.runId !== receipt.runId ||
+              (item.inputIntent !== "steer" && item.inputIntent !== "promoted_queued_to_steer") ||
+              item.status === "cancelled" ||
+              item.steerDelivery === "read" ||
+              item.steerDelivery === receipt.status ||
+              (item.steerDelivery === "dropped" && receipt.status === "pending")
+            )
+              return [];
+            const occurredAt = yield* DateTime.now;
+            return [
+              yield* makeDomainEvent(input, {
+                type: "turn-item.updated",
+                threadId: item.threadId,
+                runId: item.runId,
+                nodeId: item.nodeId,
+                occurredAt,
+                payload: {
+                  ...item,
+                  steerDelivery: receipt.status,
+                  status: receipt.status === "read" ? "completed" : "pending",
+                  completedAt: receipt.status === "read" ? occurredAt : null,
+                  updatedAt: occurredAt,
+                },
+              }),
+            ];
+          }
           case "turn_item.updated":
             return [
               yield* makeDomainEvent(input, {
