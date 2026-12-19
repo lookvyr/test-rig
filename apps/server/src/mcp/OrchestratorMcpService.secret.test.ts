@@ -46,8 +46,10 @@ const request = {
 };
 const files = { account: "/private/a", key: "/private/b" };
 const serviceWith = (
-  outcome: "saved" | "declined" | "restart" | "pending",
+  outcome: "saved" | "declined" | "restart" | "pending" | "cancelled",
   commands: Array<OrchestrationV2ServerCommand>,
+  waitForSteer: (id: ThreadId) => Effect.Effect<void> = () =>
+    Effect.die("Unexpected steering wait"),
 ) => {
   const runId = RunId.make("run:request");
   const nodeId = NodeId.make("node:initial");
@@ -66,6 +68,7 @@ const serviceWith = (
         Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          awaitActiveSteerDelivery: waitForSteer,
           getThreadRecords: () =>
             Effect.sync(() => {
               const command = commands[0];
@@ -171,5 +174,38 @@ it.effect.each(["timeout", "interruption"] as const)("a %s closes a private wait
     }).pipe(Effect.provide(serviceWith("pending", commands)));
     assert.lengthOf(commands, 2);
     assert.deepInclude(commands[1], { secretStatus: "cancelled" });
+  }),
+);
+
+it.effect("a manual steer can take at most 500 ms to release a cancelled card", () =>
+  Effect.gen(function* () {
+    const commands: Array<OrchestrationV2ServerCommand> = [];
+    const waitingOn: ThreadId[] = [];
+    let returned = false;
+    yield* Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const waiting = yield* service.requestSecret(scope, request).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            returned = true;
+          }),
+        ),
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust("499 millis");
+      assert.deepEqual(waitingOn, [threadId]);
+      assert.isFalse(returned);
+      yield* TestClock.adjust("1 millis");
+      assert.equal((yield* Fiber.join(waiting)).status, "cancelled");
+      assert.isTrue(returned);
+    }).pipe(
+      Effect.provide(
+        serviceWith("cancelled", commands, (id) => {
+          waitingOn.push(id);
+          return Effect.never;
+        }),
+      ),
+    );
+    assert.lengthOf(commands, 1);
   }),
 );

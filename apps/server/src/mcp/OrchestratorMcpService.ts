@@ -136,6 +136,7 @@ const MAX_WAIT_TIMEOUT_MS = 45 * 1_000;
 // The user answers a secret card by hand, so it waits longer than a task wait.
 const DEFAULT_SECRET_REQUEST_TIMEOUT_MS = 10 * 60 * 1_000;
 const MAX_SECRET_REQUEST_TIMEOUT_MS = 60 * 60 * 1_000;
+const SECRET_REQUEST_STEER_DELIVERY_WAIT_MS = 500;
 // Lifecycle events and blocking questions can end a wait; transcript output cannot.
 const TASK_WAKE_EVENTS = [
   { thread: "parent", eventType: "subagent.updated" },
@@ -2417,7 +2418,9 @@ const make = Effect.gen(function* () {
               return "cancelled" as const;
             }
             if (item?.type === "secret_request" && item.secretStatus !== "pending") {
-              return item.secretStatus;
+              return item.secretStatus === "cancelled"
+                ? ("cancelled_in_run" as const)
+                : item.secretStatus;
             }
             yield* Effect.sleep(Duration.millis(500));
           }
@@ -2438,9 +2441,18 @@ const make = Effect.gen(function* () {
           (_receipt, exit) =>
             Exit.isSuccess(exit) && Option.isSome(exit.value) ? Effect.void : closeCard,
         );
+        // Give a manual steer time to reach the active turn before its tool
+        // returns. Some providers cannot accept the steer until the tool exits.
+        if (Option.isSome(answered) && answered.value === "cancelled_in_run") {
+          yield* threadManagement
+            .awaitActiveSteerDelivery(threadId)
+            .pipe(Effect.timeoutOption(Duration.millis(SECRET_REQUEST_STEER_DELIVERY_WAIT_MS)));
+        }
         // An answer that raced the timeout still wins: the card is answered once.
         const status = Option.isSome(answered)
-          ? answered.value
+          ? answered.value === "cancelled_in_run"
+            ? ("cancelled" as const)
+            : answered.value
           : yield* threadManagement
               .getThreadRecords(threadId, ["turnItems"], {
                 turnItemTypes: ["secret_request"],
