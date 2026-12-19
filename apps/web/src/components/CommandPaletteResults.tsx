@@ -1,7 +1,7 @@
 import { type ResolvedKeybindingsConfig } from "@t3tools/contracts";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { ChevronRightIcon } from "lucide-react";
-import { type SearchMatchHint, splitSearchText } from "@t3tools/shared/paletteSearch";
+import { SearchMatchHintLine, ThreadContentMatch } from "./SearchResultText";
 import { type RefObject, useCallback, useState } from "react";
 import { cn } from "~/lib/utils";
 import { shortcutLabelForCommand } from "../keybindings";
@@ -22,44 +22,6 @@ import {
   CommandShortcut,
 } from "./ui/command";
 
-function HighlightedSearchText(props: { text: string; query: string }) {
-  const fold = (text: string) => text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
-  const tokens = props.query.match(/[\p{L}\p{N}]+/gu)?.map(fold) ?? [];
-  return [...props.text.matchAll(/[\p{L}\p{N}\p{M}]+|[^\p{L}\p{N}\p{M}]+/gu)].map((part) => {
-    const text = part[0];
-    return tokens.some(
-      (token) =>
-        fold(text).startsWith(token) ||
-        (Array.from(token).length >= 4 && fold(text).includes(token)),
-    ) ? (
-      <mark className="bg-transparent font-semibold text-foreground" key={part.index}>
-        {text}
-      </mark>
-    ) : (
-      text
-    );
-  });
-}
-
-/** Why a row matched when its title does not show it: the field and its match. */
-function SearchMatchHintLine(props: { hint: SearchMatchHint }) {
-  const { hint } = props;
-  return (
-    <span className="truncate text-xs text-muted-foreground/85">
-      <span className="text-muted-foreground/70">{hint.label}:</span>{" "}
-      {splitSearchText(hint.text, hint.ranges).map((part) =>
-        part.highlighted ? (
-          <mark className="bg-transparent font-semibold text-foreground" key={part.start}>
-            {part.text}
-          </mark>
-        ) : (
-          part.text
-        ),
-      )}
-    </span>
-  );
-}
-
 /**
  * Project and environment for a thread row whose second line shows a match
  * hint instead of its description, so similar rows can still be told apart.
@@ -78,19 +40,6 @@ function ThreadRowContext(props: { item: CommandPaletteActionItem | CommandPalet
   ) : null;
 }
 
-function ThreadContentMatch(props: {
-  match: NonNullable<CommandPaletteActionItem["threadContentMatch"]>;
-}) {
-  const isUser = props.match.source === "user";
-  return (
-    <span className="truncate text-xs text-muted-foreground/85">
-      <span className={isUser ? "text-blue-400" : "text-emerald-400"}>
-        {isUser ? "You:" : "Agent:"}
-      </span>{" "}
-      <HighlightedSearchText text={props.match.snippet} query={props.match.query} />
-    </span>
-  );
-}
 import { getVirtualizedScrollFadeClassName } from "./ui/scroll-area";
 
 interface CommandPaletteResultsProps {

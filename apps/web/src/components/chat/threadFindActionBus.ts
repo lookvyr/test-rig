@@ -1,3 +1,5 @@
+import { messagePhrase } from "@t3tools/shared/paletteSearch";
+
 const THREAD_FIND_QUERY_EVENT = "test-rig:thread-find-query";
 const PENDING_FIND_MS = 30_000;
 
@@ -26,11 +28,13 @@ export function subscribeThreadFindQuery(listener: () => void): () => void {
   return () => window.removeEventListener(THREAD_FIND_QUERY_EVENT, listener);
 }
 
-/** Find uses literal rendered text, so choose a matching word as spelled in the snippet. */
+/** Reveal the full phrase when contiguous. For split words use a literal word from the snippet. */
 export function findForMessageMatch(
   match: { readonly snippet: string; readonly messageId?: string },
   query: string,
 ): ThreadFindQuery {
+  const phrase = messagePhrase(query)?.exec(match.snippet)?.[0];
+  if (phrase) return { query: phrase, ...(match.messageId ? { messageId: match.messageId } : {}) };
   const fold = (text: string) => text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
   const tokens = query.match(/[\p{L}\p{N}]+/gu) ?? [];
   const words = match.snippet.match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
