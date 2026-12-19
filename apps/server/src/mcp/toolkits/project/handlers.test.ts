@@ -53,7 +53,7 @@ it.effect("attributes a launched thread's first message to the calling thread", 
       activeRunId: "active-run",
       archivedAt: null,
       deletedAt: null,
-    } as OrchestrationV2ThreadShell;
+    } as unknown as OrchestrationV2ThreadShell;
     let launch: ThreadLaunch.ThreadLaunchInput | undefined;
     const dependencies = Layer.mergeAll(
       NodeCrypto.layer,
