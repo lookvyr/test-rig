@@ -1,9 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
+import { ContextMenuItemSchema } from "@t3tools/contracts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import type * as Electron from "electron";
 import { beforeEach, vi } from "vite-plus/test";
 
@@ -26,6 +28,8 @@ vi.mock("electron", () => ({
 }));
 
 import * as ElectronMenu from "./ElectronMenu.ts";
+
+const decodeMenu = Schema.decodeUnknownSync(Schema.Array(ContextMenuItemSchema));
 
 const TestLayer = ElectronMenu.layer.pipe(
   Layer.provide(Layer.succeed(HostProcessPlatform, "linux")),
@@ -110,6 +114,52 @@ describe("ElectronMenu", () => {
         enabled: true,
         click: buildFromTemplateMock.mock.calls[0]?.[0][0].click,
       });
+    }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect("keeps grouped rows, shortcut text and nested checkmarks through IPC", () =>
+    Effect.gen(function* () {
+      buildFromTemplateMock.mockImplementation(() => ({
+        popup: (options: Electron.PopupOptions) => options.callback?.(),
+      }));
+      const electronMenu = yield* ElectronMenu.ElectronMenu;
+      yield* electronMenu.showContextMenu({
+        window: makeWindow(),
+        items: decodeMenu([
+          { id: "find", label: "Find", detail: "Ctrl+F", separatorBefore: true },
+          {
+            id: "options",
+            label: "A & B",
+            separatorBefore: true,
+            children: [
+              { id: "on", label: "Follow settings", checked: true },
+              { id: "off", label: "Never", checked: false },
+            ],
+          },
+          { id: "archive", label: "Archive", disabled: true, separatorBefore: true },
+          { id: "delete", label: "Delete", destructive: true },
+        ]),
+        position: Option.none(),
+      });
+      const template: Electron.MenuItemConstructorOptions[] =
+        buildFromTemplateMock.mock.calls[0]?.[0];
+      assert.deepEqual(
+        template.map((row) => row.label ?? row.type),
+        ["Find (Ctrl+F)", "separator", "A && B", "separator", "Archive", "Delete"],
+      );
+      assert.isUndefined(template[0]?.accelerator);
+      assert.isFalse(template[4]?.enabled);
+      const submenu = template[2]?.submenu;
+      assert.isTrue(Array.isArray(submenu));
+      if (Array.isArray(submenu)) {
+        assert.deepEqual(
+          submenu.map((row) => [row.type, row.checked]),
+          [
+            ["checkbox", true],
+            ["checkbox", false],
+          ],
+        );
+      }
     }).pipe(Effect.provide(TestLayer)),
   );
 

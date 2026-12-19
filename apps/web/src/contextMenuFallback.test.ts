@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { showContextMenuFallback } from "./contextMenuFallback";
+import {
+  dismissContextMenu,
+  isContextMenuOpen,
+  showContextMenuFallback,
+} from "./contextMenuFallback";
 
 type FakeListener = (event: FakeDomEvent) => void;
 
@@ -37,6 +41,20 @@ class FakeElement {
   setAttribute(name: string, value: string) {
     this.dataset[name] = value;
   }
+
+  getAttribute(name: string) {
+    return this.dataset[name] ?? null;
+  }
+
+  matches() {
+    return false;
+  }
+
+  click() {
+    this.dispatchEvent(new FakeDomEvent("click"));
+  }
+
+  scrollIntoView() {}
 
   focus() {
     (document as unknown as FakeDocument).activeElement = this;
@@ -186,6 +204,8 @@ beforeEach(() => {
   vi.stubGlobal("window", {
     innerWidth: 1280,
     innerHeight: 800,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
   });
   vi.stubGlobal("requestAnimationFrame", (callback: (time: number) => void) => {
     callback(0);
@@ -210,10 +230,106 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  dismissContextMenu();
   vi.unstubAllGlobals();
 });
 
 describe("showContextMenuFallback", () => {
+  const nested = [
+    { id: "header", label: "Thread", header: true },
+    { id: "disabled", label: "Unavailable", disabled: true },
+    { id: "pin", label: "Pin", detail: "Ctrl+P" },
+    {
+      id: "copy",
+      label: "Copy",
+      children: [
+        { id: "missing", label: "Unavailable", disabled: true },
+        { id: "path", label: "Path" },
+        { id: "branch", label: "Branch" },
+      ],
+    },
+    { id: "delete", label: "Delete" },
+  ];
+  const press = (key: string) => {
+    const event = new FakeDomEvent("keydown", { key });
+    (document as unknown as FakeDocument).dispatchEvent(event);
+    return event;
+  };
+
+  it("captures typing, skips disabled rows, wraps and restores focus one level at a time", async () => {
+    const doc = document as unknown as FakeDocument;
+    const input = doc.body.appendChild(doc.createElement("input"));
+    input.focus();
+    const result = showContextMenuFallback(nested);
+    expect(doc.activeElement?.getAttribute("role")).toBe("menu");
+    expect(press("x").defaultPrevented).toBe(true);
+    press("ArrowDown");
+    expect(doc.activeElement?.getAttribute("aria-label")).toBe("Pin, Ctrl+P");
+    press("ArrowUp");
+    expect(doc.activeElement).toBe(findButton("Delete"));
+    press("Home");
+    press("ArrowDown");
+    press("ArrowRight");
+    expect(doc.activeElement).toBe(findButton("Path"));
+    press("ArrowLeft");
+    expect(doc.activeElement).toBe(findButton("Copy"));
+    press(" ");
+    press("End");
+    expect(doc.activeElement).toBe(findButton("Branch"));
+    press("Escape");
+    expect(doc.activeElement).toBe(findButton("Copy"));
+    expect(isContextMenuOpen()).toBe(true);
+    press("Escape");
+    expect(doc.activeElement).toBe(input);
+    await expect(result).resolves.toBeNull();
+  });
+
+  it("selects a nested leaf before the first animation frame and leaves no prior menu", async () => {
+    vi.stubGlobal("requestAnimationFrame", vi.fn());
+    const first = showContextMenuFallback(nested);
+    const second = showContextMenuFallback(nested);
+    press("End");
+    press("ArrowUp");
+    press("Enter");
+    press("ArrowDown");
+    press("Enter");
+    await expect(first).resolves.toBeNull();
+    await expect(second).resolves.toBe("branch");
+    expect(isContextMenuOpen()).toBe(false);
+  });
+
+  it("keeps a left-opening submenu during diagonal travel across an adjacent action", async () => {
+    const doc = document as unknown as FakeDocument;
+    const result = showContextMenuFallback(nested, { x: 1230, y: 50 });
+    const copy = findButton("Copy")!;
+    copy.style.left = "1100";
+    copy.style.top = "80";
+    copy.dispatchEvent(new FakeDomEvent("mouseenter"));
+    const childMenu = doc.body.children.at(-1)!;
+    expect(childMenu.getBoundingClientRect().right).toBeLessThan(1100);
+    copy.dispatchEvent(new FakeDomEvent("mouseleave", { clientX: 1200, clientY: 108 }));
+    findButton("Delete")?.dispatchEvent(new FakeDomEvent("mouseenter"));
+    doc.dispatchEvent(new FakeDomEvent("mousemove", { clientX: 1150, clientY: 124 }));
+    const branch = findButton("Branch");
+    expect(branch).toBeDefined();
+    branch?.dispatchEvent(new FakeDomEvent("mouseenter"));
+    branch?.click();
+    await expect(result).resolves.toBe("branch");
+  });
+
+  it("closes a submenu when the pointer turns away from it", async () => {
+    const doc = document as unknown as FakeDocument;
+    const result = showContextMenuFallback(nested);
+    const copy = findButton("Copy")!;
+    copy.dispatchEvent(new FakeDomEvent("mouseenter"));
+    copy.dispatchEvent(new FakeDomEvent("mouseleave", { clientX: 80, clientY: 28 }));
+    findButton("Delete")?.dispatchEvent(new FakeDomEvent("mouseenter"));
+    doc.dispatchEvent(new FakeDomEvent("mousemove", { clientX: 40, clientY: 40 }));
+    expect(findButton("Branch")).toBeUndefined();
+    press("Escape");
+    await expect(result).resolves.toBeNull();
+  });
+
   it("resolves a clicked flat menu item", async () => {
     const selectionPromise = showContextMenuFallback([
       { id: "rename", label: "Rename" },
