@@ -69,9 +69,11 @@ windows.
 
 ## Agent inspection, screenshots, and recordings
 
-The agent cursor shows where the agent is interacting with the page, without
-control badges. Clicking or typing in the browser does not interrupt agent
-actions. Use the chat’s Stop control when you want to stop the agent.
+The agent cursor shows where the agent is interacting with the page. In a
+streamed tab, the bar above the page shows who has control. Choose **Take
+control** to interact and **Release control** to hand the page back. The agent
+can still inspect the tab while you have control. Use the chat’s Stop button to
+stop the agent itself.
 
 Agents use the integrated browser when you ask for browser work, such as
 checking a page or a flow. They don't open it on their own to check an edit, and
@@ -111,10 +113,16 @@ browser profile's saved logins, or the profile the agent picks; choose the
 Incognito profile for a tab with no saved data. Agents need no open window either
 way.
 
-You can click and type in a page while an agent works on it; nobody takes
-exclusive control. In a streamed tab, your input and the agent's actions run in
-order, and the agent takes a fresh snapshot of the page after you interact. Use
-the chat's Stop control when you want the agent to stop.
+Opening a streamed agent tab lets you watch without interrupting it. When you
+take control, the current action can finish. Test Rig drops queued actions and
+expires old element references. The agent needs a fresh snapshot after you
+release control. Disconnecting also releases the tab. A read-only connection
+can watch but cannot take control or answer prompts.
+
+If a site displays an HTTP sign-in prompt, take control and enter your username
+and password in the browser panel. Test Rig sends them directly to Chromium.
+The agent can dismiss that specific challenge but cannot submit credentials.
+Native desktop tabs keep their own sign-in handling.
 
 ## Local servers
 

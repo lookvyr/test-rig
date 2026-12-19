@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { createPreviewStreamClient, type PreviewStreamControl } from "./serverBrowserStream.ts";
+import {
+  createPreviewStreamClient,
+  previewStreamControlLabel,
+  type PreviewStreamControl,
+} from "./serverBrowserStream.ts";
 
 class FakeSocket extends EventTarget {
   static readonly OPEN = 1;
@@ -58,10 +62,65 @@ describe("preview stream control", () => {
   };
   const agent: PreviewStreamControl = {
     canOperate: true,
-    controller: "unclaimed",
+    controller: "agent",
     generation: 1,
     dialog: null,
   };
+
+  it("lets an operator request a handoff, waits for confirmation and respects another viewer", () => {
+    const { client, socket } = connect();
+    expect(client.send({ type: "takeControl" })).toBe(false);
+    socket.control(agent);
+    expect(previewStreamControlLabel(agent)).toBe("Agent has control");
+    expect(client.send({ type: "takeControl" })).toBe(true);
+    expect(client.send({ type: "text", text: "early" })).toBe(false);
+    socket.control({ ...agent, controller: "you", generation: 2 });
+    expect(client.send({ type: "releaseControl" })).toBe(true);
+    socket.control({ ...agent, controller: "another-viewer", generation: 3 });
+    expect(client.send({ type: "takeControl" })).toBe(false);
+    expect(client.send({ type: "releaseControl" })).toBe(false);
+    socket.control({ ...agent, canOperate: false });
+    expect(client.send({ type: "takeControl" })).toBe(false);
+    expect(socket.sent).toEqual(['{"type":"takeControl"}', '{"type":"releaseControl"}']);
+    client.stop();
+  });
+
+  it("resizes frames on the same socket, including for watchers, without granting page control", () => {
+    const { client, socket } = connect();
+    socket.control(agent);
+    expect(client.setFrameCap(1200, 900)).toBe(false);
+    socket.message(JSON.stringify({ type: "frameCapSupported" }));
+    socket.control({ ...agent, canOperate: false });
+    expect(client.setFrameCap(1600, 1200)).toBe(true);
+    expect(client.setFrameCap(1600, 1200)).toBe(true);
+    expect(client.send({ type: "resize", width: 1600, height: 1200 })).toBe(false);
+    expect(socket.sent).toEqual(['{"type":"frameCap","maxWidth":1600,"maxHeight":1200}']);
+    expect(FakeSocket.current).toBe(socket);
+    client.stop();
+  });
+
+  it("requires matching dialog metadata before exposing a sign-in challenge", () => {
+    const { client, socket, onControl } = connect();
+    const dialog = {
+      type: "auth",
+      message: "Sign in",
+      defaultValue: "",
+      dialogId: "dialog-1",
+      authChallengeId: "challenge-1",
+    };
+    socket.message(
+      JSON.stringify({
+        type: "control",
+        ...agent,
+        controller: "you",
+        dialog: { ...dialog, authChallengeId: 5 },
+      }),
+    );
+    expect(onControl).not.toHaveBeenCalled();
+    socket.control({ ...agent, controller: "you", dialog });
+    expect(onControl).toHaveBeenCalledExactlyOnceWith({ ...agent, controller: "you", dialog });
+    client.stop();
+  });
 
   it("does not grant control from malformed dialog metadata", () => {
     const { client, socket, onControl } = connect();

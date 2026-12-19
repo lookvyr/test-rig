@@ -75,6 +75,7 @@ it.effect.each([
       : [AuthOrchestrationReadScope];
     const auth = makeAuth(scopes);
     const inputs: unknown[] = [];
+    const caps: Array<[number, number]> = [];
     const attachments: Parameters<ServerBrowser.ServerBrowser["Service"]["attachViewer"]>[0][] = [];
     const acked = Promise.withResolvers<void>();
     const frame = new Uint8Array([255, 216, 255, 217]);
@@ -96,6 +97,7 @@ it.effect.each([
           attachments.push(input);
           return {
             output,
+            setFrameCap: (width, height) => Effect.sync(() => void caps.push([width, height])),
             input: (message) => Effect.sync(() => void inputs.push(message)),
           };
         }),
@@ -127,6 +129,8 @@ it.effect.each([
         return;
       }
       frames.push(new Uint8Array(event.data as ArrayBuffer));
+      socket.send(JSON.stringify({ type: "frameCap", maxWidth: 1000000, maxHeight: 1000000 }));
+      socket.send(JSON.stringify({ type: "frameCap", maxWidth: -1, maxHeight: 0 }));
       for (const message of mutations) socket.send(JSON.stringify(message));
       socket.send("malformed input");
       socket.send(JSON.stringify({ type: "ack" }));
@@ -136,7 +140,11 @@ it.effect.each([
     // The socket ack follows every mutation, providing a barrier without sleeps.
     yield* Effect.promise(() => acked.promise);
     expect(frames).toEqual([frame]);
-    expect(viewports).toEqual([{ type: "viewport", width: 1280, height: 800 }]);
+    expect(viewports).toEqual([
+      { type: "frameCapSupported" },
+      { type: "viewport", width: 1280, height: 800 },
+    ]);
+    expect(caps).toEqual([[7680, 4320]]);
     expect(inputs).toEqual(canOperate ? [...mutations, null] : []);
     expect(attachments).toEqual([
       {

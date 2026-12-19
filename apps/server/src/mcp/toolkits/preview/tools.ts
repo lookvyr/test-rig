@@ -48,7 +48,7 @@ const readonlyBrowserTool = <T extends Tool.Any>(tool: T): T =>
 
 export const PreviewStatusTool = Tool.make("preview_status", {
   description:
-    "Report automation availability, URL, title, visibility, loading, viewport, and size. Select tabId or omit it for this session's current tab.",
+    "Report tab owner, dialog, URL, title, visibility, loading and viewport. Select tabId or omit it for this session's current tab. Read any thread tab. Act on yours or unclaimed tabs when no human has control.",
   parameters: PreviewAutomationTabTargetInput,
   success: PreviewAutomationStatus,
   failure: PreviewAutomationError,
@@ -214,7 +214,7 @@ export const PreviewRecordingStopTool = safeBrowserTool(
 const PreviewDialogTool = browserTool(
   Tool.make("preview_dialog", {
     description:
-      "Accept or dismiss the dialog `preview_status` reports. Pass `promptText` to accept a prompt. Needs your own tab. Desktop hosts may not support this.",
+      "Answer the dialog `preview_status` reports. Pass `promptText` to accept a prompt. Only a human can sign in to an HTTP challenge. Dismiss one with accept=false and its authChallengeId.",
     parameters: PreviewAutomationDialogInput,
     success: PreviewAutomationStatus,
     failure: PreviewAutomationError,

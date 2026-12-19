@@ -2,6 +2,7 @@ import {
   createPreviewFramePainter,
   createPreviewStreamClient,
   previewStreamModifiers,
+  previewStreamControlLabel,
   type PreviewStreamClient,
   type PreviewStreamControl,
   type PreviewStreamDownload,
@@ -37,6 +38,7 @@ import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { toastManager } from "~/components/ui/toast";
 import { cn } from "~/lib/utils";
+import { useStableCallback } from "~/hooks/useStableCallback";
 import {
   refreshPreviewMediaUrl,
   refreshPreviewStreamAccess,
@@ -183,7 +185,6 @@ export function ServerBrowserSurface(props: {
   const hasFrameRef = useRef(false);
   const controlRef = useRef<PreviewStreamControl | null>(null);
   const [control, setControl] = useState<PreviewStreamControl | null>(null);
-  const [promptText, setPromptText] = useState("");
   const [fileChooser, setFileChooser] = useState<PreviewStreamFileChooser | null>(null);
   const [agentCursor, setAgentCursor] = useState<AgentCursorPlacement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -227,14 +228,16 @@ export function ServerBrowserSurface(props: {
   );
   const controlChanged = useEffectEvent((next: PreviewStreamControl | null) => onControl?.(next));
   const popupOpened = useEffectEvent((popupTabId: string) => onPopup?.(popupTabId));
-  const [cap, setCap] = useState<{ width: number; height: number } | null>(null);
+  // A reconnect releases control, so grow the frame cap on the open stream.
+  const capRef = useRef<{ width: number; height: number } | null>(null);
+  const [capGeneration, setCapGeneration] = useState(0);
 
   // Keep clearInput stable: a new identity reconnects the stream.
   const send = (input: PreviewStreamInput) => {
     clientRef.current?.send(input);
   };
 
-  const clearInput = () => {
+  const clearInput = useStableCallback(() => {
     if (inputFrameRef.current !== null) cancelAnimationFrame(inputFrameRef.current);
     inputFrameRef.current = null;
     pendingMoveRef.current = pendingWheelRef.current = null;
@@ -245,7 +248,7 @@ export function ServerBrowserSurface(props: {
     keySentRef.current = false;
     if (inputRef.current) inputRef.current.value = INPUT_SENTINEL;
     inputRef.current?.blur();
-  };
+  });
 
   const flushInput = () => {
     if (inputFrameRef.current !== null) cancelAnimationFrame(inputFrameRef.current);
@@ -312,6 +315,12 @@ export function ServerBrowserSurface(props: {
 
   const focusInput = () => inputRef.current?.focus({ preventScroll: true });
 
+  const focusAuthUsername = useStableCallback((field: HTMLInputElement | null) => {
+    if (field && document.activeElement === inputRef.current) {
+      field.focus({ preventScroll: true });
+    }
+  });
+
   useImperativeHandle(
     ref,
     () => ({
@@ -338,14 +347,14 @@ export function ServerBrowserSurface(props: {
       const ratio = window.devicePixelRatio || 1;
       const width = Math.round(size.width * ratio);
       const height = Math.round(size.height * ratio);
-      setCap((current) =>
-        current !== null && current.width >= width && current.height >= height
-          ? current
-          : {
-              width: Math.max(width, current?.width ?? 0),
-              height: Math.max(height, current?.height ?? 0),
-            },
-      );
+      const current = capRef.current;
+      const nextWidth = Math.max(width, current?.width ?? 1);
+      const nextHeight = Math.max(height, current?.height ?? 1);
+      if (current?.width === nextWidth && current.height === nextHeight) return;
+      capRef.current = { width: nextWidth, height: nextHeight };
+      if (!clientRef.current?.setFrameCap(nextWidth, nextHeight)) {
+        setCapGeneration((generation) => generation + 1);
+      }
     };
     const measure = () => {
       timer = null;
@@ -356,7 +365,7 @@ export function ServerBrowserSurface(props: {
       if (previous?.width === size.width && previous.height === size.height) return;
       sizeRef.current = size;
       if (followSize) clientRef.current?.send({ type: "resize", ...size });
-      // Growing the cap reconnects the stream; wait until resizing settles.
+      // Restarting a screencast on every resize is expensive.
       if (capTimer !== null) clearTimeout(capTimer);
       capTimer = setTimeout(growCap, previous === null ? 0 : RESIZE_THROTTLE_MS * 2);
     };
@@ -374,7 +383,9 @@ export function ServerBrowserSurface(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the preview stream client and paints its frames onto the canvas while visible
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!visible || accessDenied || hostSetup || !access || !cap || !canvas) return;
+    const cap = capRef.current;
+    if (!visible || accessDenied || hostSetup || !access || !cap || capGeneration === 0 || !canvas)
+      return;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
     const painter = createPreviewFramePainter(canvas, () => {
       if (hasFrameRef.current) return;
@@ -417,14 +428,8 @@ export function ServerBrowserSurface(props: {
           controlRef.current = next;
           setControl(next);
           controlChanged(next);
-          // Read before comparing: the React Compiler cannot lower optional chains in a condition.
-          const nextMessage = next.dialog?.message;
-          const nextDefault = next.dialog?.defaultValue;
-          const previousMessage = previous?.dialog?.message;
-          const previousDefault = previous?.dialog?.defaultValue;
-          if (nextMessage !== previousMessage || nextDefault !== previousDefault)
-            setPromptText(nextDefault ?? "");
           if (next.controller !== "you") {
+            setFileChooser(null);
             clearInput();
           } else if (previous?.controller !== "you") {
             const size = sizeRef.current;
@@ -468,7 +473,7 @@ export function ServerBrowserSurface(props: {
   }, [
     access,
     accessDenied,
-    cap,
+    capGeneration,
     clearInput,
     environmentId,
     followSize,
@@ -756,6 +761,23 @@ export function ServerBrowserSurface(props: {
       data-server-browser-surface={tabId}
       onMouseUp={handleMouseUp}
     >
+      <div className="visible relative z-20 flex shrink-0 items-center justify-between gap-2 border-b border-border bg-background px-2 py-1">
+        <span role="status" className="text-xs text-muted-foreground">
+          {previewStreamControlLabel(control)}
+        </span>
+        {control?.canOperate ? (
+          <Button
+            variant="outline"
+            size="xs"
+            disabled={control.controller === "another-viewer"}
+            onClick={() =>
+              send({ type: control.controller === "you" ? "releaseControl" : "takeControl" })
+            }
+          >
+            {control.controller === "you" ? "Release control" : "Take control"}
+          </Button>
+        ) : null}
+      </div>
       <div className="relative min-h-0 flex-1">
         {pdfUrl ? (
           <embed
@@ -775,8 +797,12 @@ export function ServerBrowserSurface(props: {
           onMouseDown={(event) => event.preventDefault()}
           onContextMenu={(event) => event.preventDefault()}
         />
-        {/* People and the agent share the page, so its cursor always shows where it acts. */}
-        {!pdfUrl && agentCursor ? <AgentCursorMark {...agentCursor} controller="agent" /> : null}
+        {!pdfUrl && agentCursor && control?.controller !== "you" ? (
+          <AgentCursorMark
+            {...agentCursor}
+            controller={control?.controller === "agent" ? "agent" : "none"}
+          />
+        ) : null}
         {/* Pin top-left to avoid focus scrolling; 16px prevents iOS focus zoom. */}
         <textarea
           ref={inputRef}
@@ -845,39 +871,90 @@ export function ServerBrowserSurface(props: {
           >
             <p className="break-words text-sm">{control.dialog.message}</p>
             {control.controller === "you" ? (
-              <>
+              // Keep credentials only in the current form. A new challenge,
+              // disconnect or handoff unmounts it and discards the draft.
+              <form
+                className="flex flex-col gap-2"
+                key={
+                  control.dialog.dialogId ??
+                  control.dialog.authChallengeId ??
+                  JSON.stringify(control.dialog)
+                }
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const dialog = control.dialog;
+                  if (!dialog || dialog !== controlRef.current?.dialog) return;
+                  const fields = new FormData(event.currentTarget);
+                  send({
+                    type: "dialog",
+                    accept: true,
+                    ...(dialog.type === "prompt"
+                      ? { promptText: String(fields.get("promptText") ?? "") }
+                      : {}),
+                    ...(dialog.type === "auth"
+                      ? {
+                          authChallengeId: dialog.authChallengeId,
+                          username: String(fields.get("username") ?? ""),
+                          password: String(fields.get("password") ?? ""),
+                        }
+                      : {}),
+                  });
+                  if (dialog.type === "auth") event.currentTarget.reset();
+                }}
+              >
                 {control.dialog.type === "prompt" ? (
                   <Input
+                    nativeInput
                     aria-label="Dialog response"
-                    value={promptText}
-                    onChange={(event) => setPromptText(event.target.value)}
+                    name="promptText"
+                    defaultValue={control.dialog.defaultValue}
                   />
+                ) : null}
+                {control.dialog.type === "auth" ? (
+                  <>
+                    <Input
+                      nativeInput
+                      ref={focusAuthUsername}
+                      name="username"
+                      aria-label="Username"
+                      placeholder="Username"
+                      autoComplete="off"
+                    />
+                    <Input
+                      nativeInput
+                      name="password"
+                      type="password"
+                      aria-label="Password"
+                      placeholder="Password"
+                      autoComplete="off"
+                    />
+                  </>
                 ) : null}
                 <div className="flex justify-end gap-2">
                   <Button
+                    type="button"
                     variant="outline"
-                    size="sm"
-                    onClick={() => send({ type: "dialog", accept: false })}
-                  >
-                    Dismiss
-                  </Button>
-                  <Button
                     size="sm"
                     onClick={() =>
                       send({
                         type: "dialog",
-                        accept: true,
-                        ...(control.dialog?.type === "prompt" ? { promptText } : {}),
+                        accept: false,
+                        authChallengeId: control.dialog?.authChallengeId,
                       })
                     }
                   >
-                    Accept
+                    Dismiss
+                  </Button>
+                  <Button size="sm" type="submit">
+                    {control.dialog.type === "auth" ? "Sign in" : "Accept"}
                   </Button>
                 </div>
-              </>
+              </form>
             ) : (
               <p className="text-xs text-muted-foreground">
-                This connection has read-only browser access.
+                {control.canOperate
+                  ? "Take control to respond."
+                  : "This connection has read-only browser access."}
               </p>
             )}
           </div>

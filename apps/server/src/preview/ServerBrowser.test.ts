@@ -631,7 +631,7 @@ it.live.each([
     Effect.gen(function* () {
       const { browser, tabId } = yield* ready;
       const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
-      yield* viewer.input({ type: "probe", x: 1, y: 1 });
+      yield* viewer.input({ type: "takeControl" });
       const started = Promise.withResolvers<void>();
       const committed = Promise.withResolvers<void>();
       const page = contexts[0]!.page;
@@ -786,6 +786,7 @@ it.live("streams to a read-only viewer without allowing input or viewport change
       const session = contexts[0]!.sessions.at(-1)!;
       session.send.mockClear();
       for (const message of [
+        { type: "takeControl" },
         { type: "key", action: "down", key: "a", text: "a" },
         { type: "resize", width: 390, height: 844 },
         { type: "viewport", setting: { _tag: "freeform", width: 390, height: 844 } },
@@ -799,10 +800,21 @@ it.live("streams to a read-only viewer without allowing input or viewport change
       );
       expect(outputs).toContainEqual(expect.objectContaining({ _tag: "viewport" }));
       expect(outputs).toContainEqual(
-        expect.objectContaining({ _tag: "control", canOperate: false, controller: "unclaimed" }),
+        expect.objectContaining({ _tag: "control", canOperate: false, controller: "agent" }),
       );
       const operator = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* operator.input({ type: "text", text: "before takeover" });
+      expect(contexts[0]!.sessions.at(-1)!.send).not.toHaveBeenCalledWith(
+        "Input.insertText",
+        expect.anything(),
+      );
+      yield* operator.input({ type: "takeControl" });
       yield* operator.input({ type: "text", text: "typed" });
+      yield* operator.setFrameCap!(1440, 900);
+      expect(contexts[0]!.sessions.at(-1)!.send).toHaveBeenCalledWith(
+        "Page.startScreencast",
+        expect.objectContaining({ maxWidth: 1440, maxHeight: 900 }),
+      );
       yield* operator.input({ type: "resize", width: 390, height: 844 });
       expect(contexts[0]!.sessions.at(-1)!.send).toHaveBeenCalledWith("Input.insertText", {
         text: "typed",
@@ -838,17 +850,52 @@ it.live("human input waits for the running agent action and expires its snapshot
         Effect.sync(() => finish.resolve({ result: { value: "finished" } })),
       );
       yield* Effect.promise(() => started.promise);
+      const takeover = yield* viewer.input({ type: "takeControl" }).pipe(Effect.forkScoped);
+      let control = yield* Queue.take(viewer.output);
+      while (control._tag !== "control" || control.controller !== "you") {
+        control = yield* Queue.take(viewer.output);
+      }
+      const rejected = yield* broker
+        .invoke<void>({ scope, tabId, operation: "evaluate", input: { expression: "racing()" } })
+        .pipe(Effect.flip);
+      expect(rejected).toMatchObject({
+        _tag: "PreviewAutomationControlInterruptedError",
+        reason: "humanControl",
+      });
       const typed = yield* viewer.input({ type: "text", text: "typed" }).pipe(Effect.forkScoped);
       const viewerSession = contexts[0]!.sessions.at(-1)!;
       expect(viewerSession.send).not.toHaveBeenCalledWith("Input.insertText", { text: "typed" });
       finish.resolve({ result: { value: "finished" } });
       expect(yield* Fiber.join(running)).toBe("finished");
+      yield* Fiber.join(takeover);
       yield* Fiber.join(typed);
       expect(viewerSession.send).toHaveBeenCalledWith("Input.insertText", { text: "typed" });
-      const stale = yield* broker
-        .invoke<void>({ scope, tabId, operation: "click", input: { locator: `aria-ref=${ref}` } })
-        .pipe(Effect.flip);
-      expect(stale._tag).toBe("PreviewAutomationInvalidSelectorError");
+      const status = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        tabId,
+        operation: "status",
+        input: {},
+      });
+      expect(status.control).toMatchObject({ owner: "human", ownedByCaller: true });
+      const observed = yield* broker.invoke<PreviewAutomationSnapshot>({
+        scope,
+        tabId,
+        operation: "snapshot",
+        input: {},
+      });
+      const observedRef = /\[ref=([^\]]+)\]/.exec(String(observed.accessibilityTree))![1]!;
+      yield* viewer.input({ type: "releaseControl" });
+      for (const staleRef of [ref, observedRef]) {
+        const stale = yield* broker
+          .invoke<void>({
+            scope,
+            tabId,
+            operation: "click",
+            input: { locator: `aria-ref=${staleRef}` },
+          })
+          .pipe(Effect.flip);
+        expect(stale._tag).toBe("PreviewAutomationInvalidSelectorError");
+      }
       expect(contexts[0]!.page.locator).not.toHaveBeenCalled();
       expect(
         yield* broker.invoke({
@@ -931,6 +978,151 @@ it.live("each snapshot reports only diagnostics that arrived since the last one"
       expect(saved.screenshot.mimeType).toBe("image/png");
       expect(contexts[0]!.page.ariaSnapshot.mock.calls.length).toBe(trees);
       expect(yield* snapshotUrls()).toEqual(["http://localhost:5173/broken"]);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+const basicChallenge = {
+  requestId: "auth-1",
+  frameId: "main",
+  resourceType: "Document",
+  request: { url: "http://localhost:18914/", method: "GET", headers: {} },
+  authChallenge: {
+    source: "Server",
+    origin: "http://localhost:18914",
+    scheme: "basic",
+    realm: "test",
+  },
+};
+
+it.live("an HTTP Basic challenge asks for credentials and sends them to Chromium", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, browser, tabId } = yield* ready;
+      const page = contexts[0]!.page;
+      const session = contexts[0]!.sessions[0]!;
+      // Without handleAuthRequests, Chromium renders the 401 body and never asks.
+      expect(session.send).toHaveBeenCalledWith(
+        "Fetch.enable",
+        expect.objectContaining({ handleAuthRequests: true }),
+      );
+      const signedIn = Promise.withResolvers<void>();
+      yield* Effect.addFinalizer(() => Effect.sync(() => signedIn.resolve()));
+      // Chromium holds the navigation until the challenge is answered.
+      page.goto.mockImplementationOnce(async () => {
+        session.emit("Fetch.authRequired", basicChallenge);
+        await signedIn.promise;
+      });
+      yield* broker.invoke({
+        scope,
+        tabId,
+        operation: "navigate",
+        input: { url: "http://localhost:18914/" },
+      });
+      const pending = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        tabId,
+        operation: "status",
+        input: {},
+      });
+      expect(pending.dialog).toMatchObject({
+        type: "auth",
+        message: "http://localhost:18914 asks you to sign in. It says: test",
+      });
+      const authChallengeId = pending.dialog?.authChallengeId;
+      const forged = yield* broker
+        .invoke({
+          scope,
+          tabId,
+          operation: "dialog",
+          input: { accept: true, authChallengeId, username: "injected", password: "injected" },
+        })
+        .pipe(Effect.flip);
+      expect(forged).toMatchObject({
+        _tag: "PreviewAutomationControlInterruptedError",
+        reason: "dialogPending",
+      });
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* viewer.input({ type: "takeControl" });
+      expect(pending.dialog?.authChallengeId).toBeTypeOf("string");
+      const watcher = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* watcher.input({ type: "takeControl" });
+      yield* watcher.input({
+        type: "dialog",
+        accept: true,
+        authChallengeId,
+        username: "wrong",
+        password: "wrong",
+      });
+      for (const operation of ["dialog", "close"] as const) {
+        const blocked = yield* broker
+          .invoke({
+            scope,
+            tabId,
+            operation,
+            input: { accept: false, authChallengeId },
+          })
+          .pipe(Effect.flip);
+        expect(blocked).toMatchObject({
+          _tag: "PreviewAutomationControlInterruptedError",
+          reason: "humanControl",
+        });
+      }
+      yield* viewer.input({ type: "dialog", accept: false, authChallengeId: "stale" });
+      expect(session.send).not.toHaveBeenCalledWith("Fetch.continueWithAuth", expect.anything());
+      yield* viewer.input({
+        type: "dialog",
+        accept: true,
+        authChallengeId: pending.dialog?.authChallengeId,
+        username: "tester",
+        password: "hunter2",
+      });
+      expect(session.send).toHaveBeenCalledWith("Fetch.continueWithAuth", {
+        requestId: "auth-1",
+        authChallengeResponse: {
+          response: "ProvideCredentials",
+          username: "tester",
+          password: "hunter2",
+        },
+      });
+      const outputs = yield* Queue.clear(viewer.output);
+      expect(JSON.stringify(outputs)).not.toContain("hunter2");
+      expect(JSON.stringify(yield* Queue.clear(watcher.output))).not.toContain("hunter2");
+      expect(outputs).toContainEqual(expect.objectContaining({ _tag: "control", dialog: null }));
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.live("agents can only dismiss the current HTTP prompt with the matching challenge id", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const session = contexts[0]!.sessions[0]!;
+      const status = () =>
+        broker.invoke<PreviewAutomationStatus>({ scope, tabId, operation: "status", input: {} });
+      const dismiss = (authChallengeId: string | undefined) =>
+        broker.invoke({
+          scope,
+          tabId,
+          operation: "dialog",
+          input: { accept: false, authChallengeId },
+        });
+      session.emit("Fetch.authRequired", basicChallenge);
+      const first = (yield* status()).dialog?.authChallengeId;
+      expect(first).toBeTypeOf("string");
+      yield* dismiss(undefined).pipe(Effect.flip);
+      expect(session.send).not.toHaveBeenCalledWith("Fetch.continueWithAuth", expect.anything());
+      yield* dismiss(first);
+      expect(session.send).toHaveBeenCalledWith("Fetch.continueWithAuth", {
+        requestId: basicChallenge.requestId,
+        authChallengeResponse: { response: "CancelAuth" },
+      });
+      session.emit("Fetch.authRequired", basicChallenge);
+      yield* dismiss(first).pipe(Effect.flip);
+      const next = (yield* status()).dialog?.authChallengeId;
+      expect(next).not.toBe(first);
+      yield* dismiss(next);
+      expect((yield* status()).dialog).toBeNull();
     }),
   ).pipe(Effect.provide(layer)),
 );
@@ -1203,7 +1395,7 @@ it.effect.each([
     Effect.gen(function* () {
       const { browser, tabId } = yield* ready;
       const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
-      yield* viewer.input({ type: "probe", x: 1, y: 1 });
+      yield* viewer.input({ type: "takeControl" });
       const session = contexts[0]!.sessions.at(-1)!;
       const send = session.send.getMockImplementation()!;
       const started = Promise.withResolvers<void>();
@@ -1239,7 +1431,7 @@ it.live("only the controlling viewer's copy and cut keys reach its clipboard", (
       const { browser, tabId } = yield* ready;
       const watcher = yield* browser.attachViewer(viewerInput(tabId, false));
       const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
-      yield* viewer.input({ type: "probe", x: 1, y: 1 });
+      yield* viewer.input({ type: "takeControl" });
       const clipboard = (queue: typeof viewer.output) =>
         Queue.clear(queue).pipe(
           Effect.map((items) => items.filter((item) => item._tag === "clipboard")),
@@ -1278,7 +1470,7 @@ it.live.each([false, true])(
         const { browser, broker, tabId } = yield* ready;
         const page = contexts[0]!.page;
         const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
-        yield* viewer.input({ type: "probe", x: 1, y: 1 });
+        yield* viewer.input({ type: "takeControl" });
         yield* Queue.clear(viewer.output);
         const fs = yield* FileSystem.FileSystem;
         const original = `${yield* fs.makeTempDirectoryScoped()}/chromium-download`;
@@ -1462,7 +1654,7 @@ it.live("a page's file picker goes to the controller and takes its uploaded file
       const { browser, tabId } = yield* ready;
       const page = contexts[0]!.page;
       const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
-      yield* viewer.input({ type: "probe", x: 1, y: 1 });
+      yield* viewer.input({ type: "takeControl" });
       const setFiles = vi.fn(async (_files: unknown) => {});
       page.emit("filechooser", {
         isMultiple: () => false,
@@ -1497,7 +1689,7 @@ it.live("overlapping file pickers keep the newer offer answerable", () =>
       const { browser, tabId } = yield* ready;
       const page = contexts[0]!.page;
       const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
-      yield* viewer.input({ type: "probe", x: 1, y: 1 });
+      yield* viewer.input({ type: "takeControl" });
       const accept = Promise.withResolvers<string | null>();
       const firstFiles = vi.fn(async (_files: unknown) => {});
       const secondFiles = vi.fn(async (_files: unknown) => {});
@@ -1545,7 +1737,7 @@ it.live("a detached file picker stays open across same-document navigation", () 
       const navigationProbeFinished = Promise.withResolvers<void>();
       let probeCount = 0;
       const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
-      yield* viewer.input({ type: "probe", x: 1, y: 1 });
+      yield* viewer.input({ type: "takeControl" });
       page.emit("filechooser", {
         isMultiple: () => false,
         element: () => ({
@@ -1593,7 +1785,7 @@ it.live.each(["main", "iframe"])(
         const { browser, tabId } = yield* ready;
         const page = contexts[0]!.page;
         const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
-        yield* viewer.input({ type: "probe", x: 1, y: 1 });
+        yield* viewer.input({ type: "takeControl" });
         const setFiles = vi.fn(async (_files: unknown) => {});
         const probeStarted = Promise.withResolvers<void>();
         const probeSettled = Promise.withResolvers<void>();
@@ -1641,7 +1833,7 @@ it.live("a file picker closes when its page is replaced while control changes ha
       const { broker, browser, tabId } = yield* ready;
       const page = contexts[0]!.page;
       const first = yield* browser.attachViewer(viewerInput(tabId, true));
-      yield* first.input({ type: "probe", x: 1, y: 1 });
+      yield* first.input({ type: "takeControl" });
       const current = Promise.withResolvers<boolean>();
       const probeStarted = Promise.withResolvers<void>();
       let probeCount = 0;
@@ -1664,7 +1856,8 @@ it.live("a file picker closes when its page is replaced while control changes ha
       page.emit("framenavigated", page);
       yield* Effect.promise(() => probeStarted.promise);
       const second = yield* browser.attachViewer(viewerInput(tabId, true));
-      yield* second.input({ type: "probe", x: 1, y: 1 });
+      yield* first.input({ type: "releaseControl" });
+      yield* second.input({ type: "takeControl" });
       let reoffered = yield* Queue.take(second.output);
       while (reoffered._tag !== "fileChooser") reoffered = yield* Queue.take(second.output);
       current.resolve(false);
@@ -1688,7 +1881,7 @@ it.live("a file picker is not offered after its document changes while reading a
       const { broker, browser, tabId } = yield* ready;
       const page = contexts[0]!.page;
       const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
-      yield* viewer.input({ type: "probe", x: 1, y: 1 });
+      yield* viewer.input({ type: "takeControl" });
       const accept = Promise.withResolvers<string | null>();
       const acceptRead = Promise.withResolvers<void>();
       const current = Promise.withResolvers<boolean>();
@@ -1731,7 +1924,7 @@ it.live("only the current controller can answer a file picker", () =>
     Effect.gen(function* () {
       const { browser, tabId } = yield* ready;
       const first = yield* browser.attachViewer(viewerInput(tabId, true));
-      yield* first.input({ type: "probe", x: 1, y: 1 });
+      yield* first.input({ type: "takeControl" });
       const setFiles = vi.fn(async (_files: unknown) => {});
       contexts[0]!.page.emit("filechooser", {
         isMultiple: () => false,
@@ -1741,7 +1934,8 @@ it.live("only the current controller can answer a file picker", () =>
       let offered = yield* Queue.take(first.output);
       while (offered._tag !== "fileChooser") offered = yield* Queue.take(first.output);
       const second = yield* browser.attachViewer(viewerInput(tabId, true));
-      yield* second.input({ type: "probe", x: 1, y: 1 });
+      yield* first.input({ type: "releaseControl" });
+      yield* second.input({ type: "takeControl" });
       const answered = yield* browser.answerFileChooser({
         threadId: scope.threadId,
         tabId,
@@ -1873,7 +2067,7 @@ it.effect("a stalled desktop viewer still gets its size, notifications and recon
   ).pipe(Effect.provide(layer)),
 );
 
-it.live("agents read and act on a human's tab while the human keeps operating it", () =>
+it.live("agents can watch a user tab and act after the human releases control", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const browser = yield* ServerBrowser.ServerBrowser;
@@ -1894,10 +2088,10 @@ it.live("agents read and act on a human's tab while the human keeps operating it
       });
       expect(status).toMatchObject({
         tabId,
-        control: { owner: "unclaimed", ownedByCaller: false },
+        control: { owner: "human", ownedByCaller: false },
       });
       expect(status.tabs).toEqual([
-        expect.objectContaining({ tabId, owner: "unclaimed", ownedByCaller: false, visible: true }),
+        expect.objectContaining({ tabId, owner: "human", ownedByCaller: false, visible: true }),
       ]);
       yield* broker.invoke<PreviewAutomationSnapshot>({
         scope,
@@ -1906,6 +2100,19 @@ it.live("agents read and act on a human's tab while the human keeps operating it
         input: {},
       });
       yield* viewer.input({ type: "text", text: "human" });
+      const blocked = yield* broker
+        .invoke({
+          scope,
+          tabId,
+          operation: "navigate",
+          input: { url: "http://localhost:5173/blocked" },
+        })
+        .pipe(Effect.flip);
+      expect(blocked).toMatchObject({
+        _tag: "PreviewAutomationControlInterruptedError",
+        reason: "humanControl",
+      });
+      yield* viewer.input({ type: "releaseControl" });
       yield* broker.invoke({
         scope,
         tabId,

@@ -1,59 +1,145 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { SessionControl } from "./SessionControl.ts";
+import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 
 describe("SessionControl", () => {
-  it("lets human input and agent work share an ordered queue without transferring ownership", async () => {
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const calls: string[] = [];
-    const invalidate = vi.fn();
-    const control = new SessionControl("agent", invalidate);
-    const first = control.agent("agent", async () => {
-      calls.push("agent started");
-      entered.resolve();
-      await release.promise;
-      calls.push("agent finished");
+  it.each(["human", "system", "modifiers"] as const)(
+    "does not merge waiting hover work across a %s action",
+    async (barrier) => {
+      const control = new SessionControl("agent");
+      await control.take("viewer");
+      const finish = Promise.withResolvers<void>();
+      const events: string[] = [];
+      const running = control.human("viewer", () => finish.promise);
+      const before = control.humanLatest("viewer", "hover:0", undefined, async () => {
+        events.push("before");
+      });
+      const recordBarrier = async () => {
+        events.push("barrier");
+      };
+      const between =
+        barrier === "modifiers"
+          ? control.humanLatest("viewer", "hover:2", undefined, recordBarrier)
+          : barrier === "system"
+            ? control.system(recordBarrier)
+            : control.human("viewer", recordBarrier);
+      const after = control.humanLatest("viewer", "hover:0", undefined, async () => {
+        events.push("after");
+      });
+      finish.resolve();
+      await Promise.all([running, before, between, after]);
+      expect(events).toEqual(["before", "barrier", "after"]);
+    },
+  );
+
+  it("returns an action result before tracked navigation but drains it before already queued actions", async () => {
+    const control = new SessionControl("agent");
+    const committed = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const navigation = control.agent("agent", async () => {
+      control.track(committed.promise.then(() => events.push("navigation committed")));
+      return "started";
     });
-    await entered.promise;
-    const human = control.human("viewer", async () => {
-      calls.push("human");
-    });
-    const next = control.agent("agent", async () => {
-      calls.push("agent again");
-    });
-    expect(calls).toEqual(["agent started"]);
-    release.resolve();
-    await Promise.all([first, human, next]);
-    expect(calls).toEqual(["agent started", "agent finished", "human", "agent again"]);
-    expect(invalidate).toHaveBeenCalledOnce();
+    const next = control.agent("agent", async () => events.push("next action"));
+    await expect(navigation).resolves.toBe("started");
+    expect(events).toEqual([]);
+    committed.resolve();
+    await next;
+    expect(events).toEqual(["navigation committed", "next action"]);
   });
 
-  it("returns from a navigation action while later input waits for navigation to settle", async () => {
-    const navigation = Promise.withResolvers<void>();
-    const control = new SessionControl("agent", () => {});
-    await control.agent("agent", async () => {
-      control.track(navigation.promise);
-    });
-    const input = vi.fn(async () => {});
-    const queued = control.human("viewer", input);
-    expect(input).not.toHaveBeenCalled();
-    navigation.resolve();
-    await queued;
-    expect(input).toHaveBeenCalledOnce();
+  it("handles tracked navigation failures without poisoning the next action", async () => {
+    const control = new SessionControl("agent");
+    const committed = Promise.withResolvers<void>();
+    await control.agent("agent", async () => control.track(committed.promise));
+    committed.reject(new Error("navigation failed"));
+    await expect(control.agent("agent", async () => "resumed")).resolves.toBe("resumed");
   });
 
-  it("rejects another agent without poisoning later human or owner actions", async () => {
-    const control = new SessionControl("owner", () => {});
-    const wrongAgent = vi.fn(async () => {});
-    await expect(control.agent("other", wrongAgent)).rejects.toMatchObject({
-      reason: "agentMismatch",
-    });
-    expect(wrongAgent).not.toHaveBeenCalled();
-    await expect(control.human("viewer", async () => "human")).resolves.toBe("human");
-    await expect(control.agent("owner", async () => "owner")).resolves.toBe("owner");
+  it("only lets the assigned agent act and restores that agent after human control", async () => {
+    const control = new SessionControl("agent-a");
+    await expect(control.agent("agent-b", async () => "wrong agent")).rejects.toThrow(
+      BrowserControlInterrupted,
+    );
+    await expect(control.agent("agent-a", async () => "first")).resolves.toBe("first");
+    await control.take("viewer-a");
+    await expect(control.agent("agent-a", async () => "racing")).rejects.toThrow(
+      BrowserControlInterrupted,
+    );
+    await expect(control.human("viewer-a", async () => "typed")).resolves.toBe("typed");
+    await control.release("viewer-a");
+    await expect(control.agent("agent-a", async () => "resumed")).resolves.toBe("resumed");
+    await expect(control.agent("agent-b", async () => "wrong agent")).rejects.toThrow(
+      BrowserControlInterrupted,
+    );
   });
 
+  it("drains running work before takeover and cancels previously queued agent actions", async () => {
+    const control = new SessionControl("agent");
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const running = control.agent("agent", async () => {
+      events.push("agent started");
+      started.resolve();
+      await finish.promise;
+      events.push("agent finished");
+    });
+    await started.promise;
+    const queued = expect(
+      control.agent("agent", async () => events.push("stale agent action")),
+    ).rejects.toThrow(BrowserControlInterrupted);
+    const takeover = control.take("viewer");
+    const typing = control.human("viewer", async () => events.push("human typed"));
+    await expect(control.agent("agent", async () => "late action")).rejects.toThrow(
+      BrowserControlInterrupted,
+    );
+    expect(events).toEqual(["agent started"]);
+    finish.resolve();
+    await Promise.all([running, queued, takeover, typing]);
+    expect(events).toEqual(["agent started", "agent finished", "human typed"]);
+  });
+
+  it("does not let a second viewer steal, type, release, or disconnect the owner", async () => {
+    const control = new SessionControl("agent");
+    const takeover = control.take("viewer-a");
+    await expect(control.take("viewer-b")).rejects.toThrow("Another viewer");
+    await takeover;
+    await expect(control.human("viewer-b", async () => "wrong viewer")).rejects.toThrow(
+      BrowserControlInterrupted,
+    );
+    await expect(control.release("viewer-b")).rejects.toThrow("Only the controlling viewer");
+    await control.disconnect("viewer-b");
+    expect(control.controller).toBe("viewer-a");
+    await expect(control.human("viewer-a", async () => "still controlled")).resolves.toBe(
+      "still controlled",
+    );
+  });
+
+  it("invalidates queued human actions and refs when a viewer disconnects", async () => {
+    let invalidations = 0;
+    const control = new SessionControl("agent", () => invalidations++);
+    await control.take("viewer");
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const running = control.human("viewer", async () => {
+      started.resolve();
+      await finish.promise;
+      events.push("human finished");
+    });
+    await started.promise;
+    const queued = expect(
+      control.human("viewer", async () => events.push("stale human action")),
+    ).rejects.toThrow(BrowserControlInterrupted);
+    const disconnected = control.disconnect("viewer");
+    const resumed = control.agent("agent", async () => events.push("agent resumed"));
+    expect(control.generation).toBe(2);
+    expect(invalidations).toBe(2);
+    finish.resolve();
+    await Promise.all([running, queued, disconnected, resumed]);
+    expect(events).toEqual(["human finished", "agent resumed"]);
+  });
   it("drains the active action on close and rejects queued and subsequent input", async () => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -64,7 +150,7 @@ describe("SessionControl", () => {
     });
     await entered.promise;
     const input = vi.fn(async () => {});
-    const rejected = expect(control.human("viewer", input)).rejects.toMatchObject({
+    const rejected = expect(control.agent("agent", input)).rejects.toMatchObject({
       reason: "closed",
     });
     const closed = control.close();
@@ -79,16 +165,18 @@ describe("SessionControl", () => {
     const release = Promise.withResolvers<void>();
     const invalidate = vi.fn();
     const control = new SessionControl("agent", invalidate);
-    const active = control.agent("agent", async () => {
+    await control.take("viewer");
+    invalidate.mockClear();
+    const active = control.human("viewer", async () => {
       entered.resolve();
       await release.promise;
     });
     await entered.promise;
     const hovers: number[] = [];
-    const first = control.humanLatest("viewer", "hover", async () => {
+    const first = control.humanLatest("viewer", "hover", undefined, async () => {
       hovers.push(1);
     });
-    const second = control.humanLatest("viewer", "hover", async () => {
+    const second = control.humanLatest("viewer", "hover", undefined, async () => {
       hovers.push(2);
     });
     release.resolve();
@@ -100,15 +188,17 @@ describe("SessionControl", () => {
   it("starts the agent's next action after a viewer navigation settles", async () => {
     const navigation = Promise.withResolvers<void>();
     const control = new SessionControl("agent", () => {});
+    await control.take("viewer");
     await control.human("viewer", async () => {
       control.trackUntilHandoff(navigation.promise);
     });
     const action = vi.fn(async () => {});
+    const released = control.release("viewer");
     const queued = control.agent("agent", action);
     await Promise.resolve();
     expect(action).not.toHaveBeenCalled();
     navigation.resolve();
-    await queued;
+    await Promise.all([released, queued]);
     expect(action).toHaveBeenCalledOnce();
   });
 

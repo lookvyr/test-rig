@@ -70,7 +70,6 @@ import type * as ChildProcessSpawner from "effect/unstable/process/ChildProcessS
 import type {
   BrowserContext,
   CDPSession,
-  Dialog,
   Download,
   FileChooser,
   Frame,
@@ -171,12 +170,14 @@ export type ServerBrowserViewerOutput =
   | {
       readonly _tag: "control";
       readonly canOperate: boolean;
-      readonly controller: "you" | "unclaimed";
+      readonly controller: "agent" | "you" | "another-viewer" | "unclaimed";
       readonly generation: number;
       readonly dialog: {
+        readonly dialogId: string;
         readonly type: string;
         readonly message: string;
         readonly defaultValue: string;
+        readonly authChallengeId?: string;
       } | null;
     }
   | {
@@ -213,6 +214,8 @@ export type ServerBrowserViewerOutput =
 export interface ServerBrowserViewer {
   readonly output: Queue.Dequeue<ServerBrowserViewerOutput>;
   readonly input: (message: unknown) => Effect.Effect<void>;
+  /** Change this viewer’s stream dimensions without disconnecting or releasing control. */
+  readonly setFrameCap?: (maxWidth: number, maxHeight: number) => Effect.Effect<void>;
 }
 
 export type ProfileReporter = (input: PreviewReportProfilesInput) => Effect.Effect<void>;
@@ -267,9 +270,6 @@ interface ViewerState {
   readonly pause: () => Promise<void>;
   readonly resume: () => Promise<void>;
   scrolledAt: number;
-  /** Last human input; with shared control the most recent operator receives page prompts. */
-  inputAt: number;
-
   requestedSize: { width: number; height: number; order: number } | null;
 }
 
@@ -287,6 +287,24 @@ interface Recording {
   readonly session: CDPSession;
   readonly startedAt: string;
   readonly framesInFlight: Set<Promise<void>>;
+}
+
+interface DialogResponse {
+  readonly accept: boolean;
+  readonly promptText?: string | undefined;
+  readonly authChallengeId?: string | undefined;
+  readonly username?: string;
+  readonly password?: string;
+}
+
+interface PendingDialog {
+  readonly dialogId: string;
+  readonly authChallengeId?: string;
+  readonly type: string;
+  readonly message: string;
+  readonly defaultValue: string;
+  readonly accept: (input: DialogResponse) => Promise<void>;
+  readonly dismiss: () => Promise<void>;
 }
 
 interface ServerTab {
@@ -321,7 +339,8 @@ interface ServerTab {
     readonly accept: string;
     readonly offeredTo: string | null;
   } | null;
-  dialog: Dialog | null;
+  dialog: PendingDialog | null;
+  readonly authWaiters: Set<() => void>;
   setting: PreviewViewportSetting;
   colorScheme: PreviewAppearancePreference;
   zoomFactor: number;
@@ -546,24 +565,30 @@ const make = Effect.gen(function* () {
     },
   });
 
-  /** The operating viewer that most recently gave input, which receives page prompts. */
   const activeViewer = (tab: ServerTab) =>
-    [...tab.viewers]
-      .filter((viewer) => viewer.canOperate)
-      .sort((left, right) => right.inputAt - left.inputAt)[0];
+    [...tab.viewers].find((viewer) => viewer.id === tab.control.controller);
 
   const dialogStatus = (tab: ServerTab) =>
     tab.dialog
       ? {
-          type: tab.dialog.type(),
-          message: tab.dialog.message().slice(0, 4000),
-          defaultValue: tab.dialog.defaultValue().slice(0, 4000),
+          type: tab.dialog.type,
+          message: tab.dialog.message.slice(0, 4_000),
+          defaultValue: tab.dialog.defaultValue.slice(0, 4_000),
+          ...(tab.dialog.authChallengeId ? { authChallengeId: tab.dialog.authChallengeId } : {}),
+        }
+      : null;
+
+  const viewerDialogStatus = (tab: ServerTab) =>
+    tab.dialog
+      ? {
+          dialogId: tab.dialog.dialogId,
+          ...dialogStatus(tab)!,
         }
       : null;
 
   const updateFileChooserInterception = (tab: ServerTab) => {
-    // Only agents and streamed viewers can answer intercepted uploads; native desktop views use the OS picker.
-    const intercept = !tab.desktop || tab.agentOperating;
+    // Only agents and streamed controllers can answer intercepted uploads; native desktop views use the OS picker.
+    const intercept = !tab.desktop || tab.agentOperating || tab.control.controller !== null;
     if (intercept === tab.fileChooserIntercepted) return;
     tab.fileChooserIntercepted = intercept;
     if (intercept) tab.page.on("filechooser", tab.onFileChooser);
@@ -576,20 +601,87 @@ const make = Effect.gen(function* () {
       viewer.push({
         _tag: "control",
         canOperate: viewer.canOperate,
-        controller: viewer.canOperate ? "you" : "unclaimed",
+        controller:
+          tab.control.controller === viewer.id
+            ? "you"
+            : tab.control.controller !== null
+              ? "another-viewer"
+              : tab.control.agentId !== null
+                ? "agent"
+                : "unclaimed",
         generation: tab.control.generation,
-        dialog: dialogStatus(tab),
+        dialog: viewerDialogStatus(tab),
       });
   };
 
-  const resolveDialog = async (tab: ServerTab, input: PreviewAutomationDialogInput) => {
+  const resolveDialog = async (tab: ServerTab, input: DialogResponse) => {
     const dialog = tab.dialog;
     if (!dialog) throw new Error("No dialog is pending.");
-    if (input.accept) await dialog.accept(input.promptText);
-    else await dialog.dismiss();
-    if (tab.dialog === dialog) tab.dialog = null;
-    ServerBrowserPage.invalidateRefs(tab.page);
+    if (dialog.authChallengeId !== input.authChallengeId) {
+      throw new Error("The browser dialog has changed. Read its current status before responding.");
+    }
+    // A wrong password is challenged again at once, and an abandoned request cannot be answered.
+    if (dialog.type === "auth") tab.dialog = null;
+    try {
+      if (input.accept) await dialog.accept(input);
+      else await dialog.dismiss();
+      if (tab.dialog === dialog) tab.dialog = null;
+    } finally {
+      if (tab.dialog !== dialog) {
+        ServerBrowserPage.invalidateRefs(tab.page);
+        broadcastControl(tab);
+      }
+    }
+  };
+
+  /** Credentials go straight to Chromium; they are never stored or reported in status. */
+  const requestAuth = (
+    tab: ServerTab,
+    requestId: string,
+    challenge: { readonly source?: string; readonly origin: string; readonly realm: string },
+  ) => {
+    const respond = (
+      authChallengeResponse:
+        | { response: "CancelAuth" }
+        | { response: "ProvideCredentials"; username: string; password: string },
+    ) =>
+      tab.cdp.send("Fetch.continueWithAuth", { requestId, authChallengeResponse }).then(constVoid);
+    // Only one dialog can be answered at a time.
+    if (tab.closing || tab.dialog) {
+      void respond({ response: "CancelAuth" }).catch(constVoid);
+      return;
+    }
+    tab.dialog = {
+      dialogId: NodeCrypto.randomUUID(),
+      type: "auth",
+      authChallengeId: NodeCrypto.randomUUID(),
+      message: `${challenge.source === "Proxy" ? "The proxy " : ""}${challenge.origin} asks you to sign in.${challenge.realm ? ` It says: ${challenge.realm}` : ""}`,
+      defaultValue: "",
+      accept: (input) =>
+        respond({
+          response: "ProvideCredentials",
+          username: input.username ?? "",
+          password: input.password ?? "",
+        }),
+      dismiss: () => respond({ response: "CancelAuth" }),
+    };
     broadcastControl(tab);
+    for (const release of tab.authWaiters) release();
+  };
+
+  /** A sign-in prompt holds its navigation, so waiting for one ends when the prompt shows. */
+  const settleOnAuth = (tab: ServerTab, start: () => Promise<unknown>): Promise<void> => {
+    let release = constVoid;
+    const challenged = new Promise<void>((resolve) => {
+      release = resolve;
+      tab.authWaiters.add(resolve);
+    });
+    return Promise.race([
+      start()
+        .then(constVoid)
+        .finally(() => tab.authWaiters.delete(release)),
+      challenged,
+    ]);
   };
 
   const report = (tab: ServerTab, navStatus: PreviewNavStatus) => {
@@ -853,7 +945,6 @@ const make = Effect.gen(function* () {
     const page = adopted?.page ?? desktop?.page ?? (await context.newPage());
     if (!desktop) opened.push(() => page.close());
     const cdp = await context.newCDPSession(page);
-    await installPdfDocumentNavigation(cdp);
     // The desktop's page is already a normal browser. A popup's first request
     // went out before it became a tab; everything after presents as Chrome.
     if (!desktop) await presentAsChrome(cdp, host);
@@ -892,6 +983,7 @@ const make = Effect.gen(function* () {
       downloads: [],
       fileChooser: null,
       dialog: null,
+      authWaiters: new Set(),
       setting: snapshot.viewport ?? FILL_PREVIEW_VIEWPORT,
       colorScheme: "system",
       zoomFactor: 1,
@@ -908,6 +1000,12 @@ const make = Effect.gen(function* () {
       captureLock: Promise.resolve(),
       capturing: 0,
     };
+    if (!desktop)
+      cdp.on("Fetch.authRequired", (event) =>
+        requestAuth(tab, event.requestId, event.authChallenge),
+      );
+    // Desktop tabs keep the desktop shell's own handling of HTTP auth.
+    await installPdfDocumentNavigation(cdp, { handleAuthRequests: !desktop });
     if (!desktop) {
       await page.setViewportSize(fixedViewportSize(tab.setting) ?? UNATTACHED_FILL_VIEWPORT);
     }
@@ -922,7 +1020,10 @@ const make = Effect.gen(function* () {
       cdp.on("Page.loadEventFired", remeasure);
       // Closing a dialog resizes nothing, and the host can close it without us.
       cdp.on("Page.javascriptDialogClosed", () => {
-        tab.dialog = null;
+        if (tab.dialog) {
+          tab.dialog = null;
+          broadcastControl(tab);
+        }
         return remeasure();
       });
       await cdp.send("Page.enable");
@@ -934,6 +1035,12 @@ const make = Effect.gen(function* () {
       if (!isMainNavigation(request)) return;
       navigationGenerations.set(request, ++tab.navigationGeneration);
       clearAbortedNavigation(tab);
+      // A new navigation abandons a pending sign-in; release its paused request.
+      if (tab.dialog?.type === "auth") {
+        void tab.dialog.dismiss().catch(constVoid);
+        tab.dialog = null;
+        broadcastControl(tab);
+      }
       tab.loading = true;
       report(tab, {
         _tag: "Loading",
@@ -1015,7 +1122,15 @@ const make = Effect.gen(function* () {
       });
     });
     page.on("dialog", (dialog) => {
-      tab.dialog = dialog;
+      if (tab.dialog?.type === "auth") void tab.dialog.dismiss().catch(constVoid);
+      tab.dialog = {
+        dialogId: NodeCrypto.randomUUID(),
+        type: dialog.type(),
+        message: dialog.message(),
+        defaultValue: dialog.defaultValue(),
+        accept: (input) => dialog.accept(input.promptText),
+        dismiss: () => dialog.dismiss(),
+      };
       broadcastControl(tab);
     });
     page.on("download", (download) => void saveDownload(tab, download));
@@ -1038,10 +1153,9 @@ const make = Effect.gen(function* () {
       ((!adopted && !desktop) || isPdfAssetUrl(snapshot.navStatus.url))
     ) {
       const options = { waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS } as const;
-      tab.initialNavigation = (
-        (desktop || adopted) && page.url() === snapshot.navStatus.url
-          ? page.reload(options)
-          : page.goto(snapshot.navStatus.url, options)
+      const url = snapshot.navStatus.url;
+      tab.initialNavigation = settleOnAuth(tab, () =>
+        (desktop || adopted) && page.url() === url ? page.reload(options) : page.goto(url, options),
       ).then(constVoid, (cause: unknown) => {
         throw ServerBrowserPage.toOperationError(cause, NAVIGATION_TIMEOUT_MS);
       });
@@ -1211,7 +1325,7 @@ const make = Effect.gen(function* () {
   ) => {
     const tab = tabs.get(tabKey(input.threadId, input.tabId));
     const offeredTo = tab?.fileChooser?.offeredTo;
-    if (!tab || !offeredTo) return false;
+    if (!tab || !offeredTo || offeredTo !== tab.control.controller) return false;
     // Files change the page like any other input, so they run in order and expire agent refs.
     return tab.control.human(offeredTo, async () => {
       const open = tab.fileChooser;
@@ -1508,7 +1622,11 @@ const make = Effect.gen(function* () {
   };
 
   const tabOwner = (tab: ServerTab) =>
-    tab.control.agentId !== null ? ("agent" as const) : ("unclaimed" as const);
+    tab.control.controller !== null
+      ? ("human" as const)
+      : tab.control.agentId !== null
+        ? ("agent" as const)
+        : ("unclaimed" as const);
 
   const reportsByClient = new Map<number, PreviewReportProfilesInput>();
   let nextClient = 0;
@@ -1682,15 +1800,17 @@ const make = Effect.gen(function* () {
     readiness: "load" | "domContentLoaded" | "none",
     timeout: number,
   ) => {
-    const navigation = tab.page.goto(url, {
-      timeout,
-      waitUntil:
-        readiness === "domContentLoaded"
-          ? "domcontentloaded"
-          : readiness === "none"
-            ? "commit"
-            : "load",
-    });
+    const navigation = settleOnAuth(tab, () =>
+      tab.page.goto(url, {
+        timeout,
+        waitUntil:
+          readiness === "domContentLoaded"
+            ? "domcontentloaded"
+            : readiness === "none"
+              ? "commit"
+              : "load",
+      }),
+    );
     if (readiness === "none") {
       tab.control.track(navigation);
       return;
@@ -2053,7 +2173,7 @@ const make = Effect.gen(function* () {
         return tab.control.agent(
           request.agentSessionId,
           async () => {
-            if (tab.dialog)
+            if (tab.dialog && (existing || tab.dialog.type !== "auth"))
               throw new BrowserControlInterrupted(
                 "A browser dialog is pending. Read preview_status and use preview_dialog first.",
                 "dialogPending",
@@ -2082,8 +2202,10 @@ const make = Effect.gen(function* () {
               );
             }
             await Promise.all([
-              !existing && url
-                ? tab.page.waitForLoadState("load", { timeout: navigationTimeout }).catch(constVoid)
+              !existing && url && tab.dialog?.type !== "auth"
+                ? settleOnAuth(tab, () =>
+                    tab.page.waitForLoadState("load", { timeout: navigationTimeout }),
+                  ).catch(constVoid)
                 : undefined,
               // A revealed tab becomes visible once a client shows it; report that, not the
               // moment before.
@@ -2137,6 +2259,8 @@ const make = Effect.gen(function* () {
           "Only the agent session that opened this tab can close it.",
           "agentMismatch",
         );
+      if (tab.control.controller !== null)
+        throw new BrowserControlInterrupted("A human controls this tab.", "humanControl");
       void tab.control.close().catch(constVoid);
       await runPromise(manager.close({ threadId: tab.threadId, tabId: tab.tabId }));
       dropTab(tab, false);
@@ -2144,16 +2268,21 @@ const make = Effect.gen(function* () {
     }
     // Resolve dialogs outside the queue, with ownership checked, to unblock waiting clicks.
     if (request.operation === "dialog") {
-      await resolveDialog(tab, input as PreviewAutomationDialogInput);
+      if (tab.control.controller !== null)
+        throw new BrowserControlInterrupted("A human controls this tab.", "humanControl");
+      const { accept, promptText, authChallengeId } = input as PreviewAutomationDialogInput;
+      if (tab.dialog?.type === "auth" && accept)
+        throw new BrowserControlInterrupted(
+          "Enter HTTP sign-in credentials in the Browser panel.",
+          "dialogPending",
+        );
+      // Only viewers can supply credentials. Never forward arbitrary agent input.
+      await resolveDialog(tab, { accept, promptText, authChallengeId });
       return statusWithTitle(tab, request.agentSessionId);
     }
     const agentSessionId = request.agentSessionId!;
 
-    if (
-      READ_OPERATIONS.has(request.operation) &&
-      tab.control.agentId !== agentSessionId &&
-      !tab.control.agentCanActNow(agentSessionId)
-    ) {
+    if (READ_OPERATIONS.has(request.operation) && !tab.control.agentCanActNow(agentSessionId)) {
       return tab.control.observe(async () => {
         if (tab.dialog)
           throw new BrowserControlInterrupted(
@@ -2515,14 +2644,18 @@ const make = Effect.gen(function* () {
       case "navigate":
         if (typeof message.url === "string") {
           const url = normalizePreviewUrl(message.url);
-          tab.control.trackUntilHandoff(tab.page.goto(url, VIEWER_NAVIGATION_OPTIONS));
+          tab.control.trackUntilHandoff(
+            settleOnAuth(tab, () => tab.page.goto(url, VIEWER_NAVIGATION_OPTIONS)),
+          );
         }
         return;
       case "history":
         tab.control.trackUntilHandoff(
-          num(message.delta) < 0
-            ? tab.page.goBack(VIEWER_NAVIGATION_OPTIONS)
-            : tab.page.goForward(VIEWER_NAVIGATION_OPTIONS),
+          settleOnAuth(tab, () =>
+            num(message.delta) < 0
+              ? tab.page.goBack(VIEWER_NAVIGATION_OPTIONS)
+              : tab.page.goForward(VIEWER_NAVIGATION_OPTIONS),
+          ),
         );
         return;
       case "reload":
@@ -2530,7 +2663,9 @@ const make = Effect.gen(function* () {
           await session.send("Page.reload", { ignoreCache: true });
           return;
         }
-        tab.control.trackUntilHandoff(tab.page.reload(VIEWER_NAVIGATION_OPTIONS));
+        tab.control.trackUntilHandoff(
+          settleOnAuth(tab, () => tab.page.reload(VIEWER_NAVIGATION_OPTIONS)),
+        );
         return;
       case "probe": {
         const x = num(message.x);
@@ -2574,6 +2709,8 @@ const make = Effect.gen(function* () {
     let motion = false;
     const recentFrames: Array<number> = [];
     let screencastParams = Promise.resolve();
+    let maxWidth = input.maxWidth;
+    let maxHeight = input.maxHeight;
     let screencastScale = 1;
     const startScreencast = (scale: number) => {
       screencastScale = scale;
@@ -2584,8 +2721,8 @@ const make = Effect.gen(function* () {
           .send("Page.startScreencast", {
             format: "jpeg",
             quality: screencastScale < 1 ? Math.min(quality, SCREENCAST_MOTION_QUALITY) : quality,
-            maxWidth: Math.max(1, Math.round(input.maxWidth * screencastScale)),
-            maxHeight: Math.max(1, Math.round(input.maxHeight * screencastScale)),
+            maxWidth: Math.max(1, Math.round(maxWidth * screencastScale)),
+            maxHeight: Math.max(1, Math.round(maxHeight * screencastScale)),
           })
           .catch(constVoid);
       });
@@ -2594,7 +2731,6 @@ const make = Effect.gen(function* () {
     const viewer: ViewerState = {
       id: NodeCrypto.randomUUID(),
       canOperate: input.canOperate,
-      inputAt: 0,
       pressedKeys: new Map(),
       pressedButtons: new Map(),
       push: (next) => {
@@ -2639,13 +2775,22 @@ const make = Effect.gen(function* () {
       () =>
         Effect.promise(async () => {
           tab.viewers.delete(viewer);
-          // Queued input from this viewer is skipped; keys it still holds are released after it.
-          await tab.control.system(() => releaseViewerInput(viewer, session)).catch(constVoid);
+          await tab.control
+            .disconnect(viewer.id, async () => {
+              await releaseViewerInput(viewer, session);
+              viewer.requestedSize = null;
+            })
+            .catch(constVoid);
           broadcastControl(tab);
           pushFileChooser(tab);
           reportLiveTabs();
         }),
     );
+    // The first local operator gets a user-opened tab. Opening an agent tab
+    // to watch its work never interrupts the agent.
+    if (input.canOperate && tab.control.agentId === null && tab.control.controller === null) {
+      yield* Effect.promise(() => tab.control.take(viewer.id));
+    }
     broadcastControl(tab);
     pushFileChooser(tab);
     const pushStill = async () => {
@@ -2712,31 +2857,52 @@ const make = Effect.gen(function* () {
     if (!screencastStarted) yield* Effect.promise(pushStill);
     return {
       output,
+      setFrameCap: (width, height) =>
+        Effect.promise(async () => {
+          if (!tab.viewers.has(viewer) || (width === maxWidth && height === maxHeight)) return;
+          maxWidth = width;
+          maxHeight = height;
+          await startScreencast(screencastScale);
+          if (tab.viewers.has(viewer)) await pushStill();
+        }),
       input: (raw: unknown) =>
         Effect.promise(async () => {
           if (!viewer.canOperate) return;
           const message = asRecord(raw);
           if (!message) return;
-          // A prompt follows whoever operates the page now, from when their input runs.
-          const markActive = () => {
-            const offered = activeViewer(tab);
-            viewer.inputAt = performance.now();
-            if (offered !== viewer) pushFileChooser(tab);
-          };
+          if (!tab.viewers.has(viewer)) return;
           try {
-            if (message.type === "dialog" && typeof message.accept === "boolean") {
-              markActive();
+            if (message.type === "takeControl") {
+              const taking = tab.control.take(viewer.id);
+              broadcastControl(tab);
+              await taking;
+              pushFileChooser(tab);
+            } else if (message.type === "releaseControl") {
+              const releasing = tab.control.release(viewer.id, async () => {
+                await releaseViewerInput(viewer, session);
+                viewer.requestedSize = null;
+              });
+              broadcastControl(tab);
+              await releasing;
+            } else if (
+              message.type === "dialog" &&
+              tab.control.controller === viewer.id &&
+              typeof message.accept === "boolean"
+            ) {
               await resolveDialog(tab, {
                 accept: message.accept,
                 ...(typeof message.promptText === "string"
                   ? { promptText: message.promptText }
                   : {}),
+                ...(typeof message.authChallengeId === "string"
+                  ? { authChallengeId: message.authChallengeId }
+                  : {}),
+                ...(typeof message.username === "string" ? { username: message.username } : {}),
+                ...(typeof message.password === "string" ? { password: message.password } : {}),
               });
             } else {
-              const dispatch = async () => {
-                if (!tab.viewers.has(viewer)) return;
-                markActive();
-                await dispatchViewerInput(tab, session, viewer, message);
+              const dispatch = async (input: Record<string, unknown>) => {
+                await dispatchViewerInput(tab, session, viewer, input);
               };
               if (
                 message.type === "mouse" &&
@@ -2744,9 +2910,14 @@ const make = Effect.gen(function* () {
                 message.button === "none" &&
                 message.buttons === 0
               ) {
-                await tab.control.humanLatest(viewer.id, `hover:${modifiersOf(message)}`, dispatch);
+                await tab.control.humanLatest(
+                  viewer.id,
+                  `hover:${modifiersOf(message)}`,
+                  message,
+                  dispatch,
+                );
               } else {
-                await tab.control.human(viewer.id, dispatch);
+                await tab.control.human(viewer.id, () => dispatch(message));
               }
             }
           } catch {

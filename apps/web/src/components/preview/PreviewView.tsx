@@ -136,7 +136,8 @@ export function PreviewView({
   // Streamed: this client views the server's page through frames rather than a webview.
   const serverBrowser = serverOwnsRendering && !nativeServerTab;
   const serverSurfaceRef = useRef<ServerBrowserHandle | null>(null);
-  const [serverConnected, setServerConnected] = useState(false);
+  const [serverControlledTabId, setServerControlledTabId] = useState<string | null>(null);
+  const serverConnected = tabId !== null && serverControlledTabId === tabId;
   // A desktop page that mounted before its tab went headless leaves its stale state here.
   const desktopOverlay =
     tabId && !serverBrowser ? (previewState.desktopByTabId[tabId] ?? null) : null;
@@ -780,6 +781,7 @@ export function PreviewView({
         canGoBack={canGoBack && (!serverBrowser || serverConnected)}
         canGoForward={canGoForward && (!serverBrowser || serverConnected)}
         refreshDisabled={refreshDisabled || (serverBrowser && !serverConnected)}
+        inputDisabled={serverBrowser && !serverConnected}
         focusUrlNonce={focusUrlNonce}
         onBack={handleBack}
         onForward={handleForward}
@@ -889,7 +891,9 @@ export function PreviewView({
             threadId={threadRef.threadId}
             tabId={tabId}
             visible={visible}
-            onControl={(control) => setServerConnected(control?.canOperate === true)}
+            onControl={(control) =>
+              setServerControlledTabId(control?.controller === "you" ? tabId : null)
+            }
             onPopup={handlePopup}
             className="absolute inset-0 h-full w-full"
           />

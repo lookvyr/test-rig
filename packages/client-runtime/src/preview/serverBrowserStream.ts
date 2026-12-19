@@ -17,15 +17,29 @@ export type PreviewStreamMouseButton = "none" | "left" | "middle" | "right";
 
 export interface PreviewStreamControl {
   readonly canOperate: boolean;
-  /** Every operating viewer and the agent share the page; nobody holds it exclusively. */
-  readonly controller: "you" | "unclaimed";
+  readonly controller: "agent" | "you" | "another-viewer" | "unclaimed";
   readonly generation: number;
   readonly dialog: null | {
+    readonly dialogId?: string;
     readonly type: string;
     readonly message: string;
     readonly defaultValue: string;
+    readonly authChallengeId?: string;
   };
 }
+
+export const previewStreamControlLabel = (control: PreviewStreamControl | null): string =>
+  !control
+    ? "Connecting..."
+    : !control.canOperate
+      ? "Read-only"
+      : control.controller === "you"
+        ? "You have control"
+        : control.controller === "agent"
+          ? "Agent has control"
+          : control.controller === "another-viewer"
+            ? "Another viewer has control"
+            : "Watching";
 
 const isPreviewStreamDialog = (value: unknown): value is PreviewStreamControl["dialog"] =>
   value === null ||
@@ -35,11 +49,22 @@ const isPreviewStreamDialog = (value: unknown): value is PreviewStreamControl["d
     "message" in value &&
     typeof value.message === "string" &&
     "defaultValue" in value &&
-    typeof value.defaultValue === "string");
+    typeof value.defaultValue === "string" &&
+    (!("dialogId" in value) || typeof value.dialogId === "string") &&
+    (!("authChallengeId" in value) || typeof value.authChallengeId === "string"));
 
 /** Coordinates are page CSS px. */
 export type PreviewStreamInput =
-  | { readonly type: "dialog"; readonly accept: boolean; readonly promptText?: string }
+  | { readonly type: "takeControl" }
+  | { readonly type: "releaseControl" }
+  | {
+      readonly type: "dialog";
+      readonly accept: boolean;
+      readonly promptText?: string;
+      readonly authChallengeId?: string | undefined;
+      readonly username?: string;
+      readonly password?: string;
+    }
   | { readonly type: "viewport"; readonly setting: PreviewViewportSetting }
   | {
       readonly type: "mouse";
@@ -187,6 +212,8 @@ export interface PreviewStreamEvents {
 
 export interface PreviewStreamClient {
   readonly send: (input: PreviewStreamInput) => boolean;
+  /** Returns false for older servers that require reconnecting to change the cap. */
+  readonly setFrameCap: (maxWidth: number, maxHeight: number) => boolean;
   readonly stop: () => void;
 }
 
@@ -195,14 +222,14 @@ export function createPreviewStreamClient(
   target: PreviewStreamTarget,
   events: PreviewStreamEvents,
 ): PreviewStreamClient {
+  let maxWidth = Math.max(1, Math.round(target.maxWidth));
+  let maxHeight = Math.max(1, Math.round(target.maxHeight));
+  let frameCapSupported = false;
   const query = new URLSearchParams({
     threadId: target.threadId,
     tabId: target.tabId,
-    maxWidth: String(Math.max(1, Math.round(target.maxWidth))),
-    maxHeight: String(Math.max(1, Math.round(target.maxHeight))),
   });
   if (target.interactive === false) query.set("interactive", "false");
-  const url = withDeviceHubQuery(`${target.access.wsBase}/ws?${query.toString()}`, target.access);
   let stopped = false;
   let socket: WebSocket | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -212,6 +239,10 @@ export function createPreviewStreamClient(
 
   const connect = () => {
     if (stopped) return;
+    frameCapSupported = false;
+    query.set("maxWidth", String(maxWidth));
+    query.set("maxHeight", String(maxHeight));
+    const url = withDeviceHubQuery(`${target.access.wsBase}/ws?${query.toString()}`, target.access);
     const ws = new WebSocket(url);
     ws.binaryType = "arraybuffer";
     socket = ws;
@@ -258,6 +289,10 @@ export function createPreviewStreamClient(
         sequence,
         tabId,
       } = message as Record<string, unknown>;
+      if (type === "frameCapSupported") {
+        frameCapSupported = true;
+        return;
+      }
       if (
         type === "fileChooser" &&
         typeof id === "string" &&
@@ -311,7 +346,10 @@ export function createPreviewStreamClient(
       } else if (
         type === "control" &&
         typeof canOperate === "boolean" &&
-        (controller === "you" || controller === "unclaimed") &&
+        (controller === "you" ||
+          controller === "unclaimed" ||
+          controller === "agent" ||
+          controller === "another-viewer") &&
         typeof generation === "number" &&
         isPreviewStreamDialog(dialog)
       ) {
@@ -358,8 +396,23 @@ export function createPreviewStreamClient(
     send: (input) => {
       if (socket?.readyState !== WebSocket.OPEN) return false;
       if (!control?.canOperate) return false;
-      if (control.controller !== "you") return false;
+      if (
+        input.type === "takeControl"
+          ? control.controller === "another-viewer"
+          : control.controller !== "you"
+      )
+        return false;
       socket.send(JSON.stringify(input));
+      return true;
+    },
+    setFrameCap: (nextWidth, nextHeight) => {
+      nextWidth = Math.max(1, Math.round(nextWidth));
+      nextHeight = Math.max(1, Math.round(nextHeight));
+      if (stopped || (nextWidth === maxWidth && nextHeight === maxHeight)) return true;
+      maxWidth = nextWidth;
+      maxHeight = nextHeight;
+      if (socket?.readyState !== WebSocket.OPEN || !frameCapSupported) return false;
+      socket.send(JSON.stringify({ type: "frameCap", maxWidth, maxHeight }));
       return true;
     },
     stop: () => {
