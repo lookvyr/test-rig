@@ -115,6 +115,19 @@ describe("EnvironmentThreads", () => {
       expect(Option.getOrThrow(recovered.data).messages).toEqual([]);
       yield* TestClock.adjust("500 millis");
       expect((yield* Ref.get(h.savedThreads)).at(-1)?.snapshotSequence).toBe(13);
+      yield* h.replaceWithLegacySession;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        if ((yield* Ref.get(h.subscriptionCount)) >= 3) break;
+        yield* Effect.yieldNow;
+      }
+      expect(yield* Ref.get(h.subscriptionCount)).toBe(3);
+      expect(yield* Ref.get(h.lastSubscribeAfterSequence)).toBe(13);
+      expect(yield* Ref.get(h.lastAcceptTextDeltas)).toBeUndefined();
+      yield* Queue.offer(h.inputs, titleUpdated("Legacy server", 14));
+      yield* awaitThreadState(
+        h.observed,
+        (state) => Option.isSome(state.data) && state.data.value.thread.title === "Legacy server",
+      );
     }),
   );
 

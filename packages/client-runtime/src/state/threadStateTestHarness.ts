@@ -273,6 +273,10 @@ export const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(funct
       supervisorSession,
       Option.some(testSession(client, options)),
     ),
+    replaceWithLegacySession: SubscriptionRef.set(
+      supervisorSession,
+      Option.some(testSession(client)),
+    ),
   };
 });
 
