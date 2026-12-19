@@ -45,7 +45,7 @@ describe("Codex MCP elicitation approvals", () => {
     const approval = {
       ...request,
       serverName: "test_rig",
-      requestedSchema: { type: "object", properties: {} },
+      requestedSchema: { type: "object" as const, properties: {} },
       _meta: {
         codex_approval_kind: "mcp_tool_call",
         tool_name: "t3_thread_send",
@@ -64,7 +64,7 @@ describe("Codex MCP elicitation approvals", () => {
       { _meta: { ...approval._meta, persist: ["session"] } },
       { _meta: { ...approval._meta, codex_approval_kind: "question" } },
       { requestedSchema: request.requestedSchema },
-      { requestedSchema: { type: "object", properties: {}, required: ["answer"] } },
+      { requestedSchema: { type: "object" as const, properties: {}, required: ["answer"] } },
     ]) {
       NodeAssert.equal(projectToolApproval({ ...approval, ...change }, identity), undefined);
     }
