@@ -44,7 +44,10 @@ const request = (
   ...(dispatchIfCurrent === undefined ? {} : { dispatchIfCurrent }),
 });
 
-const delegatedProjection = (disposition: "open" | "stopped" | "disposed" = "open") =>
+const delegatedProjection = (
+  disposition: "open" | "stopped" | "disposed" = "open",
+  retryAtMs?: number,
+) =>
   ({
     ...projection,
     runs: [
@@ -54,6 +57,7 @@ const delegatedProjection = (disposition: "open" | "stopped" | "disposed" = "ope
           disposition,
           nextGeneration: 2,
           delivery: {
+            ...(retryAtMs === undefined ? {} : { retryAtMs }),
             generation: 1,
             messageId: delegatedMessageId,
             taskIds: ["node-provider-continuation-first", "node-provider-continuation-second"],
@@ -461,6 +465,42 @@ describe("ProviderContinuationService", () => {
       }
     });
   });
+
+  it.effect("delays a failed start off the worker and revalidates Stop before delivery", () =>
+    Effect.gen(function* () {
+      for (const stopped of [false, true]) {
+        const dispatched = yield* Queue.unbounded<unknown>();
+        const retryAtMs = DateTime.toEpochMillis(yield* DateTime.now) + 5000;
+        const disposition = yield* Ref.make<"open" | "stopped">("open");
+        yield* Effect.gen(function* () {
+          const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+          yield* requests.offer({
+            ...request(),
+            delegatedCompletion: { parentRunId, generation: 1, messageId: delegatedMessageId },
+          });
+          yield* requests.offer(request());
+          yield* Queue.take(dispatched);
+          yield* TestClock.adjust("4999 millis");
+          assert.equal(yield* Queue.size(dispatched), 0);
+          if (stopped) yield* Ref.set(disposition, "stopped");
+          yield* TestClock.adjust("1 millis");
+          yield* Effect.yieldNow;
+          assert.equal(yield* Queue.size(dispatched), stopped ? 0 : 1);
+        }).pipe(
+          Effect.provide(
+            testLayer({
+              dispatched,
+              getThreadRecords: () =>
+                Ref.get(disposition).pipe(
+                  Effect.map((state) => delegatedProjection(state, retryAtMs)),
+                ),
+            }),
+          ),
+          Effect.scoped,
+        );
+      }
+    }),
+  );
 
   it.effect("drops a delegated completion retry after its delivery closes", () => {
     return Effect.gen(function* () {

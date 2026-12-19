@@ -110,6 +110,7 @@ import {
   providerThreadPredatesBoundary,
   runAfterContextBoundary,
 } from "./contextBoundary.ts";
+import { delegatedDeliveryStartRetry } from "./DelegatedDeliveryRetry.ts";
 import { cancelledBeforeStart, isRestartNoteSource } from "./RestartBackgroundNote.ts";
 import {
   isBufferedProviderNotification,
@@ -11283,6 +11284,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       }
 
+      const evidence =
+        (deliveryRun.status === "failed" || deliveryRun.status === "interrupted") &&
+        cohort.disposition === "open" &&
+        projection.thread.archivedAt === null &&
+        projection.thread.deletedAt === null
+          ? yield* projectionStore.getThreadRecords(threadId, ["providerTurns", "turnItems"], {
+              turnItemTypes: ["error", "run_interrupt_request"],
+              turnItemRunIds: [runId],
+            })
+          : undefined;
+      const retryPlan =
+        evidence === undefined ||
+        evidence.turnItems.some((item) => item.type === "run_interrupt_request")
+          ? undefined
+          : delegatedDeliveryStartRetry(deliveryRun, parentRun.id, delivery.taskIds, {
+              ...projection,
+              ...evidence,
+            });
       const now = yield* DateTime.now;
       const nextTaskStates = new Map<
         OrchestrationV2Subagent["id"],
@@ -11298,7 +11317,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           continue;
         }
         nextTaskStates.set(task.id, {
-          state: deliveryRun.status === "cancelled" ? "pending" : "delivered",
+          state:
+            deliveryRun.status === "cancelled" || retryPlan?.retryTaskIds.has(task.id) === true
+              ? "pending"
+              : "delivered",
           observedByRunId: null,
         });
       }
@@ -11313,8 +11335,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         )
         .map((task) => task.id);
       // Results that arrived while this delivery was outstanding go out
-      // together in one successor. Each child becomes pending once, so a
-      // cohort's successors are bounded by its children.
+      // together in one successor. Only unaccepted starts reopen a failed
+      // wake, with a separate attempt budget for each child.
       const canReserveFollowUp =
         cohort.disposition === "open" &&
         projection.thread.archivedAt === null &&
@@ -11322,6 +11344,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         pendingTaskIds.length > 0;
       const nextDelivery = canReserveFollowUp
         ? {
+            ...(retryPlan !== undefined &&
+            pendingTaskIds.some((id) => retryPlan.retryTaskIds.has(id))
+              ? { retryAtMs: DateTime.toEpochMillis(now) + retryPlan.delayMs }
+              : {}),
             generation: cohort.nextGeneration,
             messageId: yield* mapDelegatedCompletionError(
               idAllocator.allocate.message({

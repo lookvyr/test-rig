@@ -5861,6 +5861,36 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect("marks only a fresh Claude launch lost before init as a dropped prompt", () =>
+    Effect.gen(function* () {
+      for (const initialized of [false, true]) {
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const harness = yield* makeWakeHarnessWithOptions();
+            yield* harness.runtime.startTurn(
+              makeClaudeTestTurnInput({
+                threadId: harness.threadId,
+                providerThread: harness.providerThread,
+                now: yield* DateTime.now,
+                attemptId: RunAttemptId.make(`attempt-claude-pre-init-${initialized}`),
+                text: "Read the delegated result.",
+                attachments: [],
+              }),
+            );
+            if (initialized) yield* harness.offerAndWait(wakeTurnInit);
+            yield* Queue.shutdown(harness.sdkMessages);
+            assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "failed");
+            const turn = harness.events.findLast((event) => event.type === "provider_turn.updated");
+            assert.equal(
+              turn?.type === "provider_turn.updated" && turn.providerTurn.promptDropped,
+              initialized ? undefined : true,
+            );
+          }),
+        );
+      }
+    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
+  );
+
   // The CLI process exits on its own after the turn settled (idle, crash),
   // leaving its background task on the roster. Stop must succeed so the
   // orchestrator goes on to settle what the thread still shows.

@@ -3062,6 +3062,10 @@ interface ActiveClaudeSubagent {
 }
 
 interface ClaudeLiveQueryContext {
+  readonly resumed: boolean;
+  // Only a fresh process that dies before all session evidence can
+  // positively identify an unconsumed launch.
+  receivedInit: boolean;
   readonly nativeThreadId: string;
   readonly query: ClaudeAgentSdkQuerySession;
   readonly queryPolicyKey: string;
@@ -6328,6 +6332,7 @@ export function makeClaudeAdapterV2(
           readonly failure?: OrchestrationV2ProviderFailure;
           readonly threadDisposition?: "reusable" | "broken";
           readonly result?: SDKResultMessage;
+          readonly promptDropped?: boolean;
         }) {
           input.context.steersClosed = true;
           yield* reasoningDeltas.flushTurn(input.context.nativeTurnId);
@@ -6522,6 +6527,9 @@ export function makeClaudeAdapterV2(
                     status: input.status,
                     completedAt: input.completedAt,
                   }),
+                  ...(input.status !== "completed" && input.promptDropped === true
+                    ? { promptDropped: true as const }
+                    : {}),
                   turnTokenUsage: normalizeClaudeTurnTokenUsage(
                     input.result,
                     input.context.subagentsByTaskId.size > 0 ||
@@ -6684,6 +6692,7 @@ export function makeClaudeAdapterV2(
         });
 
         const finalizeActiveTurnAfterQueryExit = Effect.fnUntraced(function* (
+          closedQuery: ClaudeLiveQueryContext,
           cause?: Cause.Cause<ClaudeAgentSdkQueryRunnerError>,
         ) {
           const context = yield* Ref.get(activeTurn);
@@ -6695,6 +6704,7 @@ export function makeClaudeAdapterV2(
           yield* finalizeActiveTurn({
             context,
             status: interrupted ? "interrupted" : "failed",
+            promptDropped: !closedQuery.resumed && !closedQuery.receivedInit,
             completedAt,
             ...(interrupted
               ? {}
@@ -8337,6 +8347,11 @@ export function makeClaudeAdapterV2(
                   : terminalStatusFromResult(message, failureHint),
               completedAt,
               result: message,
+              promptDropped:
+                !interrupted &&
+                message.num_turns === 0 &&
+                !liveQuery.resumed &&
+                !liveQuery.receivedInit,
               ...(terminalFailure === null ? {} : { failure: terminalFailure }),
             });
           }
@@ -8435,6 +8450,16 @@ export function makeClaudeAdapterV2(
           const message = input.message;
           const context = yield* Ref.get(activeTurn);
           const liveQuery = yield* Ref.get(queryContext);
+          if (
+            liveQuery?.query === input.query &&
+            (isClaudeTurnStartMessage(message) ||
+              message.type === "assistant" ||
+              message.type === "user" ||
+              message.type === "stream_event" ||
+              (message.type === "result" && message.num_turns > 0))
+          ) {
+            liveQuery.receivedInit = true;
+          }
           if (
             context !== null &&
             context.pendingSteers.size > 0 &&
@@ -9158,6 +9183,8 @@ export function makeClaudeAdapterV2(
                 }),
           });
           const context: ClaudeLiveQueryContext = {
+            resumed: shouldResume,
+            receivedInit: false,
             disposeMcpRuntime,
             nativeThreadId,
             query: querySession,
@@ -9195,6 +9222,7 @@ export function makeClaudeAdapterV2(
                 );
                 if (ownsLiveQuery) {
                   yield* finalizeActiveTurnAfterQueryExit(
+                    context,
                     exit._tag === "Failure" ? exit.cause : undefined,
                   );
                   yield* endSubagentCallsOfClosedQuery(

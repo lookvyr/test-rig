@@ -1,5 +1,6 @@
 import { CommandId, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as DateTime from "effect/DateTime";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
@@ -121,6 +122,18 @@ export const workerLive = Layer.effectDiscard(
           if (delivery === undefined) {
             yield* clearRetryAttempt(retryKey);
             return;
+          }
+          // Never sleep on the worker itself. Re-read the durable generation on
+          // wake so Stop, disposal or acknowledgement while delayed wins.
+          if (delivery.retryAtMs !== undefined) {
+            const delay = delivery.retryAtMs - DateTime.toEpochMillis(yield* DateTime.now);
+            if (delay > 0) {
+              yield* Effect.sleep(`${delay} millis`).pipe(
+                Effect.andThen(requests.offer(request)),
+                Effect.forkScoped,
+              );
+              return;
+            }
           }
           const commandId = yield* ids.allocate.command({
             fixtureName: "delegated-completion",

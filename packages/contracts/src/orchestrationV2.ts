@@ -613,6 +613,8 @@ export type OrchestrationV2DelegatedCompletionTaskDelivery =
   typeof OrchestrationV2DelegatedCompletionTaskDelivery.Type;
 
 export const OrchestrationV2DelegatedCompletionDelivery = Schema.Struct({
+  /** Hold failed starts through re-offers and restart, until the next bounded retry. */
+  retryAtMs: Schema.optional(NonNegativeInt),
   generation: PositiveInt,
   messageId: MessageId,
   taskIds: Schema.Array(NodeId),
@@ -1279,6 +1281,8 @@ export type OrchestrationV2ProviderTurnTokenUsage =
   typeof OrchestrationV2ProviderTurnTokenUsage.Type;
 
 export const OrchestrationV2ProviderTurn = Schema.Struct({
+  /** Positive provider evidence that this attempt ended before taking its prompt. */
+  promptDropped: Schema.optional(Schema.Literal(true)),
   id: ProviderTurnId,
   providerThreadId: ProviderThreadId,
   nodeId: NodeId,

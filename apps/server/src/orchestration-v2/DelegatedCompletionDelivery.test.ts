@@ -1,3 +1,4 @@
+import { delegatedDeliveryStartRetry } from "./DelegatedDeliveryRetry.ts";
 import * as ProviderContinuationRequests from "./ProviderContinuationRequests.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
 import { runFinalizationDependenciesTestLayer } from "./RunFinalizationService.testkit.ts";
@@ -1662,12 +1663,82 @@ it.layer(TestLayer)("delegated tasks across a server restart", (it) => {
   // A running provider turn does not prove the provider consumed the delivery
   // (Claude marks the turn running before it reads the prompt), so a cut
   // delivery is offered again even when a continuation resumes that turn.
-  it.effect("re-offers a cut delivery even when a continuation resumes its turn", () =>
+  it.effect(
+    "bounds failed delivery starts separately per child and never retries an accepted turn",
+    () =>
+      Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread:wake-failure");
+        const parentRunId = RunId.make("run:wake-parent");
+        const task = NodeId.make("node:wake-task");
+        const late = NodeId.make("node:wake-sibling");
+        const runs = [1, 2, 3].map(
+          (ordinal) =>
+            runEvent({
+              threadId,
+              runId: RunId.make(`run:delivery:${ordinal}`),
+              ordinal,
+              status: "failed",
+              now,
+            }).payload,
+        );
+        const messages = runs.map((run) => ({
+          id: run.userMessageId,
+          delegatedCompletion: {
+            parentRunId,
+            generation: run.ordinal,
+            taskIds: run.ordinal === 3 ? [task, late] : [task],
+          },
+        }));
+        const projection = { runs, messages, providerTurns: [], turnItems: [] };
+        const [one, two, three] = runs;
+        if (!one || !two || !three) return assert.fail("expected three delivery attempts");
+        assert.equal(
+          delegatedDeliveryStartRetry(one, parentRunId, [task], projection)?.delayMs,
+          5000,
+        );
+        assert.equal(
+          delegatedDeliveryStartRetry(two, parentRunId, [task], projection)?.delayMs,
+          30000,
+        );
+        assert.equal(
+          delegatedDeliveryStartRetry(three, parentRunId, [task], projection),
+          undefined,
+        );
+        const retry = delegatedDeliveryStartRetry(three, parentRunId, [task, late], projection);
+        assert.deepEqual([...(retry?.retryTaskIds ?? [])], [late]);
+        assert.equal(retry?.delayMs, 5000);
+        assert.equal(
+          delegatedDeliveryStartRetry(one, parentRunId, [task], {
+            ...projection,
+            providerTurns: [{ runAttemptId: one.activeAttemptId }],
+          }),
+          undefined,
+        );
+        const interrupted = { ...one, status: "interrupted" as const };
+        assert.equal(
+          delegatedDeliveryStartRetry(interrupted, parentRunId, [task], projection),
+          undefined,
+        );
+        assert.equal(
+          delegatedDeliveryStartRetry(interrupted, parentRunId, [task], {
+            ...projection,
+            providerTurns: [{ runAttemptId: one.activeAttemptId, promptDropped: true }],
+          })?.delayMs,
+          5000,
+        );
+      }),
+  );
+  it.effect("re-offers a cut delivery and persists a delay for failed starts", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const eventSink = yield* EventSink.EventSinkV2;
       const now = yield* DateTime.now;
-      const seed = (name: string, continuationPending: boolean) =>
+      const seed = (
+        name: string,
+        continuationPending: boolean,
+        status: "failed" | "cancelled" = "cancelled",
+      ) =>
         Effect.gen(function* () {
           const threadId = ThreadId.make(`thread:${name}`);
           const runId = RunId.make(`run:${name}`);
@@ -1714,7 +1785,7 @@ it.layer(TestLayer)("delegated tasks across a server restart", (it) => {
                 threadId,
                 runId: deliveryRunId,
                 ordinal: 2,
-                status: "cancelled",
+                status,
                 now,
                 providerThreadId: parentProviderThreadId(threadId),
                 userMessageId: messageId,
@@ -1735,10 +1806,11 @@ it.layer(TestLayer)("delegated tasks across a server restart", (it) => {
         });
       const cut = yield* seed("delivery-cut", false);
       const resumed = yield* seed("delivery-resumed", true);
+      const failed = yield* seed("delivery-failed", false, "failed");
 
       yield* orchestrator.recoverDelegatedTasks;
 
-      for (const seeded of [cut, resumed]) {
+      for (const seeded of [cut, resumed, failed]) {
         const projection = yield* orchestrator.getThreadProjection(seeded.threadId);
         assert.deepEqual(
           projection.subagents.find((row) => row.id === seeded.taskId)?.completionDelivery?.state,
@@ -1747,6 +1819,9 @@ it.layer(TestLayer)("delegated tasks across a server restart", (it) => {
         const delivery = projection.runs.find((row) => row.id === seeded.runId)?.delegatedCompletion
           ?.delivery;
         assert.equal(delivery?.generation, 2);
+        if (seeded === failed) {
+          assert.equal(delivery?.retryAtMs, DateTime.toEpochMillis(now) + 5000);
+        } else assert.equal(delivery?.retryAtMs, undefined);
         assert.deepEqual(delivery?.taskIds, [seeded.taskId]);
       }
     }),
