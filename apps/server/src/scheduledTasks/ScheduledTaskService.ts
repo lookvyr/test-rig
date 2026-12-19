@@ -382,9 +382,10 @@ export const layer = Layer.effect(
     // that landed after upsert loaded the previous task.
     const saveTask = (
       task: ScheduledTask,
-      requireExisting: boolean,
-      expected?: ScheduledTask | null,
-      keepBinding?: boolean,
+      input: ScheduledTaskUpsertInput,
+      expected: ScheduledTask | null | undefined,
+      keptSchedule: ScheduledTask["schedule"] | null,
+      unboundThreadId: ScheduledTask["threadId"],
     ) =>
       sql<{ task_id: string }>`
         INSERT INTO scheduled_tasks (
@@ -436,9 +437,9 @@ export const layer = Layer.effect(
           ${task.runCount},
           ${task.freshSession === true ? 1 : 0},
           ${scheduledTaskThreadMode(task)},
-          ${scheduledTaskEffectiveSendMode(task)},
+          ${task.sendMode ?? "queue"},
           ${task.gateScript ?? null}
-        WHERE (${requireExisting ? 0 : 1} = 1 OR EXISTS (SELECT 1 FROM scheduled_tasks WHERE task_id = ${task.id}))
+        WHERE (${input.requireExisting ? 0 : 1} = 1 OR EXISTS (SELECT 1 FROM scheduled_tasks WHERE task_id = ${task.id}))
         ${
           expected === undefined
             ? sql``
@@ -456,21 +457,32 @@ export const layer = Layer.effect(
           enabled = excluded.enabled,
           schedule_json = excluded.schedule_json,
           project_id = excluded.project_id,
-          thread_id = CASE WHEN ${keepBinding ? 1 : 0} = 1
-            AND scheduled_tasks.project_id = excluded.project_id
-            AND excluded.thread_mode <> 'new_thread' AND excluded.thread_id IS NULL
-            THEN scheduled_tasks.thread_id ELSE excluded.thread_id END,
+          -- A first dispatch may have bound a thread since the edit read its row.
+          thread_id = CASE
+            WHEN excluded.thread_mode = 'new_thread' THEN NULL
+            WHEN excluded.project_id != scheduled_tasks.project_id THEN excluded.thread_id
+            ELSE COALESCE(excluded.thread_id, NULLIF(scheduled_tasks.thread_id, ${unboundThreadId}))
+          END,
           workspace_strategy_json = excluded.workspace_strategy_json,
           model_selection_json = excluded.model_selection_json,
           runtime_mode = excluded.runtime_mode,
           interaction_mode = excluded.interaction_mode,
           creation_source = excluded.creation_source,
-          updated_at = excluded.updated_at,
-          next_run_at = excluded.next_run_at,
+          updated_at = MAX(scheduled_tasks.updated_at, excluded.updated_at),
+          -- Preserve a slot advanced by a concurrent run when only metadata changed.
+          next_run_at = CASE
+            WHEN ${keptSchedule === null ? 0 : 1} = 1
+              AND scheduled_tasks.schedule_json IN (
+                excluded.schedule_json, ${keptSchedule === null ? null : JSON.stringify(keptSchedule)}
+              )
+              AND scheduled_tasks.enabled = excluded.enabled
+            THEN scheduled_tasks.next_run_at ELSE excluded.next_run_at END,
           fresh_session = excluded.fresh_session,
           thread_mode = excluded.thread_mode,
-          send_mode = excluded.send_mode,
-          gate_script = excluded.gate_script
+          send_mode = COALESCE(${input.sendMode ?? null}, scheduled_tasks.send_mode),
+          -- An agent or an older client cannot override a concurrent user gate change.
+          gate_script = CASE WHEN ${input.gateScript === undefined ? 0 : 1} = 1
+            THEN excluded.gate_script ELSE scheduled_tasks.gate_script END
         RETURNING task_id
       `.pipe(
         Effect.mapError((cause) =>
@@ -1103,6 +1115,11 @@ export const layer = Layer.effect(
               creationSource: active.creationSource,
             })
             .pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  destinationProjectId = projectId;
+                }),
+              ),
               Effect.catchTags({
                 ThreadManagementThreadNotFoundError: (error) =>
                   retries === 0
@@ -1112,13 +1129,7 @@ export const layer = Layer.effect(
                         Effect.flatMap((shell) =>
                           shell === null || shell.projectId === projectId
                             ? Effect.fail(error)
-                            : sendBound(threadId, shell.projectId, retries - 1).pipe(
-                                Effect.tap(() =>
-                                  Effect.sync(() => {
-                                    destinationProjectId = shell.projectId;
-                                  }),
-                                ),
-                              ),
+                            : sendBound(threadId, shell.projectId, retries - 1),
                         ),
                       ),
               }),
@@ -1598,10 +1609,8 @@ export const layer = Layer.effect(
           projectId: input.projectId,
           threadId,
           threadMode,
-          sendMode:
-            threadMode === "continue"
-              ? (input.sendMode ?? existingTask?.sendMode ?? "queue")
-              : "queue",
+          // Only continuing threads may steer. Keep this preference across mode changes.
+          sendMode: input.sendMode ?? existingTask?.sendMode ?? "queue",
           ...(gateScript == null ? {} : { gateScript }),
           workspaceStrategy: input.workspaceStrategy,
           modelSelection: input.modelSelection,
@@ -1624,9 +1633,10 @@ export const layer = Layer.effect(
         };
         yield* saveTask(
           task,
-          input.requireExisting === true,
+          input,
           expected,
-          input.unbindThread !== true,
+          scheduleUnchanged ? existingTask.schedule : null,
+          threadId === null && input.unbindThread ? (existingTask?.threadId ?? null) : null,
         );
         yield* notifyChanged;
         return { task: (yield* findTask(id)) ?? task };

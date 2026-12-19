@@ -16,6 +16,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -131,6 +132,7 @@ it.effect.each(["continue", "fresh_session", "new_thread"] as const)(
           sendMode: "auto",
           enabled: false,
         });
+        expect(task.sendMode).toBe("auto");
         const first = yield* tasks.runNow({ id: task.id });
         expect(first.threadId).toBe(threadId);
         expect(first.task.threadId).toBe(threadMode === "new_thread" ? null : threadId);
@@ -543,7 +545,12 @@ it.effect("follows a bound thread to its new project with the same message and c
         getThreadShell: () =>
           Effect.succeed({
             ...shell,
-            projectId: deliveries.length === 0 ? projectId : other,
+            projectId:
+              deliveries.length === 0
+                ? projectId
+                : deliveries.length === 1
+                  ? ProjectId.make("project:temporary")
+                  : other,
           } as never),
         sendToThread: (request) => {
           deliveries.push(request);
@@ -561,9 +568,9 @@ it.effect("follows a bound thread to its new project with the same message and c
       const result = yield* service.runNow({ id: task.id });
       expect(result.threadId).toBe(threadId);
       expect(result.task.projectId).toBe(other);
-      expect(deliveries).toHaveLength(2);
-      expect(deliveries[1]?.commandId).toBe(deliveries[0]?.commandId);
-      expect(deliveries[1]?.messageId).toBe(deliveries[0]?.messageId);
+      expect(deliveries).toHaveLength(3);
+      expect(deliveries[2]?.commandId).toBe(deliveries[0]?.commandId);
+      expect(deliveries[2]?.messageId).toBe(deliveries[0]?.messageId);
       expect(deliveries[1]?.modelSelection).toBeUndefined();
       expect((yield* service.find(task.id))?.projectId).toBe(other);
     }).pipe(Effect.provide(harness.service), Effect.scoped);
@@ -623,4 +630,43 @@ it.effect("follows a declined steer into the fallback run before reporting the o
       expect((yield* service.find(task.id))?.lastRunError).toBe("The run was stopped.");
     }).pipe(Effect.provide(harness.service), Effect.scoped);
   }).pipe(Effect.provide(V2SqlitePersistenceMemory)),
+);
+
+it.effect(
+  "keeps a concurrent gate change, delivery preference and advanced slot during a slow legacy edit",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(start);
+      const validation = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const harness = yield* makeHarness({
+        management: {
+          getThreadShell: () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(validation, undefined);
+              yield* Deferred.await(release);
+              return shell as never;
+            }),
+        },
+      });
+      yield* Effect.gen(function* () {
+        const tasks = yield* Tasks.ScheduledTaskService;
+        const { task } = yield* tasks.upsert({ ...input, gateScript: "exit 0" });
+        const saving = yield* tasks
+          .upsert({ ...input, threadId, title: "Legacy edit" })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(validation);
+        yield* TestClock.adjust("15 seconds");
+        yield* tasks.upsert({ ...input, gateScript: "exit 1", sendMode: "auto" });
+        yield* tasks.runNow({ id: task.id });
+        yield* Deferred.succeed(release, undefined);
+        const { task: saved } = yield* Fiber.join(saving);
+        expect(saved.title).toBe("Legacy edit");
+        expect(saved.gateScript).toBe("exit 1");
+        expect(saved.sendMode).toBe("auto");
+        expect(saved.runCount).toBe(1);
+        expect(saved.nextRunAt).toBe(at(75));
+        expect(saved.updatedAt).toBe(at(15));
+      }).pipe(Effect.provide(harness.service), Effect.scoped);
+    }).pipe(Effect.provide(V2SqlitePersistenceMemory)),
 );
