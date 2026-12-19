@@ -15,6 +15,7 @@ import type {
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import type * as Stream from "effect/Stream";
+import type { LocalModelPreferences } from "../localModelPreferences.ts";
 import type { ProviderMaintenanceCapabilities } from "../providerMaintenance.ts";
 
 export type ProviderMaintenanceActionKind = "update";
@@ -26,6 +27,8 @@ export interface ProviderRegistryShape {
    * instances of the same driver) and disambiguate via `instanceId`.
    */
   readonly getProviders: Effect.Effect<ReadonlyArray<ServerProvider>>;
+  /** Read only the local desktop's model picker preferences, on demand. */
+  readonly getModelPreferences: Effect.Effect<LocalModelPreferences>;
 
   /**
    * Refresh all providers, or the default instance of the specified

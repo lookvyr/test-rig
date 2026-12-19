@@ -99,6 +99,40 @@ export const OrchestratorMcpTargetOptions = Schema.Union([
 ]);
 export type OrchestratorMcpTargetOptions = typeof OrchestratorMcpTargetOptions.Type;
 
+const CanonicalMcpModelSelection = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  model: TrimmedNonEmptyString,
+  options: Schema.optionalKey(OrchestratorMcpTargetOptions),
+});
+
+// Keep legacy provider calls working, while refusing malformed option values
+// instead of silently dropping them through the storage compatibility decoder.
+export const OrchestratorMcpModelSelection = Schema.Union([
+  CanonicalMcpModelSelection,
+  Schema.Struct({
+    provider: ProviderInstanceId,
+    instanceId: Schema.optionalKey(Schema.Never),
+    model: TrimmedNonEmptyString,
+    options: Schema.optionalKey(OrchestratorMcpTargetOptions),
+  }).pipe(
+    Schema.decodeTo(
+      Schema.toType(CanonicalMcpModelSelection),
+      SchemaTransformation.transform({
+        decode: ({ provider, model, options }) => ({
+          instanceId: provider,
+          model,
+          ...(options === undefined ? {} : { options }),
+        }),
+        encode: ({ instanceId, model, options }) => ({
+          provider: instanceId,
+          model,
+          ...(options === undefined ? {} : { options }),
+        }),
+      }),
+    ),
+  ),
+]);
+
 export const OrchestratorMcpTarget = Schema.Struct({
   providerInstanceId: Schema.optional(
     ProviderInstanceId.annotate({
@@ -653,6 +687,12 @@ export const OrchestratorMcpThreadInterruptResult = Schema.Struct({
 export type OrchestratorMcpThreadInterruptResult = typeof OrchestratorMcpThreadInterruptResult.Type;
 
 export const OrchestratorMcpCapabilitiesInput = Schema.Struct({
+  refresh: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Refresh enabled local Codex and Claude instances before listing their models and options.",
+    }),
+  ),
   search: Schema.optional(
     TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({
       description: "Match model ids and labels. Replaces the short list.",
@@ -677,6 +717,7 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
       id: Schema.String,
       /** Omitted when it only restates the id. */
       label: Schema.optional(Schema.String),
+      favorite: Schema.optional(Schema.Literal(true)),
       options: Schema.optional(Schema.Array(OrchestratorMcpModelOption)),
     }),
   ),

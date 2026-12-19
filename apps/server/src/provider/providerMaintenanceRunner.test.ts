@@ -155,6 +155,7 @@ function makeRegistry(
     });
 
     const registry: ProviderRegistryShape = {
+      getModelPreferences: Effect.succeed({ favorites: [], providerModelPreferences: {} }),
       getProviders: Ref.get(providersRef),
       refresh: () => Ref.get(providersRef),
       refreshInstance: () => Ref.get(providersRef),

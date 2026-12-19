@@ -3,6 +3,7 @@ import * as ServerSettings from "../../../serverSettings.ts";
 import {
   EnvironmentId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
   type OrchestrationV2ThreadShell,
@@ -18,6 +19,8 @@ import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts"
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as Project from "../../../project/ProjectService.ts";
+import { makeProviderRegistryLayer } from "../../../provider/testUtils/providerRegistryMock.ts";
+import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "../../../workspace/TaskFolders.ts";
 import { v2Project } from "../../../orchestration-v2/testkit/fixtures.ts";
@@ -36,7 +39,14 @@ it.effect("attributes a launched thread's first message to the calling thread", 
       id: sourceThreadId,
       projectId,
       providerInstanceId,
-      modelSelection,
+      modelSelection: {
+        ...modelSelection,
+        options: [
+          { id: "reasoningEffort", value: "high" },
+          { id: "serviceTier", value: "priority" },
+          { id: "fastMode", value: true },
+        ],
+      },
       runtimeMode: "full-access",
       interactionMode: "default",
       activeRunId: "active-run",
@@ -71,6 +81,24 @@ it.effect("attributes a launched thread's first message to the calling thread", 
         },
       }),
       Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+      makeProviderRegistryLayer([
+        {
+          instanceId: providerInstanceId,
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          status: "ready",
+          version: "1",
+          checkedAt: "2026-10-17T00:00:00.000Z",
+          models: [{ slug: "gpt-5", name: "gpt-5", isCustom: false, capabilities: null }],
+          slashCommands: [],
+          skills: [],
+        },
+      ]),
+      Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+        list: () => Effect.succeed([providerInstanceId]),
+      }),
       TaskFolders.layerTest,
       Layer.mock(Project.ProjectService)({
         getById: (id) => Effect.succeed(Option.some({ ...v2Project, id, deletedAt: null })),
@@ -85,6 +113,32 @@ it.effect("attributes a launched thread's first message to the calling thread", 
     const toolkit = yield* ProjectToolkit.pipe(
       Effect.provide(ProjectHandlersLive.pipe(Layer.provide(dependencies))),
     );
+    for (const [selection, code] of [
+      [{ ...modelSelection, model: "unknown" }, "model_unavailable"],
+      [
+        { ...modelSelection, instanceId: ProviderInstanceId.make("unregistered") },
+        "provider_unavailable",
+      ],
+      [
+        {
+          ...modelSelection,
+          options: [
+            { id: "fastMode", value: true },
+            { id: "fastMode", value: false },
+          ],
+        },
+        "invalid_request",
+      ],
+    ] as const) {
+      const rejected = yield* toolkit
+        .handle("t3_thread_launch", {
+          title: "Invalid selection",
+          modelSelection: selection,
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      expect(rejected.at(-1)?.result).toMatchObject({ code });
+      expect(launch).toBeUndefined();
+    }
     const result = yield* toolkit
       .handle("t3_thread_launch", {
         title: "Audit\u2028extra",
@@ -97,7 +151,13 @@ it.effect("attributes a launched thread's first message to the calling thread", 
       title: "Audit",
       generateTitle: true,
       initialMessage: { senderThreadId: sourceThreadId },
+      modelSelection: { ...modelSelection, options: [{ id: "reasoningEffort", value: "high" }] },
     });
+    const fast = { ...modelSelection, options: [{ id: "fastMode", value: true }] };
+    yield* toolkit
+      .handle("t3_thread_launch", { title: "Explicit", modelSelection: fast })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    expect(launch).toMatchObject({ modelSelection: fast });
   }),
 );
 
@@ -146,6 +206,10 @@ it.effect("launches a scratch thread into the Scratch project", () =>
         },
       }),
       Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+      makeProviderRegistryLayer(),
+      Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+        list: () => Effect.succeed([providerInstanceId]),
+      }),
       TaskFolders.layerTest,
       Layer.mock(Project.ProjectService)({
         getById: (id) => Effect.succeed(Option.some({ ...v2Project, id, deletedAt: null })),
@@ -359,6 +423,10 @@ const launchFrom = (
         },
       }),
       Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+      makeProviderRegistryLayer(),
+      Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+        list: () => Effect.succeed([providerInstanceId]),
+      }),
       TaskFolders.layerTest,
       Layer.mock(Project.ProjectService)({
         getById: (id) => Effect.succeed(Option.some({ ...v2Project, id, deletedAt: null })),

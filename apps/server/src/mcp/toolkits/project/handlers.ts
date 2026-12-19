@@ -87,10 +87,6 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
     Effect.gen(function* () {
       const { caller, scope, threads } = yield* readMutationCaller();
       yield* assertUnattendedCaller(caller, "Project launches");
-      const runtimeMode = yield* OrchestrationMcp.resolveSpawnRuntimeMode(
-        caller.runtimeMode,
-        input.runtimeMode,
-      );
       const interactionMode = yield* OrchestrationMcp.resolveInteractionMode(
         caller.interactionMode,
         input.interactionMode,
@@ -142,6 +138,23 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
           message:
             "scratch:true picks its own project and folder; omit projectId and workspaceStrategy.",
         });
+      // The durable launch and initial-message receipts share stable ids. A retry
+      // must not change the original project or depend on the original upload.
+      const launched =
+        input.clientRequestId === undefined
+          ? null
+          : yield* threads.getThreadShell(threadId).pipe(Effect.mapError(unavailable));
+      const replaying = launched !== null;
+      const target =
+        launched === null
+          ? yield* OrchestrationMcp.resolveLaunchTarget(caller.modelSelection, input.modelSelection)
+          : { modelSelection: launched.modelSelection, supportedRuntimeModes: undefined };
+      const { modelSelection } = target;
+      const runtimeMode = yield* OrchestrationMcp.resolveSpawnRuntimeMode(
+        caller.runtimeMode,
+        input.runtimeMode,
+        target,
+      );
       const projectId =
         input.scratch === true
           ? (yield* ManagedProjectFolders.ManagedProjectFolders.pipe(
@@ -155,13 +168,6 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
               ),
             )).projectId
           : (input.projectId ?? caller.projectId);
-      // The durable launch and initial-message receipts share stable ids. A retry
-      // must not change the original project or depend on the original upload.
-      const launched =
-        input.clientRequestId === undefined
-          ? null
-          : yield* threads.getThreadShell(threadId).pipe(Effect.mapError(unavailable));
-      const replaying = launched !== null;
       if (launched !== null && (launched.projectId !== projectId || launched.deletedAt !== null))
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -228,8 +234,6 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
         replaying && input.workspaceStrategy?.type !== "existing_worktree" ? undefined : project,
         input.workspaceStrategy,
       );
-      const modelSelection =
-        launched?.modelSelection ?? input.modelSelection ?? caller.modelSelection;
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
         threadId,

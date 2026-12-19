@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 
 import {
   OrchestratorMcpCreateThreadsInput,
+  OrchestratorMcpModelSelection,
   OrchestratorMcpDelegateTaskInput,
   OrchestratorMcpDelegateTaskResult,
   OrchestratorMcpRequestSecretInput,
@@ -16,6 +17,7 @@ import {
   OrchestratorMcpThreadWaitInput,
 } from "./orchestratorMcp.ts";
 
+const decodeLaunchSelection = Schema.decodeUnknownSync(OrchestratorMcpModelSelection);
 const decodeCreateThreadsInput = Schema.decodeUnknownSync(OrchestratorMcpCreateThreadsInput);
 const decodeDelegateTaskInput = Schema.decodeUnknownSync(OrchestratorMcpDelegateTaskInput);
 const decodeDelegateTaskResult = Schema.decodeUnknownSync(OrchestratorMcpDelegateTaskResult);
@@ -102,6 +104,25 @@ describe("orchestrator MCP contracts", () => {
         pendingApproval: { ...pendingApproval, kind: "user_input" },
       }),
     ).toThrow();
+  });
+
+  it("accepts canonical and historical launch selection ids with strict options", () => {
+    for (const id of [{ instanceId: "codex" }, { provider: "codex" }]) {
+      expect(decodeLaunchSelection({ ...id, model: "gpt-5", options: { fastMode: true } })).toEqual(
+        {
+          instanceId: "codex",
+          model: "gpt-5",
+          options: [{ id: "fastMode", value: true }],
+        },
+      );
+      expect(() =>
+        decodeLaunchSelection({ ...id, model: "gpt-5", options: { effort: 3 } }),
+      ).toThrow();
+    }
+    expect(() =>
+      decodeLaunchSelection({ instanceId: "", provider: "codex", model: "gpt-5" }),
+    ).toThrow();
+    expect(() => Schema.toJsonSchemaDocument(OrchestratorMcpModelSelection)).not.toThrow();
   });
 
   it("decodes target model options in canonical and shorthand shapes", () => {

@@ -15,6 +15,7 @@ import {
   ProjectId,
   OrchestratorMcpFailure,
   OrchestratorMcpClientRequestId,
+  OrchestratorMcpModelSelection,
   SourceControlCloneRepositoryInput,
   SourceControlCloneRepositoryResult,
   WorkspaceFolder,
@@ -24,6 +25,8 @@ import * as Path from "effect/Path";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "../../../workspace/TaskFolders.ts";
 import * as ServerConfig from "../../../config.ts";
+import * as ProviderRegistry from "../../../provider/Services/ProviderRegistry.ts";
+import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as Crypto from "effect/Crypto";
 import * as Schema from "effect/Schema";
@@ -86,6 +89,7 @@ const ProjectCreateTool = Tool.make("t3_project_create", {
     "Register a project folder. `createWorkspaceRootIfMissing` creates it; a registered folder is rejected. No `workspaceRoot`: makes a git repo from `title` with README, icon, first commit (`commitError` on failure; project still exists). Clone first with `t3_project_clone` if needed.",
   parameters: Schema.Struct({
     ...ProjectCreatePayload.fields,
+    defaultModelSelection: Schema.optional(Schema.NullOr(OrchestratorMcpModelSelection)),
     workspaceRoot: Schema.optional(ProjectCreatePayload.fields.workspaceRoot),
   }),
   success: Schema.Struct({ ...Project.fields, commitError: Schema.optional(Schema.String) }),
@@ -95,7 +99,11 @@ const ProjectUpdateTool = Tool.make("t3_project_update", {
   ...shared,
   description:
     "Update one project's settings, pin or archive it, or change its extra folders. Omitted fields are unchanged.",
-  parameters: Schema.Struct({ projectId: ProjectId, ...ProjectUpdatePayload.fields }),
+  parameters: Schema.Struct({
+    projectId: ProjectId,
+    ...ProjectUpdatePayload.fields,
+    defaultModelSelection: Schema.optional(Schema.NullOr(OrchestratorMcpModelSelection)),
+  }),
 }).annotate(Tool.Destructive, true);
 const ProjectDeleteTool = Tool.make("t3_project_delete", {
   ...shared,
@@ -158,7 +166,12 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
       }),
     ),
     title: TrimmedNonEmptyString,
-    modelSelection: Schema.optional(ModelSelection),
+    modelSelection: Schema.optional(
+      OrchestratorMcpModelSelection.annotate({
+        description:
+          "Use an instanceId, model and optional options from orchestrator_capabilities. Fast mode requires explicit opt-in for each thread.",
+      }),
+    ),
     runtimeMode: Schema.optional(OfferedRuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
     workspaceStrategy: Schema.optional(
@@ -190,6 +203,8 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   dependencies: [
     ...shared.dependencies,
     ThreadLaunchService.ThreadLaunchService,
+    ProviderRegistry.ProviderRegistry,
+    ProviderAdapterRegistry.ProviderAdapterRegistryV2,
     ManagedProjectFolders.ManagedProjectFolders,
     FileSystem.FileSystem,
     Path.Path,

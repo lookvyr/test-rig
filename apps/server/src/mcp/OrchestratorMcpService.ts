@@ -120,6 +120,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderRegistry from "../provider/Services/ProviderRegistry.ts";
+import { localModels, type LocalModelPreferences } from "../provider/localModelPreferences.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { withHistoryRead } from "./historyRead.ts";
@@ -310,10 +311,11 @@ const LISTED_MODEL_LIMIT = 8;
  */
 function listCapabilityModels(input: {
   readonly provider: ServerProvider;
+  readonly visible: ReadonlyArray<ServerProviderModel>;
   readonly isPinned: (model: ServerProviderModel) => boolean;
   readonly searchTerms: ReadonlyArray<string>;
 }) {
-  const visible = input.provider.models;
+  const { visible } = input;
   const { instanceId, driver, displayName } = input.provider;
   const providerText = `${instanceId} ${driver} ${displayName ?? ""}`.toLowerCase();
   // Whole ids like "codex-work" and their parts both name the provider.
@@ -431,6 +433,83 @@ export function invalidOptionSelections(
   }
   return problems;
 }
+
+/** Validate before creating any thread, receiving an upload, or touching the checkout. */
+const explicitModelSelection = Effect.fn("OrchestratorMcpService.explicitModelSelection")(
+  function* (provider: ServerProvider, selection: ModelSelection) {
+    const { instanceId, model } = selection;
+    const advertised =
+      provider.models.find((candidate) => candidate.slug === model) ??
+      provider.models.find((candidate) => candidate.aliases?.includes(model));
+    // Providers that advertise no catalog accept the caller's own slug.
+    if (provider.models.length > 0 && advertised === undefined) {
+      return yield* failure(
+        "model_unavailable",
+        `Model ${model} is not advertised by provider ${instanceId}.`,
+      );
+    }
+    const descriptors = advertised?.capabilities?.optionDescriptors;
+    const options = withLegacyUltracodeEffort(descriptors, selection.options);
+    if (options !== undefined) {
+      const invalid = invalidOptionSelections(options, descriptors);
+      if (invalid.length > 0) {
+        return yield* failure(
+          "invalid_request",
+          `Model ${model} on provider ${instanceId} rejected options: ${invalid.join(" ")}`,
+        );
+      }
+    }
+    return { instanceId, model, ...(options === undefined ? {} : { options }) };
+  },
+);
+
+function inheritedOptions(selection: ModelSelection, provider: ServerProvider | undefined) {
+  const descriptors = provider?.models.find((candidate) => candidate.slug === selection.model)
+    ?.capabilities?.optionDescriptors;
+  return withLegacyUltracodeEffort(descriptors, selection.options)?.filter(
+    (option) => option.id !== "fastMode" && option.id !== "serviceTier",
+  );
+}
+
+/** Both shipped drivers expose instance-scoped catalogs on this machine. */
+export const resolveLaunchTarget = Effect.fn("OrchestratorMcpService.resolveLaunchTarget")(
+  function* (inherited: ModelSelection, requested: ModelSelection | undefined) {
+    const registry = yield* ProviderRegistry.ProviderRegistry;
+    const { instanceId, model } = requested ?? inherited;
+    const provider = (yield* registry.getProviders).find(
+      (candidate) => candidate.instanceId === instanceId,
+    );
+    if (requested === undefined) {
+      // The parent is already running. A stale health snapshot must not block
+      // inheritance, but a new thread needs its own Fast mode opt-in.
+      const options = inheritedOptions(inherited, provider);
+      return {
+        modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
+        supportedRuntimeModes: provider?.supportedRuntimeModes,
+      };
+    }
+    if (!provider)
+      return yield* failure(
+        "provider_unavailable",
+        `Provider instance ${instanceId} is not registered.`,
+      );
+    const adapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
+    const constraints = providerConstraints(
+      provider,
+      (yield* adapters.list()).includes(instanceId),
+    );
+    if (constraints.length > 0) {
+      return yield* failure(
+        "provider_unavailable",
+        `Provider ${instanceId} cannot start a thread. ${constraints.join(" ")}`,
+      );
+    }
+    return {
+      modelSelection: yield* explicitModelSelection(provider, requested),
+      supportedRuntimeModes: provider.supportedRuntimeModes,
+    };
+  },
+);
 
 function taskStatusForRun(
   run: Pick<OrchestrationV2Run, "status"> | undefined,
@@ -1375,6 +1454,7 @@ const make = Effect.gen(function* () {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
     readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
+    readonly modelPreferences?: Effect.Effect<LocalModelPreferences>;
   }): Effect.Effect<ResolvedTarget, OrchestratorMcpFailure> =>
     Effect.gen(function* () {
       const requestedInstanceId = input.target?.providerInstanceId;
@@ -1440,50 +1520,33 @@ const make = Effect.gen(function* () {
       }
 
       const inheritedSelection = input.parent.thread.modelSelection;
-      const requestedModel = input.target?.model;
       const model =
-        requestedModel ??
+        input.target?.model ??
         (instanceId === inheritedSelection.instanceId
           ? inheritedSelection.model
-          : provider?.models[0]?.slug);
+          : localModels(
+              provider,
+              yield* input.modelPreferences ?? providerRegistry.getModelPreferences,
+            ).preferred?.slug);
       if (model === undefined) {
         return yield* failure(
           "model_unavailable",
-          `Provider ${instanceId} has no model available for inheritance.`,
-        );
-      }
-      if (
-        requestedModel !== undefined &&
-        provider !== undefined &&
-        provider.models.length > 0 &&
-        !provider.models.some((candidate) => candidate.slug === requestedModel)
-      ) {
-        return yield* failure(
-          "model_unavailable",
-          `Model ${requestedModel} is not advertised by provider ${instanceId}.`,
+          `Provider ${instanceId} has no visible model for inheritance. Specify a model explicitly.`,
         );
       }
 
-      const descriptors = provider.models.find((candidate) => candidate.slug === model)
-        ?.capabilities?.optionDescriptors;
-      const requestedOptions = withLegacyUltracodeEffort(descriptors, input.target?.options);
-      if (requestedOptions !== undefined) {
-        const invalid = invalidOptionSelections(requestedOptions, descriptors);
-        if (invalid.length > 0) {
-          return yield* failure(
-            "invalid_request",
-            `Model ${model} on provider ${instanceId} rejected options: ${invalid.join(" ")}`,
-          );
-        }
-      }
-
-      // A new task inherits reasoning, but speed requires its own opt-in.
+      const selected: ModelSelection =
+        input.target?.model !== undefined || input.target?.options !== undefined
+          ? yield* explicitModelSelection(provider, {
+              instanceId,
+              model,
+              ...(input.target?.options === undefined ? {} : { options: input.target.options }),
+            })
+          : { instanceId, model };
       const options =
-        requestedOptions ??
+        selected.options ??
         (instanceId === inheritedSelection.instanceId && model === inheritedSelection.model
-          ? withLegacyUltracodeEffort(descriptors, inheritedSelection.options)?.filter(
-              (option) => option.id !== "fastMode" && option.id !== "serviceTier",
-            )
+          ? inheritedOptions(inheritedSelection, provider)
           : undefined);
       return {
         supportedRuntimeModes: provider.supportedRuntimeModes,
@@ -2398,8 +2461,22 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         yield* requireCapability(scope);
         const parent = yield* loadProjection(scope.threadId);
-        const providers = yield* loadProviders;
         const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
+        let providers = yield* loadProviders;
+        if (input.refresh === true) {
+          yield* Effect.forEach(
+            providers.filter(
+              (provider) =>
+                provider.enabled &&
+                orchestrationCapableInstanceIds.has(provider.instanceId) &&
+                (provider.driver === "codex" || provider.driver === "claudeAgent"),
+            ),
+            (provider) => providerRegistry.refreshInstance(provider.instanceId),
+            { concurrency: 2, discard: true },
+          );
+          providers = yield* loadProviders;
+        }
+        const preferences = yield* providerRegistry.getModelPreferences;
         const inherited = parent.thread.modelSelection;
         const searchTerms = input.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
         return {
@@ -2421,11 +2498,14 @@ const make = Effect.gen(function* () {
               provider,
               orchestrationCapableInstanceIds.has(provider.instanceId),
             );
+            const { visible, favorites } = localModels(provider, preferences);
             const { listed, omitted } = listCapabilityModels({
               provider,
+              visible,
               searchTerms,
               isPinned: (model) =>
                 model.isCustom ||
+                favorites.has(model.slug) ||
                 (inherited.instanceId === provider.instanceId && inherited.model === model.slug),
             });
             return {
@@ -2436,6 +2516,7 @@ const make = Effect.gen(function* () {
                 const options = model.capabilities?.optionDescriptors ?? [];
                 return {
                   id: model.slug,
+                  ...(favorites.has(model.slug) ? { favorite: true as const } : {}),
                   ...(model.name.toLowerCase() === model.slug.toLowerCase()
                     ? {}
                     : { label: model.name }),
@@ -2831,6 +2912,9 @@ const make = Effect.gen(function* () {
         }
         const parentNodeId = parentRun.rootNodeId;
         const providers = yield* loadProviders;
+        const modelPreferences = yield* Effect.cached(
+          Effect.suspend(() => providerRegistry.getModelPreferences),
+        );
         const key = yield* requestKey(input.clientRequestId);
         const created = yield* Effect.forEach(
           input.threads,
@@ -2840,6 +2924,7 @@ const make = Effect.gen(function* () {
                 parent,
                 target: request.target,
                 providers,
+                modelPreferences,
               });
               const runtimeMode = yield* resolveSpawnRuntimeMode(
                 parent.thread.runtimeMode,

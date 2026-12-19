@@ -877,6 +877,86 @@ describe("OrchestratorMcpService provider resolution", () => {
   } as unknown as OrchestrationV2ThreadProjection;
 
   it.effect(
+    "refreshes explicitly, filters local models, and picks one visible favorite per batch",
+    () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("claude-work");
+        const driver = ProviderDriverKind.make("claudeAgent");
+        const disabled = ProviderInstanceId.make("claude-disabled");
+        const adapterless = ProviderInstanceId.make("claude-unregistered");
+        const probes: ProviderInstanceId[] = [];
+        let reads = 0;
+        const preferences = {
+          favorites: [
+            { provider: instanceId, model: "hidden" },
+            { provider: instanceId, model: "starred" },
+          ],
+          providerModelPreferences: {
+            [instanceId]: { hiddenModels: ["hidden"], modelOrder: ["first", "starred"] },
+          },
+        };
+        const dependencies = Layer.mergeAll(
+          Layer.mock(ProjectService.ProjectService)({}),
+          NodeServices.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: () => Effect.succeed(parentProjection([])),
+            dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+          }),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getModelPreferences: Effect.sync(() => {
+              reads++;
+              return preferences;
+            }),
+            getProviders: Effect.sync(() => [
+              {
+                ...providerSnapshot({ instanceId, driver }),
+                models: ["hidden", "starred", "first", ...(probes.length ? ["new"] : [])].map(
+                  (slug) => ({ slug, name: slug, isCustom: false, capabilities: null }),
+                ),
+              },
+              providerSnapshot({ instanceId: disabled, driver, enabled: false }),
+              providerSnapshot({ instanceId: adapterless, driver }),
+            ]),
+            refreshInstance: (id) =>
+              Effect.sync(() => {
+                probes.push(id);
+                return [];
+              }),
+          }),
+          adapterRegistryLayer([instanceId, disabled]),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const expected = [{ id: "first" }, { id: "starred", favorite: true }];
+          const cached = yield* service.capabilities(scope);
+          assert.deepEqual(cached.providers[0]?.models, expected);
+          assert.deepEqual(probes, []);
+          const fresh = yield* service.capabilities(scope, { refresh: true });
+          assert.deepEqual(probes, [instanceId]);
+          assert.deepEqual(fresh.providers[0]?.models, [...expected, { id: "new" }]);
+          const hardRequested = { providerInstanceId: instanceId, model: "hidden" };
+          const target = { providerInstanceId: instanceId };
+          const created = yield* service.createThreads(scope, {
+            clientRequestId: "model-choice",
+            threads: [
+              { title: "one", target },
+              { title: "two", target },
+              { title: "explicit", target: hardRequested },
+            ],
+          });
+          assert.deepEqual(
+            created.threads.map((thread) => thread.model),
+            ["starred", "starred", "hidden"],
+          );
+          assert.equal(reads, 3);
+          assert.deepEqual(probes, [instanceId]);
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+      }),
+  );
+
+  it.effect(
     "advertises orchestration capability from registered adapters rather than a driver allowlist",
     () =>
       Effect.gen(function* () {
@@ -934,6 +1014,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             getThreadRecords: () => Effect.succeed(parentProjection([])),
           }),
           Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getModelPreferences: Effect.succeed({ favorites: [], providerModelPreferences: {} }),
             getProviders: Effect.sync(() => providers),
           }),
           adapterRegistryLayer([
@@ -1080,6 +1161,7 @@ describe("OrchestratorMcpService provider resolution", () => {
               ),
           }),
           Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getModelPreferences: Effect.succeed({ favorites: [], providerModelPreferences: {} }),
             getProviders: Effect.succeed([
               providerSnapshot({
                 instanceId: codexInstanceId,
@@ -1180,6 +1262,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             ),
         }),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getModelPreferences: Effect.succeed({ favorites: [], providerModelPreferences: {} }),
           getProviders: Effect.succeed([
             providerSnapshot({
               instanceId: codexInstanceId,
@@ -1239,6 +1322,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           getThreadRecords: () => Effect.succeed(parentProjection([])),
         }),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getModelPreferences: Effect.succeed({ favorites: [], providerModelPreferences: {} }),
           getProviders: Effect.succeed([
             providerSnapshot({
               instanceId: codexInstanceId,
@@ -1363,6 +1447,7 @@ describe("OrchestratorMcpService provider resolution", () => {
               ),
           }),
           Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getModelPreferences: Effect.succeed({ favorites: [], providerModelPreferences: {} }),
             getProviders: Effect.succeed([codex, missingCli]),
             refreshInstance: () =>
               Ref.update(probes, (count) => count + 1).pipe(
@@ -1525,6 +1610,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                 ),
             }),
             Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getModelPreferences: Effect.succeed({ favorites: [], providerModelPreferences: {} }),
               getProviders: Effect.succeed([
                 providerSnapshot({
                   instanceId: codexInstanceId,
@@ -1695,6 +1781,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             ),
         }),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getModelPreferences: Effect.succeed({ favorites: [], providerModelPreferences: {} }),
           getProviders: Effect.succeed([
             providerSnapshot({
               instanceId: codexInstanceId,
@@ -1818,6 +1905,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             ),
         }),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getModelPreferences: Effect.succeed({ favorites: [], providerModelPreferences: {} }),
           getProviders: Effect.succeed([
             providerSnapshot({
               instanceId: codexInstanceId,

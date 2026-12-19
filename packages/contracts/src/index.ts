@@ -125,6 +125,7 @@ export { ThreadTitleRegeneration } from "./threadTitle.ts";
 export {
   OrchestratorMcpClientRequestId,
   OrchestratorMcpTargetOptions,
+  OrchestratorMcpModelSelection,
   OrchestratorMcpTarget,
   OrchestratorMcpRuntimeMode,
   OrchestratorMcpInteractionMode,

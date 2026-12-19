@@ -8,6 +8,7 @@ import { makeManualOnlyProviderMaintenanceCapabilities } from "../providerMainte
 export const makeProviderRegistryMock = (
   providers: ReadonlyArray<ServerProvider> = [],
 ): ProviderRegistryShape => ({
+  getModelPreferences: Effect.succeed({ favorites: [], providerModelPreferences: {} }),
   getProviders: Effect.succeed(providers),
   refresh: () => Effect.succeed(providers),
   refreshInstance: () => Effect.succeed(providers),

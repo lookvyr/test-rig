@@ -21,6 +21,8 @@ import * as ServerConfig from "../../../config.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as Project from "../../../project/ProjectService.ts";
+import { makeProviderRegistryLayer } from "../../../provider/testUtils/providerRegistryMock.ts";
+import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "../../../workspace/TaskFolders.ts";
 import { v2Project } from "../../../orchestration-v2/testkit/fixtures.ts";
@@ -106,6 +108,10 @@ it.effect(
           },
         }),
         Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+        makeProviderRegistryLayer(),
+        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+          list: () => Effect.succeed([providerInstanceId]),
+        }),
         TaskFolders.layerTest,
         Layer.mock(Project.ProjectService)({
           getById: (id) => Effect.succeed(Option.some({ ...v2Project, id, deletedAt: null })),
