@@ -829,6 +829,24 @@ export function AppearanceSettingsPanel() {
         </div>
       </SettingsSection>
 
+      {settings.sidebarRowLayout && Object.keys(settings.sidebarRowLayout).length > 0 ? (
+        <SettingsSection id="sidebar-cards" title="Sidebar cards">
+          <SettingsRow
+            title="Custom card layout"
+            description="Return active, working and pinned threads to the standard layout for this environment."
+            control={
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => updateSettings({ sidebarRowLayout: {} })}
+              >
+                Reset sidebar layout
+              </Button>
+            }
+          />
+        </SettingsSection>
+      ) : null}
+
       <SettingsSection id="appearance-interface" title="Interface">
         <ClientPercentSliderRow
           settingKey="appearanceContrast"

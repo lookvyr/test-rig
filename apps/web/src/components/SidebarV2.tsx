@@ -22,6 +22,8 @@ import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { isAppModalPage } from "./sidebar/mainAppLocation";
 import { sidebarOrder, type OrderedSection } from "./Sidebar.order";
 import { groupShelf, type ShelfItem } from "./Sidebar.groups";
+import { SidebarCardRows, visibleCardLines } from "./SidebarCardRows";
+import type { SidebarRowLayout } from "@t3tools/contracts";
 import { SidebarThreadGroup, useSidebarGroups } from "./SidebarThreadGroups";
 import { useSidebarReorder } from "../hooks/useSidebarReorder";
 import { THREAD_CONTEXT_DRAG_TYPE } from "./chat/threadContextDrag";
@@ -201,7 +203,7 @@ import { ThreadDraftIndicator } from "./ThreadDraftIndicator";
 import { ProviderInstanceIcon } from "./chat/ProviderInstanceIcon";
 import { getTriggerDisplayModelLabel } from "./chat/providerIconUtils";
 import { deriveProviderInstanceEntries, type ProviderInstanceEntry } from "../providerInstances";
-import { primaryServerProvidersAtom } from "../state/server";
+import { primaryServerProvidersAtom, primaryServerSettingsAtom } from "../state/server";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { Button } from "./ui/button";
@@ -496,6 +498,7 @@ function SnoozePopoverButton(props: {
 }
 
 const SidebarV2Row = memo(function SidebarV2Row(props: {
+  rowLayout?: SidebarRowLayout | undefined;
   thread: SidebarThreadSummary;
   isScratch: boolean;
   variant: "card" | "slim";
@@ -915,7 +918,10 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
         shouldRecede ? "font-normal" : "font-medium",
         variant === "card"
           ? cn(
-              "truncate",
+              props.rowLayout &&
+                visibleCardLines.some((line) => props.rowLayout?.[line]?.includes("title:wrap"))
+                ? "line-clamp-2 break-words"
+                : "truncate",
               isUnread || isWoke || status === "approval" || status === "input"
                 ? "text-foreground"
                 : shouldRecede
@@ -1131,6 +1137,175 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
   }
 
   const diff = latestRunDiff(thread);
+  const draftIndicator = <ThreadDraftIndicator threadRef={threadRef} isActive={props.isActive} />;
+  const projectIcon = (
+    <ProjectFavicon
+      environmentId={thread.environmentId}
+      cwd={props.projectCwd ?? ""}
+      className="size-4 shrink-0"
+    />
+  );
+  const projectName = props.projectTitle ? (
+    <span
+      className={cn(
+        "min-w-0 flex-1 truncate text-secondary-label text-xs redesign:text-muted-foreground/60",
+        shouldRecede ? "font-normal" : "font-medium redesign:font-normal",
+      )}
+    >
+      {props.projectTitle}
+    </span>
+  ) : (
+    <span className="flex-1" />
+  );
+  const pinButton = props.isPinned ? (
+    props.pinningSupported ? (
+      <button
+        type="button"
+        aria-label="Unpin thread"
+        title="Unpin thread"
+        onClick={handleUnpinClick}
+        className="inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <PinIcon aria-hidden className="size-3 shrink-0" />
+      </button>
+    ) : (
+      <PinIcon
+        aria-label="Pinned"
+        role="img"
+        className="size-3 shrink-0 text-muted-foreground/65"
+      />
+    )
+  ) : null;
+  // Keep action targets and live statuses on top even if a custom layout
+  // hides the time. The visible status owns the slot until hover or focus.
+  const cardStatus = (
+    <span className="group/v2-status-slot relative ml-auto flex h-5 min-w-8 shrink-0 items-stretch justify-end text-xs">
+      {/* Read-only status labels yield to the hover actions. Woke is
+                    itself an action, so it stays pointer-enabled and visible
+                    while the other controls appear beside it. */}
+      <span
+        className={cn(
+          isWokeStatus
+            ? "pointer-events-auto"
+            : "pointer-events-none group-has-[:focus-visible]/v2-status-slot:absolute group-has-[:focus-visible]/v2-status-slot:right-0 group-has-[:focus-visible]/v2-status-slot:opacity-0 group-hover/v2-row:absolute group-hover/v2-row:right-0 group-hover/v2-row:opacity-0",
+          "self-center justify-self-end tabular-nums text-secondary-label transition-opacity",
+          snoozeMenuOpen && "pointer-events-none absolute right-0 opacity-0",
+        )}
+      >
+        {topStatus ? (
+          isWokeStatus ? (
+            <button
+              type="button"
+              aria-label="Dismiss Woke notification"
+              title="Dismiss Woke notification"
+              onClick={handleAcknowledgeWokeClick}
+              className={cn(
+                "inline-flex cursor-pointer items-center gap-1 rounded-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring",
+                topStatus.className,
+              )}
+            >
+              <AlarmClockIcon aria-hidden className="size-4 shrink-0" />
+              <span role="status">{topStatus.label}</span>
+            </button>
+          ) : (
+            <span className={cn("inline-flex items-center gap-1 font-medium", topStatus.className)}>
+              <TopStatusIcon icon={topStatus.icon} />
+              {/* The label alone is the live region: a role="status"
+                            wrapper around the ticking duration would make
+                            screen readers announce every second. */}
+              <span role="status">{topStatus.label}</span>
+              {status === "working" ? (
+                <span aria-hidden>
+                  <WorkingDuration startedAt={resolveWorkingStartedAt(thread)} />
+                </span>
+              ) : status === "waiting" ? (
+                <span aria-hidden>
+                  <WorkingDuration startedAt={thread.latestRun?.completedAt ?? null} />
+                </span>
+              ) : null}
+            </span>
+          )
+        ) : props.rowLayout ? null : (
+          <RelativeTimeLabel timestamp={threadTimeTimestamp(thread)} />
+        )}
+      </span>
+      {props.settlementSupported || showSnoozeButton ? (
+        <span
+          className={cn(
+            // focus-visible, not focus-within: a mouse click leaves
+            // the Settle button focused, and a plain focus-within
+            // would keep the controls pinned over the status label
+            // once the pointer moves away (e.g. after a failed
+            // settle) instead of cross-fading back.
+            "pointer-events-none absolute inset-y-0 right-0 flex items-stretch opacity-0 transition-opacity has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:static has-[:focus-visible]:opacity-100 group-hover/v2-row:pointer-events-auto group-hover/v2-row:static group-hover/v2-row:opacity-100",
+            snoozeMenuOpen && "pointer-events-auto static opacity-100",
+          )}
+        >
+          {showSnoozeButton ? (
+            <SnoozePopoverButton
+              open={snoozeMenuOpen}
+              onOpenChange={setSnoozeMenuOpen}
+              onSnooze={handleSnoozePreset}
+              timestampFormat={props.timestampFormat}
+            />
+          ) : null}
+          {props.settlementSupported ? (
+            <button
+              type="button"
+              aria-label="Settle thread"
+              onClick={handleSettleClick}
+              className="-mr-1 inline-flex cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground"
+            >
+              <CheckIcon className="size-3.5" />
+              Settle
+            </button>
+          ) : null}
+        </span>
+      ) : null}
+    </span>
+  );
+  const branchLabel =
+    status === "working" && thread.planProgress ? (
+      <span className="min-w-0 flex-1 truncate whitespace-nowrap">
+        {thread.planProgress.step}
+        {/* Completed count, matching the transcript chip's n/m. */}
+        <span className="text-icon-muted tabular-nums">
+          {" "}
+          {thread.planProgress.completedSteps}/{thread.planProgress.totalSteps}
+        </span>
+      </span>
+    ) : thread.branch ? (
+      <span className="min-w-0 flex-1 truncate whitespace-nowrap">{thread.branch}</span>
+    ) : (
+      <span className="flex-1" />
+    );
+  const diffBadge = diff ? (
+    <span className="shrink-0 font-mono">
+      <span className="text-diff-addition-foreground">+{diff.insertions}</span>{" "}
+      <span className="text-diff-deletion-foreground">−{diff.deletions}</span>
+    </span>
+  ) : null;
+  const environmentIcon = isRemote ? (
+    <span className="inline-flex shrink-0 items-center text-sidebar-muted-foreground/70">
+      <ServerIcon aria-hidden className="size-3.5" />
+    </span>
+  ) : null;
+  const providerIcon = driverKind ? (
+    <span className="inline-flex shrink-0 items-center opacity-60">
+      <ProviderInstanceIcon
+        driverKind={driverKind}
+        displayName={thread.runtime?.providerName ?? modelInstanceId}
+        iconClassName="size-3.5"
+      />
+    </span>
+  ) : null;
+  const layout = props.rowLayout;
+  const hasForm = (value: string) =>
+    layout && visibleCardLines.some((line) => layout[line]?.includes(value));
+  const subagents = layout
+    ? thread.pendingBackgroundTasks.filter((task) => task.kind === "subagent").length
+    : 0;
+
   const metaLineEmpty =
     !thread.branch &&
     !thread.worktreePath &&
@@ -1179,208 +1354,120 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
             className={cn(
               "relative z-10 h-[4.875rem] px-[var(--sidebar-row-content-inset)] py-[var(--sidebar-content-inset)]",
               metaLineEmpty && "redesign:h-auto",
+              layout && "h-auto",
             )}
           >
-            <div className="flex h-5 min-w-0 items-center gap-1.5">
-              <ThreadDraftIndicator threadRef={threadRef} isActive={props.isActive} />
-              <ProjectFavicon
-                environmentId={thread.environmentId}
-                cwd={props.projectCwd ?? ""}
-                className="size-4 shrink-0"
+            {layout ? (
+              <SidebarCardRows
+                layout={layout}
+                draft={draftIndicator}
+                controls={
+                  <>
+                    {pinButton}
+                    {cardStatus}
+                  </>
+                }
+                items={{
+                  title: (
+                    <>
+                      {title}
+                      {isRegeneratingTitle ? (
+                        <span role="status" className="sr-only">
+                          Regenerating title
+                        </span>
+                      ) : null}
+                    </>
+                  ),
+                  projectIcon,
+                  projectName: props.projectTitle ? projectName : null,
+                  time: topStatus ? null : (
+                    <span className="shrink-0 text-secondary-label tabular-nums">
+                      <RelativeTimeLabel timestamp={threadTimeTimestamp(thread)} />
+                    </span>
+                  ),
+                  branch:
+                    thread.branch || thread.worktreePath || thread.planProgress ? (
+                      hasForm("branch:compact") ? (
+                        <GitBranchIcon
+                          aria-label={thread.branch ?? "Worktree"}
+                          className="size-3.5 shrink-0"
+                        />
+                      ) : (
+                        <>
+                          <ThreadWorktreeIndicator thread={thread} isScratch={props.isScratch} />
+                          {branchLabel}
+                        </>
+                      )
+                    ) : null,
+                  environment: isRemote ? (
+                    <>
+                      {environmentIcon}
+                      {hasForm("environment:compact") ? null : (
+                        <span className="min-w-0 truncate">{props.environmentLabel}</span>
+                      )}
+                    </>
+                  ) : null,
+                  agents: providerIcon,
+                  subagents: subagents ? (
+                    <span className="shrink-0 tabular-nums">
+                      {subagents} {subagents === 1 ? "agent" : "agents"}
+                    </span>
+                  ) : null,
+                  terminals: terminalStatusIcon,
+                  pullRequest: prBadge,
+                  diff: diffBadge,
+                }}
               />
-              {props.projectTitle ? (
-                <span
-                  className={cn(
-                    "min-w-0 flex-1 truncate text-secondary-label text-xs redesign:text-muted-foreground/60",
-                    shouldRecede ? "font-normal" : "font-medium redesign:font-normal",
-                  )}
-                >
-                  {props.projectTitle}
-                </span>
-              ) : (
-                <span className="flex-1" />
-              )}
-              {props.isPinned ? (
-                props.pinningSupported ? (
-                  <button
-                    type="button"
-                    aria-label="Unpin thread"
-                    title="Unpin thread"
-                    onClick={handleUnpinClick}
-                    className="inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <PinIcon aria-hidden className="size-3 shrink-0" />
-                  </button>
-                ) : (
-                  <PinIcon
-                    aria-label="Pinned"
-                    role="img"
-                    className="size-3 shrink-0 text-muted-foreground/65"
-                  />
-                )
-              ) : null}
-              {/* The visible state owns this slot's width: status at rest,
-                  actions on hover/keyboard focus or while the popover is open. Keeping
-                  the hidden state out of flow lets the project label reclaim
-                  space without either state overlapping it. */}
-              <span className="group/v2-status-slot relative ml-auto flex h-5 min-w-8 shrink-0 items-stretch justify-end text-xs">
-                {/* Read-only status labels yield to the hover actions. Woke is
-                    itself an action, so it stays pointer-enabled and visible
-                    while the other controls appear beside it. */}
-                <span
-                  className={cn(
-                    isWokeStatus
-                      ? "pointer-events-auto"
-                      : "pointer-events-none group-has-[:focus-visible]/v2-status-slot:absolute group-has-[:focus-visible]/v2-status-slot:right-0 group-has-[:focus-visible]/v2-status-slot:opacity-0 group-hover/v2-row:absolute group-hover/v2-row:right-0 group-hover/v2-row:opacity-0",
-                    "self-center justify-self-end tabular-nums text-secondary-label transition-opacity",
-                    snoozeMenuOpen && "pointer-events-none absolute right-0 opacity-0",
-                  )}
-                >
-                  {topStatus ? (
-                    isWokeStatus ? (
-                      <button
-                        type="button"
-                        aria-label="Dismiss Woke notification"
-                        title="Dismiss Woke notification"
-                        onClick={handleAcknowledgeWokeClick}
-                        className={cn(
-                          "inline-flex cursor-pointer items-center gap-1 rounded-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring",
-                          topStatus.className,
-                        )}
-                      >
-                        <AlarmClockIcon aria-hidden className="size-4 shrink-0" />
-                        <span role="status">{topStatus.label}</span>
-                      </button>
-                    ) : (
-                      <span
-                        className={cn(
-                          "inline-flex items-center gap-1 font-medium",
-                          topStatus.className,
-                        )}
-                      >
-                        <TopStatusIcon icon={topStatus.icon} />
-                        {/* The label alone is the live region: a role="status"
-                            wrapper around the ticking duration would make
-                            screen readers announce every second. */}
-                        <span role="status">{topStatus.label}</span>
-                        {status === "working" ? (
-                          <span aria-hidden>
-                            <WorkingDuration startedAt={resolveWorkingStartedAt(thread)} />
-                          </span>
-                        ) : status === "waiting" ? (
-                          <span aria-hidden>
-                            <WorkingDuration startedAt={thread.latestRun?.completedAt ?? null} />
-                          </span>
-                        ) : null}
-                      </span>
-                    )
-                  ) : (
-                    <RelativeTimeLabel timestamp={threadTimeTimestamp(thread)} />
-                  )}
-                </span>
-                {props.settlementSupported || showSnoozeButton ? (
-                  <span
-                    className={cn(
-                      // focus-visible, not focus-within: a mouse click leaves
-                      // the Settle button focused, and a plain focus-within
-                      // would keep the controls pinned over the status label
-                      // once the pointer moves away (e.g. after a failed
-                      // settle) instead of cross-fading back.
-                      "pointer-events-none absolute inset-y-0 right-0 flex items-stretch opacity-0 transition-opacity has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:static has-[:focus-visible]:opacity-100 group-hover/v2-row:pointer-events-auto group-hover/v2-row:static group-hover/v2-row:opacity-100",
-                      snoozeMenuOpen && "pointer-events-auto static opacity-100",
-                    )}
-                  >
-                    {showSnoozeButton ? (
-                      <SnoozePopoverButton
-                        open={snoozeMenuOpen}
-                        onOpenChange={setSnoozeMenuOpen}
-                        onSnooze={handleSnoozePreset}
-                        timestampFormat={props.timestampFormat}
+            ) : (
+              <>
+                {" "}
+                <div className="flex h-5 min-w-0 items-center gap-1.5">
+                  {draftIndicator}
+                  {projectIcon}
+                  {projectName}
+                  {pinButton}
+                  {cardStatus}
+                </div>
+                <div className="mt-1 flex min-w-0 items-center gap-1.5">
+                  {title}
+                  {metaLineEmpty && driverKind ? (
+                    <span aria-hidden className="hidden shrink-0 opacity-60 redesign:inline-flex">
+                      <ProviderInstanceIcon
+                        driverKind={driverKind}
+                        displayName={thread.runtime?.providerName ?? modelInstanceId}
+                        iconClassName="size-3.5"
                       />
-                    ) : null}
-                    {props.settlementSupported ? (
-                      <button
-                        type="button"
-                        aria-label="Settle thread"
-                        onClick={handleSettleClick}
-                        className="-mr-1 inline-flex cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground"
-                      >
-                        <CheckIcon className="size-3.5" />
-                        Settle
-                      </button>
-                    ) : null}
-                  </span>
-                ) : null}
-              </span>
-            </div>
-            <div className="mt-1 flex min-w-0 items-center gap-1.5">
-              {title}
-              {metaLineEmpty && driverKind ? (
-                <span aria-hidden className="hidden shrink-0 opacity-60 redesign:inline-flex">
-                  <ProviderInstanceIcon
-                    driverKind={driverKind}
-                    displayName={thread.runtime?.providerName ?? modelInstanceId}
-                    iconClassName="size-3.5"
-                  />
-                </span>
-              ) : null}
-              {isRegeneratingTitle ? (
-                <span role="status" className="sr-only">
-                  Regenerating title
-                </span>
-              ) : null}
-            </div>
-            <div
-              className={cn(
-                "mt-0.5 flex min-w-0 items-center gap-1.5 text-secondary-label text-xs redesign:text-muted-foreground/60",
-                metaLineEmpty && "redesign:hidden",
-              )}
-            >
-              <ThreadWorktreeIndicator thread={thread} isScratch={props.isScratch} />
-              {/* While working, the current plan step outranks the branch:
+                    </span>
+                  ) : null}
+                  {isRegeneratingTitle ? (
+                    <span role="status" className="sr-only">
+                      Regenerating title
+                    </span>
+                  ) : null}
+                </div>
+                <div
+                  className={cn(
+                    "mt-0.5 flex min-w-0 items-center gap-1.5 text-secondary-label text-xs redesign:text-muted-foreground/60",
+                    metaLineEmpty && "redesign:hidden",
+                  )}
+                >
+                  <ThreadWorktreeIndicator thread={thread} isScratch={props.isScratch} />
+                  {/* While working, the current plan step outranks the branch:
                   it's the one line that says what the thread is doing. */}
-              {status === "working" && thread.planProgress ? (
-                <span className="min-w-0 flex-1 truncate whitespace-nowrap">
-                  {thread.planProgress.step}
-                  {/* Completed count, matching the transcript chip's n/m. */}
-                  <span className="text-icon-muted tabular-nums">
-                    {" "}
-                    {thread.planProgress.completedSteps}/{thread.planProgress.totalSteps}
+                  {branchLabel}
+                  {terminalStatusIcon}
+                  {prBadge}
+                  {diffBadge}
+                  <span
+                    aria-hidden
+                    className="pointer-events-none ml-auto inline-flex shrink-0 items-center gap-1"
+                  >
+                    {environmentIcon}
+                    {providerIcon}
                   </span>
-                </span>
-              ) : thread.branch ? (
-                <span className="min-w-0 flex-1 truncate whitespace-nowrap">{thread.branch}</span>
-              ) : (
-                <span className="flex-1" />
-              )}
-              {terminalStatusIcon}
-              {prBadge}
-              {diff ? (
-                <span className="shrink-0 font-mono">
-                  <span className="text-diff-addition-foreground">+{diff.insertions}</span>{" "}
-                  <span className="text-diff-deletion-foreground">−{diff.deletions}</span>
-                </span>
-              ) : null}
-              <span
-                aria-hidden
-                className="pointer-events-none ml-auto inline-flex shrink-0 items-center gap-1"
-              >
-                {isRemote ? (
-                  <span className="inline-flex shrink-0 items-center text-sidebar-muted-foreground/70">
-                    <ServerIcon aria-hidden className="size-3.5" />
-                  </span>
-                ) : null}
-                {driverKind ? (
-                  <span className="inline-flex shrink-0 items-center opacity-60">
-                    <ProviderInstanceIcon
-                      driverKind={driverKind}
-                      displayName={thread.runtime?.providerName ?? modelInstanceId}
-                      iconClassName="size-3.5"
-                    />
-                  </span>
-                ) : null}
-              </span>
-            </div>
+                </div>
+              </>
+            )}
           </div>
           {props.jumpLabel ? <JumpHintBadge label={props.jumpLabel} /> : null}
         </TooltipTrigger>
@@ -1708,6 +1795,8 @@ export default function SidebarV2() {
     [sidebarProjectSortOrder, threads, unsortedProjectGroups],
   );
   const serverProviders = useAtomValue(primaryServerProvidersAtom);
+  const layout = useAtomValue(primaryServerSettingsAtom).sidebarRowLayout;
+  const rowLayout = layout && Object.keys(layout).length > 0 ? layout : undefined;
   const providerEntryByInstanceId = useMemo(
     () =>
       new Map(
@@ -3505,6 +3594,7 @@ export default function SidebarV2() {
                           `${thread.environmentId}:${thread.projectId}`,
                         )}
                         variant={rowVariant}
+                        rowLayout={isCard ? rowLayout : undefined}
                         // Snoozed rows wake; settled rows un-settle (explicit
                         // settles clear the override, auto-settled rows get
                         // pinned active); cards settle.

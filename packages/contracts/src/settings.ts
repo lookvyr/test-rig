@@ -30,6 +30,7 @@ import {
 import { ModelSelection } from "./modelSelection.ts";
 import { RuntimeMode, DEFAULT_RUNTIME_MODE, DefaultRuntimeModeSetting } from "./providerPolicy.ts";
 import { WorktreeSubmodules } from "./environment.ts";
+import { EnvironmentAppearance, SidebarRowLayout } from "./environmentAppearance.ts";
 import { ProjectScript } from "./project.ts";
 import { PullRequestMergeMethod } from "./pullRequest.ts";
 import { McpServerConfig, McpServerName, McpServers } from "./mcpServers.ts";
@@ -962,6 +963,8 @@ export const codexMcpToolApprovalKey = (approval: CodexMcpToolApproval): string 
   JSON.stringify([approval.projectId, approval.instanceId, approval.server, approval.tool]);
 
 export const ServerSettings = Schema.Struct({
+  environmentAppearance: Schema.optionalKey(EnvironmentAppearance),
+  sidebarRowLayout: Schema.optionalKey(SidebarRowLayout),
   codexMcpToolApprovals: Schema.Array(CodexMcpToolApproval).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
@@ -1186,6 +1189,7 @@ const ClaudeSettingsPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  sidebarRowLayout: Schema.optionalKey(SidebarRowLayout),
   // A client may revoke existing grants. Creating one requires an actual approval response.
   revokeCodexMcpToolApprovals: Schema.optionalKey(Schema.Array(CodexMcpToolApproval)),
   mcpServers: Schema.optionalKey(Schema.Record(McpServerName, Schema.NullOr(McpServerConfig))),

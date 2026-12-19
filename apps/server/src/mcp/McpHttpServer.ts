@@ -12,6 +12,8 @@ import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { PreviewControlsHandlersLive } from "./toolkits/previewControls/handlers.ts";
 import { McpServersToolkit } from "./toolkits/mcpServers/tools.ts";
 import { McpServersHandlersLive } from "./toolkits/mcpServers/handlers.ts";
+import { ThemeToolkit } from "./toolkits/theme/tools.ts";
+import { ThemeHandlersLive } from "./toolkits/theme/handlers.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import { EnvironmentHandlersLive } from "./toolkits/environment/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
@@ -318,6 +320,8 @@ const PreviewControlsRegistrationLive = compactToolkit(PreviewControlsToolkit).p
   Layer.provide(PreviewControlsHandlersLive),
 );
 
+const ThemeRegistrationLive = compactToolkit(ThemeToolkit).pipe(Layer.provide(ThemeHandlersLive));
+
 const EnvironmentRegistrationLive = compactToolkit(EnvironmentToolkit).pipe(
   Layer.provide(EnvironmentHandlersLive),
 );
@@ -432,6 +436,7 @@ export const layer = Layer.mergeAll(
   PreviewControlsRegistrationLive,
   EnvironmentRegistrationLive,
   compactToolkit(McpServersToolkit).pipe(Layer.provide(McpServersHandlersLive)),
+  ThemeRegistrationLive,
   ProjectRegistrationLive,
   AttachmentRegistrationLive,
   HtmlRenderRegistrationLive,

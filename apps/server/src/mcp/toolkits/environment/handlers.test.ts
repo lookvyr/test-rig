@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
+  DEFAULT_SIDEBAR_ROW_LAYOUT,
   EnvironmentId,
   ProviderInstanceId,
   RunId,
@@ -86,6 +87,9 @@ it.live("MCP preferences cannot enable disabled hosting or excluded ancillary ro
     );
     const raw = {
       newWorktreesStartFromOrigin: false,
+      sidebarRowLayout: DEFAULT_SIDEBAR_ROW_LAYOUT,
+      environmentAppearance: { published: [] },
+      applyTheme: { themeId: "grove", revision: "untrusted" },
       sourceControlProviders: { github: false },
       automaticUpdates: true,
       providerEnrichment: true,
@@ -109,9 +113,13 @@ it.live("MCP preferences cannot enable disabled hosting or excluded ancillary ro
         pressure: { io: expect.any(String) },
       },
     });
-    expect(patches).toEqual([{ newWorktreesStartFromOrigin: false }]);
+    expect(patches).toEqual([
+      { newWorktreesStartFromOrigin: false, sidebarRowLayout: DEFAULT_SIDEBAR_ROW_LAYOUT },
+    ]);
     const updated = yield* settings.getSettings;
     expect(updated.newWorktreesStartFromOrigin).toBe(false);
+    expect(updated.sidebarRowLayout).toEqual(DEFAULT_SIDEBAR_ROW_LAYOUT);
+    expect(updated.environmentAppearance).toBeUndefined();
     expect(updated.sourceControlProviders).toEqual(DEFAULT_SERVER_SETTINGS.sourceControlProviders);
     for (const field of [
       "automaticUpdates",

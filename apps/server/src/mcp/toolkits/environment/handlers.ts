@@ -23,6 +23,7 @@ export function preferences(settings: ServerSettings) {
   } = settings;
   const trim = (value: string) => Array.from(value).slice(0, 4000).join("");
   return {
+    sidebarRowLayout: settings.sidebarRowLayout ?? {},
     defaultThreadEnvMode,
     newWorktreesStartFromOrigin,
     backgroundActivity: { profile: backgroundActivity.profile },

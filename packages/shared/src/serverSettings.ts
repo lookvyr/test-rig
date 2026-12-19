@@ -1,5 +1,6 @@
 import {
   codexMcpToolApprovalKey,
+  type ThemeChange,
   type CodexMcpToolApproval,
   isProviderDriverKind,
   isProviderAvailable,
@@ -187,16 +188,19 @@ function translateLegacyProjectOverridePatch(
   } as ServerSettingsPatch;
 }
 
-/** The internal grant operation is deliberately absent from the settings RPC schema. */
+/** Internal tool grants and theme publication stay out of the settings RPC schema. */
 export type ServerSettingsUpdate = ServerSettingsPatch & {
   readonly rememberCodexMcpToolApproval?: CodexMcpToolApproval;
+  readonly applyTheme?: Pick<ThemeChange, "themeId" | "theme" | "appearance"> & {
+    readonly revision: string;
+  };
 };
 
 export function applyServerSettingsPatch(
   current: ServerSettings,
   rawPatch: ServerSettingsUpdate,
 ): ServerSettings {
-  const { rememberCodexMcpToolApproval, ...clientPatch } = rawPatch;
+  const { rememberCodexMcpToolApproval, applyTheme, ...clientPatch } = rawPatch;
   const patch = translateLegacyProjectOverridePatch(current, clientPatch);
   const selectionPatch = patch.textGenerationModelSelection;
   const {
@@ -207,6 +211,7 @@ export function applyServerSettingsPatch(
     worktreeCleanup: worktreeCleanupPatch,
     mcpServers: mcpServersPatch,
     revokeCodexMcpToolApprovals,
+    sidebarRowLayout,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
     projectSettingsOverrides: projectSettingsOverridesPatch,
     // Already translated into `projectSettingsOverrides` above; the legacy
@@ -266,9 +271,28 @@ export function applyServerSettingsPatch(
       (grant) => !revoked.has(codexMcpToolApprovalKey(grant)),
     );
   }
+  let appearance = current.environmentAppearance;
+  if (applyTheme !== undefined) {
+    const { themeId, theme, revision } = applyTheme;
+    const previous = appearance?.published ?? [];
+    const published =
+      themeId !== undefined && theme !== undefined
+        ? [...previous.filter((entry) => entry.id !== themeId), { id: themeId, theme }]
+        : previous;
+    appearance = {
+      ...appearance,
+      published,
+      ...(themeId === undefined ? {} : { selection: { id: themeId, revision } }),
+      ...(applyTheme.appearance === undefined
+        ? {}
+        : { mode: { appearance: applyTheme.appearance, revision } }),
+    };
+  }
   const next = deepMerge(current, patchForMerge);
   const nextWithReplacementsBase = {
     ...next,
+    ...(appearance === undefined ? {} : { environmentAppearance: appearance }),
+    ...(sidebarRowLayout === undefined ? {} : { sidebarRowLayout }),
     codexMcpToolApprovals,
     ...(worktreeCleanupPatch === undefined
       ? {}

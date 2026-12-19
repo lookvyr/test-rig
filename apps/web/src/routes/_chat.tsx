@@ -30,7 +30,9 @@ import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../termina
 import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
-import { primaryServerKeybindingsAtom } from "~/state/server";
+import { primaryServerKeybindingsAtom, primaryServerConfigAtom } from "~/state/server";
+import { useTheme } from "../hooks/useTheme";
+import { applyEnvironmentAppearance } from "../environmentAppearance";
 
 function ChatRouteGlobalShortcuts() {
   const clearSelection = useThreadSelectionStore((state) => state.clearSelection);
@@ -200,6 +202,33 @@ function ChatRouteGlobalShortcuts() {
   return null;
 }
 
+/** Only the primary server may restyle this client. A connected peer cannot. */
+function EnvironmentAppearanceSync() {
+  const config = useAtomValue(primaryServerConfigAtom);
+  const environmentId = config?.environment.environmentId;
+  const state = config?.settings.environmentAppearance;
+  const { setTheme, setAppearanceMode } = useTheme();
+  useEffect(() => {
+    if (!environmentId || !state) return;
+    try {
+      applyEnvironmentAppearance({
+        environmentId,
+        state,
+        storage: window.localStorage,
+        setTheme,
+        setAppearanceMode,
+      });
+    } catch {
+      toastManager.add({
+        type: "error",
+        title: "Could not apply the environment appearance",
+        description: "Choose a theme in Settings → Appearance.",
+      });
+    }
+  }, [environmentId, state, setTheme, setAppearanceMode]);
+  return null;
+}
+
 function ChatRouteLayout() {
   // The shown target only changes identity when its ids do, so unrelated router
   // updates (preloads, location state) don't re-render the open thread.
@@ -216,6 +245,7 @@ function ChatRouteLayout() {
     );
   return (
     <>
+      <EnvironmentAppearanceSync />
       {modalOpen ? null : <ChatRouteGlobalShortcuts />}
       {modalOpen ? null : <LinkThreadPullRequestDialog />}
       {view}

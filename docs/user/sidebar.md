@@ -3,6 +3,29 @@
 The sidebar in web and desktop shows a flat thread list,
 with active work shown as cards and settled threads as compact rows.
 
+## Customizing the sidebar and theme
+
+In an Auto or Full access thread outside Plan mode, ask the agent to change
+the app’s appearance. For example, ask “Use the Ocean theme in dark mode” or
+“Let long thread titles wrap and move the branch name above the title.”
+
+A custom layout changes active, working and pinned cards. Status and actions
+remain available at the top. Snoozed and settled threads keep their compact
+rows. Choose **Settings → Appearance → Reset sidebar layout** to restore the
+standard cards for the environment.
+
+The agent can choose a built-in theme or publish a color palette. It can use
+hex colors for individual parts of the interface, or generate a coordinated
+palette from background and accent colors. It cannot add custom CSS, background
+images or external resources. The environment stores up to 16 published
+palettes. Ask the agent to update an existing palette to reuse its slot.
+
+The web app and desktop apply the new selection once when this is their main
+environment. Connecting another environment as a peer leaves your appearance
+alone. Choose another theme or mode in **Settings → Appearance** at any time.
+The agent sees the environment’s selections, which can differ from your local
+choices.
+
 ## Header and footer
 
 Use **Filter by project** beside the search box to choose one or more projects.
