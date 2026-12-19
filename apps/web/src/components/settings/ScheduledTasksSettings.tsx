@@ -2,6 +2,7 @@ import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { useAtomValue } from "@effect/atom-react";
 import {
   Clock3Icon,
+  ChevronDownIcon,
   MoreHorizontalIcon,
   PencilIcon,
   PlayIcon,
@@ -16,11 +17,18 @@ import type {
   ScheduledTask,
   ScheduledTaskId,
   ScheduledTaskSchedule,
+  ScheduledTaskRunNowResult,
+  ScheduledTaskThreadMode,
   ScheduledTaskUpsertInput,
   ThreadId,
 } from "@t3tools/contracts";
 import {
+  AuthTerminalOperateScope,
   DEFAULT_RUNTIME_MODE,
+  isListedThreadLineage,
+  reportedScheduledRunStatus,
+  scheduledTaskThreadMode,
+  scheduledTaskEffectiveSendMode,
   MIN_SCHEDULED_TASK_INTERVAL_MS,
   ProviderInstanceId,
 } from "@t3tools/contracts";
@@ -45,15 +53,23 @@ import {
   type EnvironmentPresentation,
 } from "../../state/environments";
 import { projectEnvironment } from "../../state/projects";
-import { useProjects, useQuietThreadShell } from "../../state/entities";
+import {
+  useProjects,
+  useQuietThreadShell,
+  useThreadShellsForProjectRefs,
+} from "../../state/entities";
+import { useThreadSearch } from "../../state/queries";
+import { useEnvironmentScope } from "../../state/session";
 import { Link } from "@tanstack/react-router";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeThreadRef, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { WorktreeBaseBranchPicker } from "../WorktreeBaseBranchPicker";
 import {
+  deliveryFromDraft,
+  scheduledTaskRunLabel,
   scheduledTaskDefaultModel,
   scheduledTaskRuntimeMode,
   scheduleFromDraft,
@@ -64,6 +80,15 @@ import {
   type WorkspaceMode,
 } from "./scheduledTasksSettings.logic";
 import { Label } from "../ui/label";
+import {
+  Combobox,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxPopup,
+  ComboboxTrigger,
+} from "../ui/combobox";
 import { Menu, MenuTrigger, MenuPopup, MenuItem, MenuSeparator } from "../ui/menu";
 import { ToggleGroup, Toggle } from "../ui/toggle-group";
 import { Empty, EmptyHeader, EmptyTitle, EmptyDescription, EmptyMedia } from "../ui/empty";
@@ -103,6 +128,12 @@ const WORKSPACE_MODE_LABELS: Record<WorkspaceMode, string> = {
   existing_worktree: "Use a specific checkout",
 };
 
+const THREAD_MODE_LABELS: Record<ScheduledTaskThreadMode, string> = {
+  new_thread: "New thread each run",
+  continue: "Continue one thread",
+  fresh_session: "Fresh sessions in one thread",
+};
+
 const PERMISSION_LABELS = {
   "approval-required": "Supervised",
   "auto-accept-edits": "Auto-accept edits",
@@ -123,7 +154,10 @@ const EMPTY_DRAFT: DraftState = {
   weekdays: new Set([1, 2, 3, 4, 5]),
   projectId: "",
   threadId: "",
-  freshSession: false,
+  threadMode: "new_thread",
+  sendMode: "queue",
+  gateEnabled: false,
+  gateScript: "",
   workspaceMode: "worktree",
   baseRef: "main",
   branch: "",
@@ -213,10 +247,10 @@ export function relativeLabel(value: string | null): string {
   return `in ${Math.round(hours / 24)}d`;
 }
 
-function statusVariant(status: ScheduledTask["lastRunStatus"]) {
+function statusVariant(status: ReturnType<typeof reportedScheduledRunStatus>) {
   if (status === "failed") return "error";
   if (status === "succeeded") return "success";
-  if (status === "running") return "info";
+  if (status === "running" || status === "queued") return "info";
   return "outline";
 }
 
@@ -263,9 +297,9 @@ export function ScheduledTasksSettings(target: {
         }
       >
         <p className="px-4 text-sm text-muted-foreground">
-          Tasks run while their server is running and the machine is awake. Status shows prompt
-          dispatch, not whether the agent has finished. Open the resulting thread to follow its
-          work.
+          Tasks run while the server is running and the machine is awake. Status follows the latest
+          run. A one-time task disappears after it succeeds at or after its scheduled time. Its
+          thread stays available.
         </p>
         {environments.length === 0 ? (
           <Empty>
@@ -396,6 +430,7 @@ function ScheduledTaskRow({
     (entry) => entry.environmentId === environmentId && entry.id === task.projectId,
   );
   const [busy, setBusy] = useState(false);
+  const runLabel = scheduledTaskRunLabel(task);
   const toggle = useAtomCommand(serverEnvironment.setScheduledTaskEnabled, {
     label: "scheduled task enabled",
   });
@@ -415,6 +450,28 @@ function ScheduledTaskRow({
           ? await run({ environmentId, input: { id: task.id } })
           : await remove({ environmentId, input: { id: task.id } });
     setBusy(false);
+    if (action === "run" && result._tag === "Success" && "task" in result.value) {
+      const { task: dispatched, threadId }: ScheduledTaskRunNowResult = result.value;
+      if (dispatched.lastRunStatus === "failed") {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: "Could not run scheduled task",
+            description: dispatched.lastRunError ?? "The prompt could not be sent.",
+          }),
+        );
+      } else if (threadId) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "success",
+            title: dispatched.lastRunQueued ? "Scheduled prompt queued" : "Scheduled prompt sent",
+            description: (
+              <ScheduledTaskThreadLink environmentId={environmentId} threadId={threadId} />
+            ),
+          }),
+        );
+      }
+    }
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       toastManager.add(
         stackedThreadToast({
@@ -439,21 +496,21 @@ function ScheduledTaskRow({
                 : "Not scheduled"
               : "Paused"}
           </span>
-          {task.lastRunStatus !== "never" ? (
-            <Badge variant={statusVariant(task.lastRunStatus)}>
-              {task.lastRunStatus === "succeeded"
-                ? "Sent"
-                : task.lastRunStatus === "running"
-                  ? "Dispatching"
-                  : "Dispatch failed"}
-            </Badge>
+          {runLabel ? (
+            <Badge variant={statusVariant(reportedScheduledRunStatus(task))}>{runLabel}</Badge>
           ) : null}
           {task.threadId !== null ? (
             <ScheduledTaskThreadLink environmentId={environmentId} threadId={task.threadId} />
           ) : null}
-          {task.threadId !== null && task.freshSession === true ? (
-            <Badge variant="outline">Fresh session</Badge>
+          {scheduledTaskThreadMode(task) === "fresh_session" ? (
+            <Badge variant="outline">Fresh sessions</Badge>
+          ) : task.threadId === null && scheduledTaskThreadMode(task) === "continue" ? (
+            <Badge variant="outline">Dedicated thread</Badge>
           ) : null}
+          {scheduledTaskEffectiveSendMode(task) === "auto" ? (
+            <Badge variant="outline">Auto-steer</Badge>
+          ) : null}
+          {task.gateScript ? <Badge variant="outline">Shell check</Badge> : null}
           {task.lastRunError ? <span className="text-destructive">{task.lastRunError}</span> : null}
         </div>
       }
@@ -483,7 +540,7 @@ function ScheduledTaskRow({
                 <PencilIcon />
                 Edit
               </MenuItem>
-              <MenuItem onClick={() => void act("run")}>
+              <MenuItem disabled={task.lastRunStatus === "running"} onClick={() => void act("run")}>
                 <PlayIcon />
                 Run now
               </MenuItem>
@@ -526,6 +583,10 @@ function ScheduledTaskEditorDialog({
     [allProjects, environmentId],
   );
   const settings = useEnvironmentSettings(environmentId);
+  const capabilities = environment?.serverConfig?.environment.capabilities;
+  const offersThreadModes = capabilities?.scheduledTaskThreadModes === true;
+  const canEditGate = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
+  const offersGateScripts = capabilities?.scheduledTaskGateScripts === true && canEditGate;
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
   const ensureScratch = useAtomCommand(projectEnvironment.ensureScratch, { reportFailure: false });
@@ -588,9 +649,11 @@ function ScheduledTaskEditorDialog({
   const activeInstanceId =
     activeSelection?.instanceId ?? firstInstance?.instanceId ?? ("" as ProviderInstanceId);
   const activeModel = activeSelection?.model ?? "";
-  const modelOptionsByInstance = useMemo(
-    () => getCustomModelOptionsByInstance(settings, providers, activeInstanceId, activeModel),
-    [settings, providers, activeInstanceId, activeModel],
+  const modelOptionsByInstance = getCustomModelOptionsByInstance(
+    settings,
+    providers,
+    activeInstanceId,
+    activeModel,
   );
 
   const reportFailure = (title: string, error: unknown) => {
@@ -612,6 +675,10 @@ function ScheduledTaskEditorDialog({
       tasksQuery.data === null
     )
       return;
+    if (offersGateScripts && draft.gateEnabled && !draft.gateScript.trim()) {
+      reportFailure("Shell check is empty", "Enter a command or turn off the shell check.");
+      return;
+    }
     const selection = activeSelection;
     if (
       !draft.title.trim() ||
@@ -641,7 +708,11 @@ function ScheduledTaskEditorDialog({
       reportFailure("Invalid time", "Choose a time for the task to run.");
       return;
     }
-    if (draft.workspaceMode === "existing_worktree" && !draft.existingWorktreePath.trim()) {
+    if (
+      !draft.threadId &&
+      draft.workspaceMode === "existing_worktree" &&
+      !draft.existingWorktreePath.trim()
+    ) {
       reportFailure("Checkout path is required", "Enter the path of the checkout to run in.");
       return;
     }
@@ -676,8 +747,7 @@ function ScheduledTaskEditorDialog({
       enabled: draft.enabled,
       schedule,
       projectId: projectId as ProjectId,
-      threadId: draft.threadId ? (draft.threadId as ThreadId) : null,
-      ...(draft.threadId ? { freshSession: draft.freshSession } : {}),
+      ...deliveryFromDraft(draft, task, offersThreadModes, offersGateScripts),
       workspaceStrategy: workspaceFromDraft(draft),
       modelSelection,
       runtimeMode,
@@ -734,6 +804,11 @@ function ScheduledTaskEditorDialog({
                       : (allProjects.find((project) => project.environmentId === next.environmentId)
                           ?.id ?? ""),
                     workspaceMode: "root",
+                    threadId: "",
+                    threadMode: "new_thread",
+                    sendMode: "queue",
+                    gateEnabled: false,
+                    gateScript: "",
                     modelKey: "",
                     baseModelSelection: null,
                     runtimeMode: runtimeModeExplicit
@@ -821,7 +896,11 @@ function ScheduledTaskEditorDialog({
               {noProject && draft.workspaceMode === "root" ? (
                 <Field label="Workspace">
                   <p className="text-sm text-muted-foreground">
-                    {draft.threadId ? "Use thread workspace" : "A separate folder for each run."}
+                    {draft.threadId
+                      ? "Use thread workspace"
+                      : draft.threadMode === "new_thread"
+                        ? "A separate folder for each run."
+                        : "Create a folder on the first run."}
                   </p>
                 </Field>
               ) : (
@@ -838,7 +917,11 @@ function ScheduledTaskEditorDialog({
                     }
                   >
                     <SelectTrigger size="sm" id="scheduled-task-workspace">
-                      <SelectValue>{WORKSPACE_MODE_LABELS[draft.workspaceMode]}</SelectValue>
+                      <SelectValue>
+                        {draft.threadId
+                          ? "Use thread workspace"
+                          : WORKSPACE_MODE_LABELS[draft.workspaceMode]}
+                      </SelectValue>
                     </SelectTrigger>
                     <SelectPopup>
                       {!noProject ? (
@@ -853,6 +936,79 @@ function ScheduledTaskEditorDialog({
                 </Field>
               )}
             </div>
+
+            {offersThreadModes ? (
+              <div className="space-y-3">
+                <Field label="Destination" htmlFor="scheduled-task-destination">
+                  <Select
+                    value={draft.threadMode}
+                    onValueChange={(mode) => {
+                      if (mode !== "new_thread" && mode !== "continue" && mode !== "fresh_session")
+                        return;
+                      setDraft((current) => ({
+                        ...current,
+                        threadMode: mode,
+                        ...(mode === "new_thread" ? { threadId: "" } : {}),
+                      }));
+                    }}
+                  >
+                    <SelectTrigger size="sm" id="scheduled-task-destination">
+                      <SelectValue>{THREAD_MODE_LABELS[draft.threadMode]}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {Object.entries(THREAD_MODE_LABELS).map(([mode, label]) => (
+                        <SelectItem key={mode} value={mode}>
+                          {label}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                  {draft.threadMode !== "new_thread" ? (
+                    <DestinationThreadPicker
+                      environmentId={environmentId}
+                      projectId={selectedProject?.id}
+                      threadId={draft.threadId ? (draft.threadId as ThreadId) : null}
+                      onSelect={(threadId) => setDraft((current) => ({ ...current, threadId }))}
+                    />
+                  ) : null}
+                  <p className="text-xs text-muted-foreground">
+                    {draft.threadMode === "new_thread"
+                      ? "Each run opens a separate conversation."
+                      : draft.threadMode === "continue"
+                        ? "Runs share conversation history and use the thread’s current model and permissions."
+                        : "Runs share the thread and workspace. Each run starts without earlier conversation context."}
+                  </p>
+                </Field>
+                {draft.threadMode === "continue" ? (
+                  <Field label="When the thread is busy" htmlFor="scheduled-task-send-mode">
+                    <Select
+                      value={draft.sendMode}
+                      onValueChange={(sendMode) => {
+                        if (sendMode === "auto" || sendMode === "queue")
+                          setDraft((current) => ({ ...current, sendMode }));
+                      }}
+                    >
+                      <SelectTrigger id="scheduled-task-send-mode" size="sm">
+                        <SelectValue>
+                          {draft.sendMode === "auto"
+                            ? "Steer when safe"
+                            : "Queue for the next turn"}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup>
+                        <SelectItem value="queue">Queue for the next turn</SelectItem>
+                        <SelectItem value="auto">Steer when safe</SelectItem>
+                      </SelectPopup>
+                    </Select>
+                    <p className="text-xs text-muted-foreground">
+                      {draft.sendMode === "auto"
+                        ? "Send during the current turn if the provider can accept it without interrupting tools. Otherwise, queue it."
+                        : "Wait for the current turn to finish. Repeated check-ins won’t build up in the queue."}
+                    </p>
+                  </Field>
+                ) : null}
+              </div>
+            ) : null}
 
             {!draft.threadId && draft.workspaceMode === "worktree" ? (
               <Field label="Base branch" htmlFor="scheduled-task-base-ref">
@@ -900,20 +1056,22 @@ function ScheduledTaskEditorDialog({
               />
             </Field>
 
-            <Field label="Model">
-              <ProviderModelPicker
-                disabled={saving || !connected}
-                activeInstanceId={activeInstanceId}
-                model={activeModel}
-                lockedProvider={null}
-                instanceEntries={instanceEntries}
-                modelOptionsByInstance={modelOptionsByInstance}
-                triggerClassName="w-full justify-between"
-                onInstanceModelChange={(instanceId, model) =>
-                  setDraft((current) => ({ ...current, modelKey: `${instanceId}:${model}` }))
-                }
-              />
-            </Field>
+            {draft.threadId && offersThreadModes ? null : (
+              <Field label="Model">
+                <ProviderModelPicker
+                  disabled={saving || !connected}
+                  activeInstanceId={activeInstanceId}
+                  model={activeModel}
+                  lockedProvider={null}
+                  instanceEntries={instanceEntries}
+                  modelOptionsByInstance={modelOptionsByInstance}
+                  triggerClassName="w-full justify-between"
+                  onInstanceModelChange={(instanceId, model) =>
+                    setDraft((current) => ({ ...current, modelKey: `${instanceId}:${model}` }))
+                  }
+                />
+              </Field>
+            )}
 
             <Field label="Permissions" htmlFor="scheduled-task-permissions">
               <Select
@@ -1054,7 +1212,45 @@ function ScheduledTaskEditorDialog({
               )}
             </div>
 
-            {draft.threadId ? (
+            {offersGateScripts ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-4">
+                  <Label htmlFor="scheduled-task-enable-gate">Run a shell check first</Label>
+                  <Switch
+                    id="scheduled-task-enable-gate"
+                    checked={draft.gateEnabled}
+                    onCheckedChange={(gateEnabled) =>
+                      setDraft((current) => ({ ...current, gateEnabled }))
+                    }
+                  />
+                </div>
+                {draft.gateEnabled ? (
+                  <Field label="Shell command" htmlFor="scheduled-task-gate">
+                    <Textarea
+                      id="scheduled-task-gate"
+                      className="max-h-40 overflow-y-auto font-mono text-sm"
+                      placeholder="Enter a trusted local command"
+                      value={draft.gateScript}
+                      onChange={(event) =>
+                        setDraft((current) => ({ ...current, gateScript: event.target.value }))
+                      }
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      This command runs unattended on {environment?.label ?? "the server"} in the
+                      {draft.threadId
+                        ? " thread workspace"
+                        : draft.workspaceMode === "existing_worktree"
+                          ? " selected checkout"
+                          : " project folder"}
+                      . Only use commands you trust. The agent runs if the command exits with code 0
+                      within 60 seconds. Run now skips this check.
+                    </p>
+                  </Field>
+                ) : null}
+              </div>
+            ) : null}
+
+            {!offersThreadModes && draft.threadId ? (
               <div className="flex items-center justify-between gap-4">
                 <div className="min-w-0 space-y-1">
                   <Label htmlFor="scheduled-task-fresh-session">Fresh session each run</Label>
@@ -1069,9 +1265,12 @@ function ScheduledTaskEditorDialog({
                 <Switch
                   id="scheduled-task-fresh-session"
                   aria-describedby="scheduled-task-fresh-session-description"
-                  checked={draft.freshSession}
+                  checked={draft.threadMode === "fresh_session"}
                   onCheckedChange={(freshSession) =>
-                    setDraft((current) => ({ ...current, freshSession }))
+                    setDraft((current) => ({
+                      ...current,
+                      threadMode: freshSession ? "fresh_session" : "continue",
+                    }))
                   }
                 />
               </div>
@@ -1111,6 +1310,103 @@ function ScheduledTaskEditorDialog({
         </DialogFooter>
       </DialogPopup>
     </Dialog>
+  );
+}
+
+const FIRST_RUN = "__dedicated_thread__";
+
+function DestinationThreadPicker({
+  environmentId,
+  projectId,
+  threadId,
+  onSelect,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId | undefined;
+  readonly threadId: ThreadId | null;
+  readonly onSelect: (threadId: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const selected = useQuietThreadShell(threadId ? scopeThreadRef(environmentId, threadId) : null);
+  const refs = useMemo(
+    () => (open && projectId ? [scopeProjectRef(environmentId, projectId)] : []),
+    [environmentId, projectId, open],
+  );
+  const shells = useThreadShellsForProjectRefs(refs);
+  const search = useThreadSearch(open && projectId ? [environmentId] : [], query, {
+    titlesOnly: true,
+    ...(projectId ? { projectIdsByEnvironment: { [environmentId]: [projectId] } } : {}),
+  });
+  const rows = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    const matches = shells
+      .filter(
+        (thread) =>
+          thread.environmentId === environmentId &&
+          thread.projectId === projectId &&
+          thread.archivedAt === null &&
+          thread.deletedAt === null &&
+          isListedThreadLineage(thread.lineage) &&
+          (!term ||
+            thread.title.toLowerCase().includes(term) ||
+            thread.id.toLowerCase().includes(term)),
+      )
+      .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, 60)
+      .map((thread) => ({ id: String(thread.id), title: thread.title || thread.id }));
+    if (!term) matches.unshift({ id: FIRST_RUN, title: "Create a thread on first run" });
+    return matches;
+  }, [shells, environmentId, projectId, query]);
+  const items = rows.map((row) => row.id);
+  return (
+    <Combobox
+      items={items}
+      filteredItems={items}
+      filter={null}
+      autoHighlight
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setQuery("");
+      }}
+      value={threadId ?? FIRST_RUN}
+      onValueChange={(next) => {
+        if (next !== null) onSelect(next === FIRST_RUN ? "" : next);
+        setOpen(false);
+        setQuery("");
+      }}
+    >
+      <ComboboxTrigger
+        id="scheduled-task-destination-thread"
+        aria-label="Destination thread"
+        render={<Button variant="outline" size="sm" />}
+        className="w-full justify-between"
+      >
+        <span className="truncate">
+          {threadId === null ? "Create a thread on first run" : selected?.title || threadId}
+        </span>
+        <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+      </ComboboxTrigger>
+      <ComboboxPopup align="start" className="w-80">
+        <ComboboxInput
+          aria-label="Search threads"
+          placeholder="Search this project…"
+          showTrigger={false}
+          size="sm"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <ComboboxEmpty>{search.isPending ? "Searching…" : "No threads found."}</ComboboxEmpty>
+        <ComboboxList className="max-h-72">
+          {rows.map((row, index) => (
+            <ComboboxItem key={row.id} index={index} value={row.id}>
+              <span className="truncate">{row.title}</span>
+            </ComboboxItem>
+          ))}
+        </ComboboxList>
+      </ComboboxPopup>
+    </Combobox>
   );
 }
 

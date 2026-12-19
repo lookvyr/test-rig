@@ -85,7 +85,7 @@ describe("bound thread automations", () => {
     mocks.tasks = [task];
     mocks.error = null;
     mocks.toggle.mockReset().mockResolvedValue({ _tag: "Success" });
-    mocks.run.mockReset().mockResolvedValue({ _tag: "Success" });
+    mocks.run.mockReset().mockResolvedValue({ _tag: "Success", value: { task, threadId } });
     mocks.navigate.mockReset();
   });
   it("hides unrelated tasks but keeps subscription failures visible", () => {
@@ -117,6 +117,17 @@ describe("bound thread automations", () => {
       to: "/settings/scheduled-tasks",
       search: { environmentId, taskId: task.id },
     });
+  });
+  it("shows queued and failed runs without disabling a deliberate retry", () => {
+    mocks.tasks = [{ ...task, lastRunStatus: "succeeded", lastRunQueued: true }];
+    expect(
+      visitElements(render(), (element) => String(element.props.children).includes("Queued ·")),
+    ).not.toBeNull();
+    expect(control("Run Review now").props.disabled).toBe(false);
+    mocks.tasks = [{ ...task, lastRunStatus: "failed", lastRunError: "Provider unavailable" }];
+    expect(
+      visitElements(render(), (element) => element.props.title === "Provider unavailable"),
+    ).not.toBeNull();
   });
   it("disables repeated run dispatch while status is running", () => {
     mocks.tasks = [{ ...task, lastRunStatus: "running" }];

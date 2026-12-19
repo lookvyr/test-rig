@@ -4,12 +4,15 @@ import {
   type ServerConfig,
   ProviderInstanceId,
   ScheduledTaskId,
+  ThreadId,
   type ScheduledTask,
 } from "@t3tools/contracts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import {
+  deliveryFromDraft,
+  scheduledTaskRunLabel,
   scheduledTaskDefaultModel,
   scheduledTaskRuntimeMode,
   scheduleFromDraft,
@@ -39,6 +42,70 @@ const legacyTask: ScheduledTask = {
   lastRunError: null,
   runCount: 0,
 };
+
+describe("scheduled task destinations and status", () => {
+  const threadId = ThreadId.make("thread");
+  const saved = { ...legacyTask, threadId, freshSession: true, gateScript: "test -f ready" };
+
+  it("preserves legacy destinations and only sends supported fields", () => {
+    expect(taskToDraft(legacyTask).threadMode).toBe("new_thread");
+    expect(taskToDraft({ ...legacyTask, threadId }).threadMode).toBe("continue");
+    const draft = taskToDraft(saved);
+    expect(draft.threadMode).toBe("fresh_session");
+    expect(deliveryFromDraft(draft, saved, false, false)).toEqual({ threadId, freshSession: true });
+    expect(deliveryFromDraft(draft, saved, true, true)).toEqual({
+      threadId,
+      threadMode: "fresh_session",
+      sendMode: "queue",
+    });
+  });
+
+  it("unbinds explicitly, preserves a dedicated destination and distinguishes clearing a check", () => {
+    const draft = {
+      ...taskToDraft(saved),
+      threadId: "",
+      threadMode: "continue" as const,
+      sendMode: "auto" as const,
+      gateEnabled: false,
+    };
+    expect(deliveryFromDraft(draft, saved, true, true)).toEqual({
+      threadId: null,
+      unbindThread: true,
+      threadMode: "continue",
+      sendMode: "auto",
+      gateScript: null,
+    });
+    expect(
+      deliveryFromDraft(
+        { ...draft, gateEnabled: true, gateScript: "  test -f marker " },
+        null,
+        true,
+        true,
+      ),
+    ).toEqual({
+      threadId: null,
+      threadMode: "continue",
+      sendMode: "auto",
+      gateScript: "test -f marker",
+    });
+    expect(deliveryFromDraft(draft, saved, true, false)).not.toHaveProperty("gateScript");
+  });
+
+  it("keeps dispatch, queue, receiving turn and final outcomes distinct", () => {
+    const accepted = { ...legacyTask, lastRunStatus: "succeeded" as const };
+    expect(scheduledTaskRunLabel(legacyTask)).toBeNull();
+    expect(scheduledTaskRunLabel({ ...legacyTask, lastRunStatus: "running" })).toBe("Dispatching");
+    expect(scheduledTaskRunLabel(accepted)).toBe("Sent");
+    expect(
+      scheduledTaskRunLabel({ ...accepted, lastRunQueued: true, lastRunInProgress: true }),
+    ).toBe("Queued");
+    expect(scheduledTaskRunLabel({ ...accepted, lastRunInProgress: true })).toBe("Running");
+    expect(scheduledTaskRunLabel({ ...accepted, lastRunInProgress: false })).toBe("Completed");
+    expect(
+      scheduledTaskRunLabel({ ...accepted, lastRunQueued: true, lastRunStatus: "failed" }),
+    ).toBe("Failed");
+  });
+});
 
 describe("editing scheduled task branch settings", () => {
   it("keeps an omitted origin flag on the local base branch", () => {

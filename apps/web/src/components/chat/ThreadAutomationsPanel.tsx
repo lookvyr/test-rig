@@ -2,7 +2,13 @@ import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { useNavigate } from "@tanstack/react-router";
 import { CalendarClockIcon, PencilIcon, PlayIcon, Settings2Icon } from "lucide-react";
 import { useRef, useState } from "react";
-import type { EnvironmentId, ScheduledTask, ThreadId } from "@t3tools/contracts";
+import {
+  reportedScheduledRunStatus,
+  type EnvironmentId,
+  type ScheduledTask,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { scheduledTaskRunLabel } from "../settings/scheduledTasksSettings.logic";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -23,9 +29,10 @@ import {
   THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
 } from "./threadDetailsPanelStyles";
 
-const STATUS_DOT_CLASS: Record<ScheduledTask["lastRunStatus"], string> = {
+const STATUS_DOT_CLASS: Record<ReturnType<typeof reportedScheduledRunStatus>, string> = {
   never: "bg-muted-foreground/40",
   running: "bg-sky-500",
+  queued: "bg-amber-500",
   succeeded: "bg-emerald-500",
   failed: "bg-destructive",
 };
@@ -102,6 +109,11 @@ export function ThreadAutomationsPanel(props: {
     });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       reportFailure("Could not run automation", squashAtomCommandFailure(result));
+    } else if (result._tag === "Success" && result.value.task.lastRunStatus === "failed") {
+      reportFailure(
+        "Could not run automation",
+        result.value.task.lastRunError ?? "Dispatch failed.",
+      );
     }
   };
 
@@ -154,7 +166,7 @@ export function ThreadAutomationsPanel(props: {
               <span
                 className={cn(
                   "absolute -right-1 -top-1 size-1.5 rounded-full",
-                  STATUS_DOT_CLASS[task.lastRunStatus],
+                  STATUS_DOT_CLASS[reportedScheduledRunStatus(task)],
                 )}
                 aria-hidden
               />
@@ -164,6 +176,7 @@ export function ThreadAutomationsPanel(props: {
                 {task.title}
               </span>
               <p className="truncate text-2xs text-muted-foreground">
+                {scheduledTaskRunLabel(task) ? `${scheduledTaskRunLabel(task)} · ` : ""}
                 {scheduleLabel(task.schedule)}
                 {task.enabled && task.nextRunAt !== null
                   ? ` · next ${relativeLabel(task.nextRunAt)}`
@@ -171,6 +184,11 @@ export function ThreadAutomationsPanel(props: {
                     ? ""
                     : " · paused"}
               </p>
+              {task.lastRunError ? (
+                <p className="truncate text-2xs text-destructive" title={task.lastRunError}>
+                  {task.lastRunError}
+                </p>
+              ) : null}
             </div>
             <Tooltip>
               <TooltipTrigger

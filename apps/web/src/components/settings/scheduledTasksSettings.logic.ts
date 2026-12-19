@@ -2,6 +2,12 @@ import {
   EnvironmentId,
   type ProjectId,
   ScheduledTaskId,
+  scheduledTaskThreadMode,
+  reportedScheduledRunStatus,
+  type ScheduledTaskSendMode,
+  type ScheduledTaskThreadMode,
+  type ScheduledTaskUpsertInput,
+  type ThreadId,
   type ScheduledTask,
   type ScheduledTaskSchedule,
   type ModelSelection,
@@ -46,8 +52,10 @@ export interface DraftState {
   readonly weekdays: ReadonlySet<number>;
   readonly projectId: string;
   readonly threadId: string;
-  /** Bound tasks only: each run starts a new provider session beside the thread's conversation. */
-  readonly freshSession: boolean;
+  readonly threadMode: ScheduledTaskThreadMode;
+  readonly sendMode: ScheduledTaskSendMode;
+  readonly gateEnabled: boolean;
+  readonly gateScript: string;
   readonly workspaceMode: WorkspaceMode;
   readonly baseRef: string;
   readonly branch: string;
@@ -114,7 +122,10 @@ export function taskToDraft(task: ScheduledTask): DraftState {
     weekdays,
     projectId: task.projectId,
     threadId: task.threadId ?? "",
-    freshSession: task.freshSession === true,
+    threadMode: scheduledTaskThreadMode(task),
+    sendMode: task.sendMode ?? "queue",
+    gateEnabled: task.gateScript !== undefined,
+    gateScript: task.gateScript ?? "",
     workspaceMode: task.workspaceStrategy.type,
     branch: task.workspaceStrategy.branch ?? "",
     baseRef: task.workspaceStrategy.type === "worktree" ? task.workspaceStrategy.baseRef : "main",
@@ -131,6 +142,48 @@ export function taskToDraft(task: ScheduledTask): DraftState {
     interactionMode: task.interactionMode,
     baseModelSelection: task.modelSelection,
   };
+}
+
+export function deliveryFromDraft(
+  draft: DraftState,
+  saved: ScheduledTask | null,
+  offersThreadModes: boolean,
+  offersGateScripts: boolean,
+): Pick<
+  ScheduledTaskUpsertInput,
+  "threadId" | "threadMode" | "unbindThread" | "freshSession" | "sendMode" | "gateScript"
+> {
+  const threadId =
+    draft.threadMode !== "new_thread" && draft.threadId ? (draft.threadId as ThreadId) : null;
+  const gateScript = draft.gateEnabled ? draft.gateScript.trim() : null;
+  return {
+    threadId,
+    ...(offersThreadModes
+      ? {
+          threadMode: draft.threadMode,
+          sendMode: draft.sendMode,
+          ...(saved?.threadId != null && threadId === null ? { unbindThread: true } : {}),
+        }
+      : threadId !== null
+        ? { freshSession: draft.threadMode === "fresh_session" }
+        : {}),
+    ...(offersGateScripts && gateScript !== (saved?.gateScript ?? null) ? { gateScript } : {}),
+  };
+}
+
+export function scheduledTaskRunLabel(task: ScheduledTask): string | null {
+  switch (reportedScheduledRunStatus(task)) {
+    case "never":
+      return null;
+    case "failed":
+      return "Failed";
+    case "queued":
+      return "Queued";
+    case "running":
+      return task.lastRunStatus === "running" ? "Dispatching" : "Running";
+    case "succeeded":
+      return task.lastRunInProgress === undefined ? "Sent" : "Completed";
+  }
 }
 
 /** Use configured defaults before the catalog's advertised default model. */
