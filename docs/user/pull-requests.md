@@ -122,12 +122,13 @@ the dismissal; explicitly linking the PR again restores it. **Automatically link
 branch and stack PRs** controls discovery separately. Manual and agent links
 still work while discovery is disabled.
 
-An open linked PR, or one whose state is not yet known, keeps a thread active even
-when its inactivity threshold has elapsed. Once every linked PR is merged or
-closed, the latest completion can settle the thread, subject to its settlement
-settings and active-work protections. Manual settlement remains available.
-Unlinked PRs no longer contribute to this decision; ordinary inactivity settings
-still apply when no linked work remains.
+An open linked PR, or one whose state is unknown, keeps a thread active.
+When all links are closed or merged, Test Rig checks whether the thread owns
+the completed work. A PR created here, linked manually, associated with this
+branch or designated as the target of a review thread can settle the thread
+and its related stack, subject to settlement settings and active work. An
+agent's passing reference to a different PR cannot settle your conversation.
+You can still settle the thread manually.
 
 Type `@` in a review field to find a GitHub user, or `#` to find an issue or pull request in the same repository.
 
@@ -162,7 +163,63 @@ for the PR branch.
 
 ## Automatically linked pull requests
 
-When an agent creates a pull request with `gh pr create` or `glab mr create`, Test Rig links an unambiguous result URL to the conversation that ran the command. The corresponding source-control integration must be enabled. Other creation methods can still use the linking tool or **Link pull request**. Unlinking a pull request keeps repeated updates from that command from linking it again.
+When an agent creates a pull request with `gh pr create`, Test Rig links an
+unambiguous result URL to the conversation that ran the command. GitHub must be
+enabled. You can also use **Link pull request** or ask an agent to add several PR
+URLs to a specific thread, check the list by state, or remove the merged ones.
+Unlinking keeps repeated updates from that command from restoring the link.
+
+## Asking an agent to work with GitHub
+
+With GitHub enabled, an agent can list PRs for the thread's project and read
+changes, reviews, checks and workflow artifact details. Try asking “What caused
+CI to fail on PR #42?” The agent can inspect available GitHub Actions logs
+without rerunning anything. Rerunning a failed job uses CI minutes and requires
+approval. A rerun puts the checks back under observation on an active watch.
+
+For GitHub changes, use **Auto** or **Full access** outside Plan mode. The built-in
+tools show an approval card with the target and proposed action. Read it and
+choose **Allow once** or **Decline**. Requests expire after five minutes. The
+tools recheck the active thread, project and GitHub account before acting.
+
+- **Publishing a PR** can require several decisions. A push card identifies the
+  branch, commit and any pre-push hook. Creating the PR is a separate decision,
+  as is adding it to a native GitHub stack. If you decline a later step, earlier
+  pushes or PRs remain on GitHub.
+- **Editing and reviewing** can include titles, descriptions, labels, draft
+  status, reviewer requests, replies, resolving discussions and inline comments.
+  The agent must check the current revision before approving a review.
+- **Merging** requires the expected PR revision. A stack merge also identifies
+  the affected layers and their revisions. If the head changes, ask for a
+  fresh review. Enabling **auto-merge** needs separate approval because GitHub
+  can merge later pushes when its requirements are met.
+
+### Review guides
+
+Ask “Write a review guide for PR #42” to get a tour organized by behavior,
+files and changed lines. You can request up to 20 PRs from the project's
+repository at once. Each new guide uses the thread's configured Codex or
+Claude model and counts against your provider quota. The approval shows the
+model and revisions. Nothing is posted to GitHub.
+
+Test Rig reads the diff and prepares a temporary read-only copy of selected
+changed files. Large or binary changes can have partial coverage. Asking again
+while the same revision is running joins that job. Ask to read the guide later
+to see progress or the saved result. Reading a guide never starts a new job.
+If the PR has moved on, the guide is marked stale. Request a new guide to cover
+the current revision.
+
+### GitHub issues
+
+Try asking “Find open keyboard shortcut issues and link #42 to this thread.”
+An agent can search the project's GitHub issues, read recent comments and
+related PRs, or list saved issue links for a thread. Link titles reflect the
+last time the issue was linked. Ask to read the issue for current details.
+
+Linking or unlinking changes only Test Rig. You can list or remove saved links
+even with GitHub disabled. Filing an issue, commenting, closing or reopening it
+requires approval. GitHub comments are visible to everyone with access to the
+issue. The tools cannot post private notes.
 
 ## Watching a pull request
 
@@ -222,7 +279,13 @@ readiness changes again, and reassesses new commits. Unknown or unavailable stat
 is never treated as ready. GitHub can publish a review before recalculating merge
 readiness, so related changes may arrive in successive updates.
 
-A closed PR ends its watch and sends a closure update. You can watch it again if
+The watch reports when a check needs maintainer action and when GitHub removes
+a PR from the merge queue without merging it. After a push, Test Rig waits for
+checks on the new revision before reporting success again.
+
+A merge ends the watch with a final notice, including who merged it and the
+commit when available. A closed PR ends its watch with a closure update.
+You can watch it again if
 it reopens, even before the saved PR card refreshes. Eight consecutive failed host
 reads end a watch with an explanation; rate-limit pauses do not count.
 
