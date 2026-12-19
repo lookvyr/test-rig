@@ -572,3 +572,58 @@ layer("CommandPolicyV2", (it) => {
     }),
   );
 });
+
+it("lets a scheduled prompt steer only when it can join the current turn unchanged", () => {
+  const model = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" };
+  const make = (tools: Partial<OrchestrationV2ProviderCapabilities["turns"]> = {}) => {
+    const base = dispatchProjection({
+      ...baseCapabilities,
+      turns: { ...baseCapabilities.turns, supportsActiveSteering: true, ...tools },
+    });
+    return {
+      ...base,
+      runs: [
+        {
+          ...base.runs[0],
+          userMessageId: "message",
+          activeAttemptId: "attempt",
+          modelSelection: model,
+        },
+      ],
+      providerTurns: [{ runAttemptId: "attempt", status: "running" }],
+      messages: [{ id: "message", text: "Review this", attachments: [] }],
+      runtimeRequests: [],
+    } as unknown as OrchestrationV2ThreadProjection;
+  };
+  const allows = (projection: OrchestrationV2ThreadProjection, attachments = false) =>
+    CommandPolicy.unattendedSteerAllowed(projection, activeRunId, model, attachments);
+  const ready = make();
+  assert.isTrue(allows(ready));
+  assert.isFalse(allows(make({ supportsActiveSteering: false })));
+  assert.isFalse(allows(make({ activeSteeringInterruptsTools: true })));
+  assert.isFalse(allows(make({ activeSteeringAcceptsAttachments: false }), true));
+  assert.isFalse(allows({ ...ready, providerTurns: [] }));
+  assert.isFalse(
+    allows({
+      ...ready,
+      messages: ready.messages.map((message) => ({ ...message, text: "/compact" })),
+    }),
+  );
+  assert.isFalse(
+    allows({
+      ...ready,
+      runtimeRequests: [
+        { status: "pending" },
+      ] as OrchestrationV2ThreadProjection["runtimeRequests"],
+    }),
+  );
+  assert.isFalse(
+    allows({
+      ...ready,
+      runs: [...ready.runs, { ...ready.runs[0]!, status: "queued", queueHeld: true }],
+    }),
+  );
+  assert.isFalse(
+    CommandPolicy.unattendedSteerAllowed(ready, activeRunId, { ...model, model: "other" }, false),
+  );
+});
