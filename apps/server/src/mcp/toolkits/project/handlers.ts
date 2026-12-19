@@ -242,6 +242,7 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
         title: firstLineTitle(input.title) ?? input.title,
         ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
         modelSelection,
+        ...(caller.toolOverrides ? { toolOverrides: caller.toolOverrides } : {}),
         runtimeMode,
         interactionMode,
         runSetupScript:

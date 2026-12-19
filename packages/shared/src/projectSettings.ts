@@ -11,6 +11,7 @@ import {
   type ServerSettings,
   type T3ProjectFile,
   type ThreadEnvMode,
+  type ThreadToolOverrides,
   type WorktreeCleanupRules,
 } from "@t3tools/contracts";
 import { isModelSelectionProviderEnabled } from "./serverSettings.ts";
@@ -213,16 +214,36 @@ export function resolveToolsScopeMcpServers(
   );
 }
 
+/** A missing list and an empty list both mean to inherit all settings. */
+export function threadToolOverridesEqual(
+  a?: ThreadToolOverrides,
+  b?: ThreadToolOverrides,
+): boolean {
+  return (["mcpServers", "skills"] as const).every((kind) => {
+    const left = a?.[kind] ?? {};
+    const right = b?.[kind] ?? {};
+    return (
+      Object.keys(left).length === Object.keys(right).length &&
+      Object.entries(left).every(
+        ([key, value]) => Object.hasOwn(right, key) && right[key] === value,
+      )
+    );
+  });
+}
+
 export function resolveMcpServers(
   settings: ServerSettings,
   projectId: ProjectId | null,
   driver: ProviderDriverKind,
   scopeId?: ToolsScopeId | null,
   memberProjectIds?: ReadonlyArray<ProjectId>,
+  overrides?: ThreadToolOverrides["mcpServers"],
 ): ReadonlyArray<ResolvedMcpServer> {
   return Object.entries(resolveToolsScopeMcpServers(settings, projectId, scopeId, memberProjectIds))
     .filter(
-      ([, server]) => server.enabled && server.providers.some((provider) => provider === driver),
+      ([name, server]) =>
+        (overrides && Object.hasOwn(overrides, name) ? overrides[name] : server.enabled) &&
+        server.providers.some((provider) => provider === driver),
     )
     .map(([name, server]) => ({ name, transport: server.transport }))
     .sort((left, right) => left.name.localeCompare(right.name));

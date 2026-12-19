@@ -372,6 +372,26 @@ describe("orchestration V2 contracts", () => {
     expect(checkpoint.parentCheckpointId).toBe(CheckpointId.make("checkpoint-root-1"));
   });
 
+  it("only accepts switches for app-owned servers and stable library IDs", () => {
+    const command = {
+      type: "thread.tool-overrides.set",
+      commandId: "update-tools",
+      threadId: "thread",
+      toolOverrides: {
+        mcpServers: { docs: false },
+        skills: { "00000000-0000-4000-8000-000000000000": true },
+      },
+    };
+    expect(decodeOrchestrationV2Command(command)).toEqual(command);
+    for (const toolOverrides of [
+      { mcpServers: { test_rig: false } },
+      { mcpServers: { docs: { command: "not a switch" } } },
+      { skills: { "arbitrary-path": true } },
+    ]) {
+      expect(() => decodeOrchestrationV2Command({ ...command, toolOverrides })).toThrow();
+    }
+  });
+
   it("decodes command and domain event shapes for command-to-projection tests", () => {
     const command = decodeOrchestrationV2Command({
       type: "message.dispatch",

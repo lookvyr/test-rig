@@ -52,6 +52,7 @@ import {
   resolveRemoteOperateAccess,
 } from "./ProviderSettingsPanel.logic";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
+import { ThreadToolSettings } from "./ThreadToolSettings";
 import { CodexToolApprovals } from "./CodexToolApprovals";
 import { McpServerEditor } from "./McpServerEditor";
 import { SkillLibraryEditor } from "./SkillLibraryEditor";
@@ -868,6 +869,16 @@ function EnvironmentTools({
           })}
           {servers.length === 0 ? empty("servers") : null}
         </SettingsSection>
+        <ThreadToolSettings
+          environmentId={environmentId}
+          projects={projects}
+          providers={providers}
+          filterProject={filterProject}
+          filterProvider={filterProvider}
+          servers={servers}
+          skills={skills}
+          disabled={!canEdit}
+        />
         {filterProvider !== "claudeAgent" && (
           <CodexToolApprovals
             approvals={settings?.codexMcpToolApprovals ?? []}

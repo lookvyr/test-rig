@@ -18,6 +18,7 @@ import {
   ProjectId,
   type RunId,
   type RuntimeMode,
+  type ThreadToolOverrides,
   type ScheduledTaskId,
   GitCommandError,
   type GitManagerServiceError,
@@ -85,6 +86,7 @@ export interface ThreadLaunchInput {
   readonly generateTitle?: boolean | undefined;
   readonly modelSelection: ModelSelection;
   readonly runtimeMode: RuntimeMode;
+  readonly toolOverrides?: ThreadToolOverrides;
   readonly interactionMode: ProviderInteractionMode;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
   /** When the requested base exists only in a secondary repository. */
@@ -1024,6 +1026,7 @@ const make = Effect.gen(function* () {
                 title: input.title,
                 modelSelection: input.modelSelection,
                 runtimeMode: input.runtimeMode,
+                ...(input.toolOverrides ? { toolOverrides: input.toolOverrides } : {}),
                 interactionMode: input.interactionMode,
                 branch: initialBranch,
                 worktreePath: initialWorktreePath,

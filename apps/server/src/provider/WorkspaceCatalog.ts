@@ -5,6 +5,7 @@ import {
   type ServerProviderWorkspaceCatalog,
   type SkillLibrarySummary,
   type ToolsScopeId,
+  type ThreadToolOverrides,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -60,6 +61,7 @@ export function mergeLibrarySkills(
   provider: string,
   scopeId?: ToolsScopeId,
   memberProjectIds?: ReadonlyArray<ProjectId>,
+  overrides?: ThreadToolOverrides["skills"],
 ): ServerProviderWorkspaceCatalog {
   return {
     ...catalog,
@@ -67,7 +69,14 @@ export function mergeLibrarySkills(
       ...catalog.skills,
       ...skills
         .filter((skill) =>
-          isSkillLibrarySkillAvailable(skill, projectId, provider, scopeId, memberProjectIds),
+          isSkillLibrarySkillAvailable(
+            skill,
+            projectId,
+            provider,
+            scopeId,
+            memberProjectIds,
+            overrides,
+          ),
         )
         .map((skill) => ({
           name: `test-rig:${skill.id}`,
@@ -85,7 +94,11 @@ export function mergeLibrarySkills(
 
 /** Read workspace inventory without refreshing or publishing environment health. */
 export const readProviderWorkspaceCatalog = Effect.fn("readProviderWorkspaceCatalog")(function* (
-  input: { readonly instanceId: ProviderInstanceId; readonly cwd: string },
+  input: {
+    readonly instanceId: ProviderInstanceId;
+    readonly cwd: string;
+    readonly skillOverrides?: ThreadToolOverrides["skills"];
+  },
   getInstance: (
     instanceId: ProviderInstanceId,
   ) => Effect.Effect<
@@ -115,6 +128,7 @@ export const readProviderWorkspaceCatalog = Effect.fn("readProviderWorkspaceCata
       instance.driverKind,
       workspace.scopeId,
       workspace.projectIds,
+      input.skillOverrides,
     );
   }).pipe(
     Effect.catch((error) =>

@@ -106,13 +106,18 @@ export class SkillLibraryError extends Schema.TaggedError<SkillLibraryError>()(
 
 /** Assignment controls the catalogue, rather than filesystem permissions. */
 export function isSkillLibrarySkillAvailable(
-  skill: Pick<SkillLibrarySummary, "providers" | "assignment"> & { readonly enabled?: boolean },
+  skill: Pick<SkillLibrarySummary, "providers" | "assignment"> & {
+    readonly enabled?: boolean;
+    readonly id?: SkillLibraryId;
+  },
   projectId: ProjectId | null | undefined,
   provider: string,
   scopeId?: ToolsScopeId | null,
   memberProjectIds: ReadonlyArray<ProjectId> = projectId == null ? [] : [projectId],
+  overrides?: Readonly<Record<SkillLibraryId, boolean>>,
 ): boolean {
-  if (skill.enabled === false || !skill.providers.some((entry) => entry === provider)) return false;
+  const enabled = skill.id === undefined ? skill.enabled : (overrides?.[skill.id] ?? skill.enabled);
+  if (enabled === false || !skill.providers.some((entry) => entry === provider)) return false;
   if (projectId == null && scopeId == null) return false;
   return isToolsAssignmentAvailable(skill.assignment, scopeId, memberProjectIds);
 }

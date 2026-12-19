@@ -3,6 +3,7 @@ import type {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  ThreadToolOverrides,
   ResolvedMcpServer,
 } from "@t3tools/contracts";
 
@@ -17,6 +18,7 @@ export interface McpProviderSessionConfig {
   readonly projectId?: ProjectId;
   readonly appMcpServers?: ReadonlyArray<ResolvedMcpServer>;
   readonly skillCatalogue?: string;
+  readonly toolOverrides?: ThreadToolOverrides;
   readonly capabilities?: ReadonlySet<string>;
 }
 

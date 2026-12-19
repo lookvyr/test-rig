@@ -56,6 +56,101 @@ const testLayer = Layer.mergeAll(
   ),
 );
 
+it.effect(
+  "persists thread tools, detaches on change, rejects stale updates and blocks a busy thread",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const threadId = ThreadId.make("thread:thread-tools");
+      const sessionId = ProviderSessionId.make("session:thread-tools");
+      const now = yield* DateTime.now;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-thread-tools"),
+        threadId,
+        projectId: ProjectId.make("project:approval"),
+        title: "Thread tools",
+        toolOverrides: { mcpServers: { docs: false, build: true } },
+        modelSelection,
+        runtimeMode: "auto",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* projections.apply({
+        id: EventId.make("session:thread-tools"),
+        type: "provider-session.attached",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: sessionId,
+          driver: adapter.driver,
+          providerInstanceId: instanceId,
+          status: "ready",
+          cwd: "/repo",
+          model: modelSelection.model,
+          capabilities: CodexProviderCapabilitiesV2,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      });
+      const initial = { mcpServers: { build: true, docs: false } };
+      const selection = { skills: { "00000000-0000-4000-8000-000000000000": true } };
+      const update = (
+        id: string,
+        toolOverrides: import("@t3tools/contracts").ThreadToolOverrides,
+        expectedToolOverrides?: import("@t3tools/contracts").ThreadToolOverrides,
+      ) =>
+        orchestrator.dispatch({
+          type: "thread.tool-overrides.set",
+          commandId: CommandId.make(id),
+          threadId,
+          toolOverrides,
+          ...(expectedToolOverrides ? { expectedToolOverrides } : {}),
+        });
+      assert.deepEqual((yield* projections.getThreadShell(threadId))?.toolOverrides, initial);
+      yield* update("reorder-keys", initial);
+      assert.deepEqual(yield* outbox.listByCommandId(CommandId.make("reorder-keys")), []);
+      yield* update("set-tools", selection, initial);
+      const [detach] = yield* outbox.listByCommandId(CommandId.make("set-tools"));
+      assert.deepEqual(detach?.request, {
+        type: "provider-session.detach",
+        providerSessionId: sessionId,
+        detail: "Thread tools changed.",
+        revokeMcpCredential: true,
+      });
+      assert.deepEqual((yield* projections.getThreadShell(threadId))?.toolOverrides, selection);
+      assert.deepEqual(
+        (yield* projections.getThreadProjection(threadId)).thread.toolOverrides,
+        selection,
+      );
+      const stale = yield* update("stale", {}, initial).pipe(Effect.flip);
+      assert.match(String(stale.cause), /tools changed/);
+      yield* update("reset-tools", {}, selection);
+      assert.isUndefined((yield* projections.getThreadShell(threadId))?.toolOverrides);
+      assert.isUndefined((yield* projections.getThread(threadId)).toolOverrides);
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("busy-tools"),
+        threadId,
+        messageId: MessageId.make("busy-tools"),
+        text: "Review",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const busy = yield* update("busy-update", initial).pipe(Effect.flip);
+      assert.match(String(busy.cause), /unfinished work/);
+      assert.isUndefined((yield* projections.getThread(threadId)).toolOverrides);
+    }).pipe(Effect.provide(testLayer)),
+);
+
 it.effect("only the authenticated user dispatch can remember a project tool approval", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

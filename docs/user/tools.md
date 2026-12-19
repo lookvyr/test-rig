@@ -8,7 +8,7 @@ connect from another device.
 
 Each row shows a status dot (hover it for the state), the providers that can use
 the tool, how many projects it reaches, and an on/off switch. A tool that is off
-keeps its settings but reaches no sessions.
+keeps its settings. Only threads with an explicit **On** choice can use it.
 Click the count to pick projects. **New projects** at the bottom of that list
 decides whether projects you add later get the tool too. Click anywhere else on a
 row to open the tool's page.
@@ -22,6 +22,34 @@ worktree separately. Separate clones and environments keep independent settings.
 Chats started without a project appear as **Scratch chats**.
 If a registered workspace is missing or unreadable, expand **Unavailable
 projects** to see it. Its existing access is kept while you edit other projects.
+
+## Thread tools
+
+Open **Settings → Tools → Thread tools → Choose thread**. Search by title, project,
+branch or thread ID, then select the thread. The list shows Test Rig servers and
+library skills assigned to that project and provider. The page filters still apply.
+
+Choose **Inherit** to follow the current tool setting, **On** to enable it for this
+thread or **Off** to leave it out. Choose **Save thread tools**. If there is work
+in progress, finish or stop it and clear any queued messages first. The next turn
+starts a fresh provider session with the new selection. Your conversation stays
+in place. **Reset all to inherited** clears every choice, including filtered ones,
+when you save.
+
+New threads and delegated tasks started by this thread copy the choices at launch.
+Changing the parent later leaves those workers alone. A different project or
+provider must still have access to each tool. The selection controls what Test Rig
+supplies to the agent. It does not change file permissions, provider-native tools
+or the built-in Test Rig orchestration tools.
+
+## Codex tool approvals
+
+When Codex asks to use a built-in Test Rig tool and offers **Always allow in this
+project**, choosing it remembers that tool for the current project and Codex
+instance. The choice covers future calls to that tool with different inputs.
+Use **Settings → Tools → Codex tool approvals** to review and revoke a choice.
+**Revoke all shown** removes only the approvals matching the current filters.
+Revocations apply to the next request, including in open threads.
 
 ## MCP servers
 

@@ -1,5 +1,6 @@
 import { outputRequestProblem } from "./runOutput.ts";
 import { canShareGroup, groupWakeTime, newGroupFor, validGroupIcon } from "./threadGroups.ts";
+import { threadToolOverridesEqual } from "@t3tools/shared/projectSettings";
 import { CanRememberProjectApproval } from "./CommandPolicy.ts";
 import { checkDispatchModeLimit, DispatchModeRefusal } from "./DispatchModeLimit.ts";
 import { hasPendingBackgroundSubagent } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -508,6 +509,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.pull-request-watch.sync":
     case "thread.pull-request.sync":
     case "thread.title.regeneration.complete":
+    case "thread.tool-overrides.set":
     case "thread.runtime-mode.set":
     case "thread.interaction-mode.set":
     case "thread.model-selection.set":
@@ -2651,6 +2653,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const thread: OrchestrationV2AppThread = {
       ...(group ? { group } : {}),
+      ...(command.toolOverrides ? { toolOverrides: command.toolOverrides } : {}),
       createdBy: command.createdBy,
       creationSource: command.creationSource,
       id: command.threadId,
@@ -2879,6 +2882,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.pull-request-watch.sync"
           | "thread.pull-request.sync"
           | "thread.title.regeneration.complete"
+          | "thread.tool-overrides.set"
           | "thread.runtime-mode.set"
           | "thread.interaction-mode.set"
           | "thread.model-selection.set"
@@ -2920,8 +2924,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (command.linked ? existing?.title === command.issue.title : !existing) return;
     }
     if (
-      command.type === "thread.pull-request.watch" &&
-      command.watching &&
+      (command.type === "thread.tool-overrides.set" ||
+        (command.type === "thread.pull-request.watch" && command.watching)) &&
       isProviderNativeSubagentThread(thread)
     ) {
       return yield* new OrchestratorSubagentThreadReadOnlyError({
@@ -3192,7 +3196,69 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
 
+    if (
+      command.type === "thread.tool-overrides.set" &&
+      command.expectedToolOverrides !== undefined &&
+      !threadToolOverridesEqual(command.expectedToolOverrides, thread.toolOverrides)
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "The thread's tools changed. Review the latest selection and try again.",
+      });
+    }
+    const toolOverridesChanged =
+      command.type === "thread.tool-overrides.set" &&
+      !threadToolOverridesEqual(command.toolOverrides, thread.toolOverrides);
+    if (toolOverridesChanged) {
+      // Tool configuration is fixed for the lifetime of the provider session.
+      // Reject a change that would terminate a turn, lose a queued selection
+      // or interrupt a background agent or command.
+      const records = yield* projectionStore
+        .getThreadRecords(
+          command.threadId,
+          ["runs", "runtimeRequests", "providerThreads", "subagents", "turnItems"],
+          {
+            turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
+            turnItemStatuses: ["pending", "running", "waiting"],
+          },
+        )
+        .pipe(mapDispatchError(command));
+      const latestRun = records.runs.findLast((run) => run.status !== "queued");
+      if (
+        records.runs.some(
+          (run) =>
+            !["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
+              run.status,
+            ),
+        ) ||
+        records.runtimeRequests.some((request) => request.status === "pending") ||
+        records.subagents.some(
+          (task) =>
+            task.status === "pending" || task.status === "running" || task.status === "waiting",
+        ) ||
+        records.providerThreads.some(
+          (provider) => (provider.pendingBackgroundTasks?.length ?? 0) > 0,
+        ) ||
+        (latestRun !== undefined &&
+          derivePendingBackgroundWork({
+            latestRun,
+            providerThreads: records.providerThreads,
+            turnItems: records.turnItems,
+            activeProviderThreadId: thread.activeProviderThreadId,
+            runs: records.runs,
+          }).length > 0)
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause:
+            "This thread has unfinished work. Finish or stop it and clear any queued messages before changing tools.",
+        });
+      }
+    }
     const needsProviderState =
+      toolOverridesChanged ||
       command.type === "thread.runtime-mode.set" ||
       command.type === "thread.model-selection.set" ||
       command.type === "provider.switch" ||
@@ -3715,6 +3781,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 updatedAt: now,
               }
             : thread;
+        case "thread.tool-overrides.set": {
+          if (!toolOverridesChanged) return thread;
+          const { toolOverrides: _previous, ...rest } = thread;
+          return threadToolOverridesEqual(command.toolOverrides, undefined)
+            ? { ...rest, updatedAt: now }
+            : { ...thread, toolOverrides: command.toolOverrides, updatedAt: now };
+        }
         case "thread.runtime-mode.set":
           return { ...thread, runtimeMode: command.runtimeMode, updatedAt: now };
         case "thread.interaction-mode.set":
@@ -3777,6 +3850,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.mark-unread":
           return "thread.marked-unread" as const;
         case "thread.issue.set":
+        case "thread.tool-overrides.set":
         case "thread.metadata.update":
         case "thread.title.regeneration.complete":
           return "thread.metadata-updated" as const;
@@ -3904,7 +3978,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // decided serially against the projection, so a turn start that
     // re-engages the thread cannot race this detach.
     const detachSessionIds = new Set(
-      command.type === "thread.archive" || command.type === "thread.settle"
+      toolOverridesChanged || command.type === "thread.archive" || command.type === "thread.settle"
         ? (providerContext?.providerSessions ?? []).map((session) => session.id)
         : command.type === "thread.metadata.update" &&
             command.worktreePath !== undefined &&
@@ -3919,6 +3993,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : (providerSwitchPlan?.releaseProviderSessionIds ?? []),
     );
     if (detachSessionIds.size > 0) {
+      const detachReason = toolOverridesChanged
+        ? "Thread tools changed."
+        : command.type === "thread.archive"
+          ? "Thread archived."
+          : command.type === "thread.settle"
+            ? "Thread settled."
+            : command.type === "thread.metadata.update"
+              ? "Workspace changed."
+              : command.type === "thread.runtime-mode.set"
+                ? "Runtime mode changed."
+                : "Provider or model selection changed.";
       const liveSessions = (providerContext?.providerSessions ?? []).filter(
         (session) =>
           detachSessionIds.has(session.id) &&
@@ -3941,16 +4026,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               payload: {
                 providerSessionId: session.id,
                 detachedAt: now,
-                reason:
-                  command.type === "thread.archive"
-                    ? "Thread archived."
-                    : command.type === "thread.settle"
-                      ? "Thread settled."
-                      : command.type === "thread.metadata.update"
-                        ? "Workspace changed."
-                        : command.type === "thread.runtime-mode.set"
-                          ? "Runtime mode changed."
-                          : "Provider or model selection changed.",
+                reason: detachReason,
               },
             });
             const pendingEffect = {
@@ -3960,20 +4036,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               request: {
                 type: "provider-session.detach",
                 providerSessionId: session.id,
-                detail:
-                  command.type === "thread.archive"
-                    ? "Thread archived."
-                    : command.type === "thread.settle"
-                      ? "Thread settled."
-                      : command.type === "thread.metadata.update"
-                        ? "Workspace changed."
-                        : command.type === "thread.runtime-mode.set"
-                          ? "Runtime mode changed."
-                          : "Provider or model selection changed.",
-                // Terminal detaches revoke the thread's MCP credentials; other
-                // detach reasons keep them so a re-attaching provider process
-                // stays authorized.
-                ...(command.type === "thread.archive" ? { revokeMcpCredential: true } : {}),
+                detail: detachReason,
+                // Revoke on archive and when the provider needs a fresh tool
+                // snapshot. Workspace handoffs retain their credentials.
+                ...(toolOverridesChanged || command.type === "thread.archive"
+                  ? { revokeMcpCredential: true }
+                  : {}),
               },
             } satisfies PendingOrchestrationEffectV2;
             yield* Ref.update(effects, (existing) => [...existing, pendingEffect]);
@@ -12001,6 +12069,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.pull-request.watch":
       case "thread.pull-request.sync":
       case "thread.title.regeneration.complete":
+      case "thread.tool-overrides.set":
       case "thread.runtime-mode.set":
       case "thread.interaction-mode.set":
       case "thread.model-selection.set":

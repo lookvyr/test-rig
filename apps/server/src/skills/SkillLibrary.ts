@@ -17,6 +17,7 @@ import {
   type SkillLibraryListResult,
   type SkillLibraryReadInput,
   type ToolsScopeId,
+  type ThreadToolOverrides,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -56,6 +57,7 @@ export class SkillLibraryService extends Context.Service<
       readonly provider: string;
       readonly scopeId?: ToolsScopeId | null;
       readonly memberProjectIds?: ReadonlyArray<ProjectId>;
+      readonly overrides?: ThreadToolOverrides["skills"];
     }) => Effect.Effect<string | undefined, SkillLibraryError>;
   }
 >()("t3/skills/SkillLibrary/SkillLibraryService") {}
@@ -412,6 +414,7 @@ export const layer = Layer.effect(
                   input.provider,
                   input.scopeId,
                   input.memberProjectIds,
+                  input.overrides,
                 ),
               );
               if (available.length === 0) return undefined;

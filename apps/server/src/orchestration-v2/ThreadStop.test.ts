@@ -158,6 +158,30 @@ const threadState = (threadId: ThreadId) =>
     };
   });
 
+it.effect("delegated children and grandchildren inherit both thread tool choices", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const parent = ThreadId.make("thread:tools-parent");
+    yield* createWatchingThread(parent, 1);
+    const toolOverrides = {
+      mcpServers: { docs: false },
+      skills: { "00000000-0000-4000-8000-000000000000": true },
+    };
+    yield* orchestrator.dispatch({
+      type: "thread.tool-overrides.set",
+      commandId: CommandId.make("parent-tools"),
+      threadId: parent,
+      toolOverrides,
+    });
+    yield* send(parent, "first", "start_immediately");
+    const child = yield* delegate(parent, "review");
+    const grandchild = yield* delegate(child, "check");
+    for (const id of [child, grandchild]) {
+      assert.deepEqual((yield* orchestrator.getThreadShell(id))?.toolOverrides, toolOverrides);
+    }
+  }).pipe(Effect.provide(testLayer)),
+);
+
 it.effect("Stop ends watches, holds queues, and stops the delegated tasks under the thread", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

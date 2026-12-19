@@ -345,6 +345,45 @@ function launchInput(input: {
 }
 
 it.effect(
+  "keeps a launched thread's initial tools independent of later edits to the caller",
+  () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const toolOverrides = {
+        mcpServers: { docs: false },
+        skills: { "00000000-0000-4000-8000-000000000000": true },
+      };
+      const parent = yield* launches.launch({
+        ...launchInput({ command: "tools-parent", thread: "tools-parent" }),
+        toolOverrides,
+      });
+      const childInput = {
+        ...launchInput({ command: "tools-child", thread: "tools-child" }),
+        toolOverrides: parent.projection.thread.toolOverrides!,
+      };
+      const child = yield* launches.launch(childInput);
+      assert.deepEqual(child.projection.thread.toolOverrides, toolOverrides);
+      yield* threads.dispatch({
+        type: "thread.tool-overrides.set",
+        commandId: CommandId.make("change-parent"),
+        threadId: parent.threadId,
+        toolOverrides: {},
+      });
+      assert.isUndefined((yield* threads.getThreadShell(parent.threadId))?.toolOverrides);
+      assert.deepEqual(
+        (yield* threads.getThreadShell(child.threadId))?.toolOverrides,
+        toolOverrides,
+      );
+      // A retry follows the original receipt, even if its parent has since changed.
+      const replay = yield* launches.launch({ ...childInput, toolOverrides: {} });
+      assert.deepEqual(replay.projection.thread.toolOverrides, toolOverrides);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
+it.effect(
   "launches a grouped draft in one creation event and rejects group assignment on reuse",
   () => {
     const harness = makeHarness({ serverSettings: { threadGroupsEnabled: true } });

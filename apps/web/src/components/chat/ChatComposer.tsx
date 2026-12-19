@@ -603,6 +603,7 @@ export interface ChatComposerProps {
   promptHistoryMessages?: ReadonlyArray<import("../../types").ChatMessage>;
   activeThreadEnvironmentId: EnvironmentId | undefined;
   activeThread: Thread | undefined;
+  threadSkillOverrides?: import("@t3tools/contracts").ThreadToolOverrides["skills"];
   isServerThread: boolean;
   isLocalDraftThread: boolean;
   forceExpandedOnMobile: boolean;
@@ -728,6 +729,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     promptHistoryMessages = [],
     activeThreadEnvironmentId: _activeThreadEnvironmentId,
     activeThread,
+    threadSkillOverrides,
     isServerThread,
     isLocalDraftThread: _isLocalDraftThread,
     forceExpandedOnMobile,
@@ -966,7 +968,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     environmentId !== null && gitCwd !== null && !noProviderAvailable
       ? serverEnvironment.providerWorkspaceCatalog({
           environmentId,
-          input: { instanceId: selectedInstanceId, cwd: gitCwd },
+          input: {
+            instanceId: selectedInstanceId,
+            cwd: gitCwd,
+            ...(threadSkillOverrides ? { skillOverrides: threadSkillOverrides } : {}),
+          },
         })
       : null,
   );

@@ -724,6 +724,7 @@ export function SideChatPanel(props: {
               promptHistoryMessages={selectThreadMessages(projection)}
               activeThreadEnvironmentId={threadRef.environmentId}
               activeThread={thread ?? undefined}
+              threadSkillOverrides={projection?.thread.toolOverrides?.skills}
               isServerThread
               isLocalDraftThread={false}
               forceExpandedOnMobile

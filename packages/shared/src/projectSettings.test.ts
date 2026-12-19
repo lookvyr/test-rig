@@ -19,7 +19,11 @@ import { applyServerSettingsPatch } from "./serverSettings.ts";
 import * as Schema from "effect/Schema";
 import { ProviderDriverKind } from "@t3tools/contracts";
 import { McpServerConfig } from "../../contracts/src/mcpServers.ts";
-import { resolveMcpServers, resolveToolsScopeMcpServers } from "./projectSettings.ts";
+import {
+  resolveMcpServers,
+  resolveToolsScopeMcpServers,
+  threadToolOverridesEqual,
+} from "./projectSettings.ts";
 
 const decodeMcpServerConfig = Schema.decodeUnknownSync(McpServerConfig);
 
@@ -72,6 +76,36 @@ describe("project MCP servers", () => {
     };
     expect(names(settings, scope)).toEqual(["picked"]);
     expect(names(settings, other)).toEqual([]);
+  });
+
+  it("applies thread switches only inside the provider and project assignment", () => {
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      mcpServers: {
+        docs: server({}),
+        build: server({ enabled: false }),
+        other: server({
+          assignment: { allProjects: true, projectIds: [], disabledProjectIds: [project] },
+        }),
+        restricted: server({ providers: ["claudeAgent"] }),
+        constructor: server({ enabled: false }),
+      },
+    };
+    const switches = { docs: false, build: true, other: true, restricted: true, absent: true };
+    expect(
+      resolveMcpServers(settings, project, codex, scope, [project], switches).map(
+        (entry) => entry.name,
+      ),
+    ).toEqual(["build"]);
+    expect(names(settings, scope)).toEqual(["docs"]);
+    expect(threadToolOverridesEqual({ skills: {} }, undefined)).toBe(true);
+    expect(
+      threadToolOverridesEqual(
+        { mcpServers: { a: true, b: false } },
+        { mcpServers: { b: false, a: true } },
+      ),
+    ).toBe(true);
+    expect(threadToolOverridesEqual({ mcpServers: { a: false } }, {})).toBe(false);
   });
 
   it("lists every configured server without a project", () => {

@@ -100,6 +100,39 @@ it.layer(NodeServices.layer)("SkillLibrary", (it) => {
     ),
   );
 
+  it.effect("uses thread overrides by stable ID without broadening assignments or providers", () =>
+    withLibrary(() =>
+      Effect.gen(function* () {
+        const library = yield* SkillLibraryService;
+        const assignment = { allProjects: true, projectIds: [], disabledProjectIds: [] };
+        const first = yield* library.upsert({ ...fields, assignment });
+        const second = yield* library.upsert({ ...fields, assignment, enabled: false });
+        const unassigned = yield* library.upsert(fields);
+        const otherProvider = yield* library.upsert({
+          ...fields,
+          assignment,
+          providers: ["claudeAgent"],
+        });
+        const query = { projectId: project, provider: "codex" };
+        const catalogue = yield* library.resolveCatalogue({
+          ...query,
+          overrides: {
+            [first.id]: false,
+            [second.id]: true,
+            [unassigned.id]: true,
+            [otherProvider.id]: true,
+          },
+        });
+        assert.ok(catalogue?.includes(second.id));
+        for (const skill of [first, unassigned, otherProvider])
+          assert.isFalse(catalogue?.includes(skill.id));
+        const inherited = yield* library.resolveCatalogue(query);
+        assert.ok(inherited?.includes(first.id));
+        assert.isFalse(inherited?.includes(second.id));
+      }),
+    ),
+  );
+
   it.effect("serializes concurrent saves without dropping skills", () =>
     withLibrary(() =>
       Effect.gen(function* () {

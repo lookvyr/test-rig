@@ -343,6 +343,13 @@ it("filters library metadata by provider, assignment and project exclusion", () 
     assignment: { allProjects: true, projectIds: [], disabledProjectIds: [projectId] },
   };
   assert.deepEqual(mergeLibrarySkills(catalog, [allProjects], projectId, "codex"), catalog);
+  const picker = (skill: SkillLibrarySummary, enabled: boolean) =>
+    mergeLibrarySkills(catalog, [skill], projectId, "codex", undefined, undefined, {
+      [skill.id]: enabled,
+    });
+  assert.deepEqual(picker(assigned, false), catalog);
+  assert.deepEqual(picker(allProjects, true), catalog);
+  assert.strictEqual(picker({ ...assigned, enabled: false }, true).skills.length, 1);
   assert.strictEqual(
     mergeLibrarySkills(
       catalog,

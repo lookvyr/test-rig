@@ -19,6 +19,7 @@ import {
   type ProviderUserInputAnswers,
   type RunId,
   type RuntimeMode,
+  type ThreadToolOverrides,
   type RuntimeRequestId,
   type ThreadId,
   type UploadChatAttachment,
@@ -143,6 +144,11 @@ export interface UpdateThreadMetadataInput extends ThreadCommandInput {
   readonly regenerateTitle?: boolean;
   /** Link (object) or unlink (null) a pull request (#8160). */
   readonly linkedPullRequest?: ThreadLinkedPullRequest | null;
+}
+
+export interface SetThreadToolOverridesInput extends ThreadCommandInput {
+  readonly toolOverrides: ThreadToolOverrides;
+  readonly expectedToolOverrides?: ThreadToolOverrides;
 }
 
 export interface SetThreadRuntimeModeInput extends ThreadCommandInput {
@@ -651,6 +657,20 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
       });
     }
     return result ?? { sequence: 0 };
+  },
+);
+
+export const setThreadToolOverrides = Effect.fn("EnvironmentCommands.setThreadToolOverrides")(
+  function* (input: SetThreadToolOverridesInput) {
+    return yield* dispatch({
+      type: "thread.tool-overrides.set",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      toolOverrides: input.toolOverrides,
+      ...(input.expectedToolOverrides
+        ? { expectedToolOverrides: input.expectedToolOverrides }
+        : {}),
+    });
   },
 );
 

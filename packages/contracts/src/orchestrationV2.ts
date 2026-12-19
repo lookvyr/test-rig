@@ -46,6 +46,8 @@ import {
   OrchestrationGetTurnDiffInput,
   OrchestrationGetTurnDiffResult,
 } from "./checkpointDiff.ts";
+import { isValidMcpServerName } from "./mcpServers.ts";
+import { SkillLibraryId } from "./skillLibrary.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import {
   ThreadLinkedPullRequest,
@@ -463,10 +465,40 @@ export const ThreadIssueLink = Schema.Struct({
   title: Schema.String,
 });
 export type ThreadIssueLink = typeof ThreadIssueLink.Type;
+const validSkillId = Schema.is(SkillLibraryId);
+
+/**
+ * A thread may switch assigned Test Rig tools on or off, never define a
+ * server, override provider restrictions or grant access to another project.
+ * Keys are MCP server names and stable library IDs (the agent-facing aliases).
+ * Missing entries inherit settings, including on threads from older versions.
+ */
+export const ThreadToolOverrides = Schema.Struct({
+  // Validate the keys after parsing. A refined record key alone can silently
+  // drop an invalid name, turning an intended change into a reset.
+  mcpServers: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.Boolean).check(
+      Schema.makeFilter(
+        (entries) =>
+          Object.keys(entries).every(isValidMcpServerName) ||
+          "Invalid or reserved MCP server name.",
+      ),
+    ),
+  ),
+  skills: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.Boolean).check(
+      Schema.makeFilter(
+        (entries) => Object.keys(entries).every(validSkillId) || "Expected Test Rig library IDs.",
+      ),
+    ),
+  ),
+});
+export type ThreadToolOverrides = typeof ThreadToolOverrides.Type;
 
 export const OrchestrationV2AppThread = Schema.Struct({
   issues: Schema.optional(Schema.Array(ThreadIssueLink)),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
+  toolOverrides: Schema.optionalKey(ThreadToolOverrides),
   worktreeCleanup: OrchestrationThreadShell.fields.worktreeCleanup,
   /** Retired temporary side chat marker. Such threads are deleted at startup. */
   sideOfThreadId: Schema.optional(Schema.NullOr(ThreadId)),
@@ -2194,6 +2226,7 @@ export type OrchestrationV2LatestVisibleMessageSummary =
 
 export const OrchestrationV2ThreadShell = Schema.Struct({
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
+  toolOverrides: Schema.optionalKey(ThreadToolOverrides),
   planProgress: OrchestrationThreadShell.fields.planProgress,
   worktreeCleanup: OrchestrationThreadShell.fields.worktreeCleanup,
   sideOfThreadId: OrchestrationV2AppThread.fields.sideOfThreadId,
@@ -3142,6 +3175,7 @@ export const OrchestrationV2Command = Schema.Union([
     reviewPullRequest: Schema.optional(
       Schema.Struct({ ...ThreadPullRequestKey.fields, url: TrimmedNonEmptyString }),
     ),
+    toolOverrides: Schema.optionalKey(ThreadToolOverrides),
     commandId: CommandId,
     threadId: ThreadId,
     projectId: ProjectId,
@@ -3356,6 +3390,13 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     requestId: CommandId,
     title: Schema.optional(TrimmedNonEmptyString),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.tool-overrides.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    toolOverrides: ThreadToolOverrides,
+    expectedToolOverrides: Schema.optionalKey(ThreadToolOverrides),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.runtime-mode.set"),
@@ -3803,6 +3844,7 @@ export type OrchestrationV2ArchivedShellStreamItem =
   typeof OrchestrationV2ArchivedShellStreamItem.Type;
 
 export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
+  toolOverrides: Schema.optionalKey(ThreadToolOverrides),
   commandId: CommandId,
   creationSource: Schema.optional(OrchestrationV2CreationSource),
   threadId: Schema.optional(ThreadId),

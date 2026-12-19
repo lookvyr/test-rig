@@ -5095,6 +5095,11 @@ it.effect(
       });
       const projectId = ProjectId.make("tools-snapshot-project");
       const threadId = ThreadId.make("tools-snapshot-thread");
+      const skillId = "00000000-0000-4000-8000-000000000000";
+      const toolOverrides = {
+        mcpServers: { withheld: true, claude: true },
+        skills: { [skillId]: false },
+      };
       const settingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
         getSettings: Ref.get(settings),
       });
@@ -5104,7 +5109,9 @@ it.effect(
           provider,
           scopeId: selectedScope,
           memberProjectIds,
+          overrides,
         }) => {
+          assert.deepEqual(overrides, toolOverrides.skills);
           assert.equal(selected, projectId);
           assert.equal(selectedScope, scopeId);
           assert.deepEqual(memberProjectIds, [projectId]);
@@ -5125,10 +5132,16 @@ it.effect(
           providerInstanceId: modelSelection.instanceId,
           threadId,
         });
+        const created = yield* makeThreadCreatedEvent({
+          idAllocator: allocator,
+          threadId,
+          projectId,
+          now,
+        });
+        assert.equal(created.type, "thread.created");
+        if (created.type !== "thread.created") return;
         yield* sink.write({
-          events: [
-            yield* makeThreadCreatedEvent({ idAllocator: allocator, threadId, projectId, now }),
-          ],
+          events: [{ ...created, payload: { ...created.payload, toolOverrides } }],
         });
         yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
         const snapshot = McpProviderSession.readMcpProviderSession(threadId)!;
@@ -5137,6 +5150,7 @@ it.effect(
           ["shared"],
         );
         assert.equal(snapshot.projectId, projectId);
+        assert.deepEqual(snapshot.toolOverrides, toolOverrides);
         assert.equal(snapshot.skillCatalogue, "Read catalogue for old.js");
         yield* Ref.update(settings, (current) => ({
           ...current,

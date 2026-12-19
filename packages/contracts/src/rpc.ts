@@ -76,6 +76,7 @@ import {
   OrchestrationV2SearchThreadMessagesResult,
   OrchestrationV2GetThreadSearchContextInput,
   OrchestrationV2ThreadBoundedSnapshot,
+  ThreadToolOverrides,
 } from "./orchestrationV2.ts";
 import {
   ORCHESTRATION_V2_WS_METHODS,
@@ -479,7 +480,13 @@ export const WsServerGetConfigRpc = Rpc.make(WS_METHODS.serverGetConfig, {
 export const WsServerGetProviderWorkspaceCatalogRpc = Rpc.make(
   WS_METHODS.serverGetProviderWorkspaceCatalog,
   {
-    payload: Schema.Struct({ instanceId: ProviderInstanceId, cwd: Schema.String }),
+    payload: Schema.Struct({
+      instanceId: ProviderInstanceId,
+      cwd: Schema.String,
+      // The read-only composer's query key includes the visible selection.
+      // Provider sessions resolve the persisted thread independently.
+      skillOverrides: ThreadToolOverrides.fields.skills,
+    }),
     success: ServerProviderWorkspaceCatalog,
     error: EnvironmentAuthorizationError,
   },

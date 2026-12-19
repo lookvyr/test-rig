@@ -1,8 +1,13 @@
 import { withWorktreeLease } from "../workspace/worktreeLifecycle.ts";
-import { resolveMcpServers, resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import {
+  resolveMcpServers,
+  resolveProjectSettings,
+  threadToolOverridesEqual,
+} from "@t3tools/shared/projectSettings";
 import {
   isOrchestrationV2WorkActive,
   ModelSelection,
+  type OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderSession,
   type OrchestrationV2ProviderThread,
@@ -371,11 +376,12 @@ export const layerWithOptions = (
       const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
-        function* (threadId: ThreadId) {
+        function* (thread: OrchestrationV2AppThread | undefined) {
           if (Option.isNone(serverSettings)) return { browser: true, device: false };
+          if (!thread) return { browser: false, device: false };
+          const threadId = thread.id;
           return yield* Effect.gen(function* () {
             const settings = yield* serverSettings.value.getSettings;
-            const thread = yield* projectionStore.getThread(threadId);
             const entries = Object.values(settings.projectSettingsOverrides);
             const browserOverridden = entries.some(
               (entry) => entry.enableAgentBrowserAccess !== undefined,
@@ -478,8 +484,17 @@ export const layerWithOptions = (
                 // the credential it started with, so a thread that detaches and
                 // re-attaches across a workspace handoff must come back to the
                 // same token or the process's tool calls fail auth.
+                const thread = yield* projectionStore
+                  .getThread(threadId)
+                  .pipe(
+                    Effect.catch(() =>
+                      Effect.logWarning("Could not resolve thread tools.").pipe(
+                        Effect.as(undefined),
+                      ),
+                    ),
+                  );
                 const { browser: browserToolsAvailable, device: deviceToolsAvailable } =
-                  yield* agentAccessSettings(threadId);
+                  yield* agentAccessSettings(thread);
                 const capabilities = new Set<
                   import("../mcp/McpInvocationContext.ts").McpCapability
                 >(["orchestration", "worktree", "pull-requests"]);
@@ -504,6 +519,9 @@ export const layerWithOptions = (
                     resolved !== undefined &&
                     resolved.threadId === threadId &&
                     resolved.providerInstanceId === providerInstanceId &&
+                    // An idle session can already be detached when the user
+                    // changes tools, leaving its old credential in the cache.
+                    threadToolOverridesEqual(existing.toolOverrides, thread?.toolOverrides) &&
                     // A flipped browser-access setting must not survive through
                     // credential reuse: rotate so the new scope reflects it.
                     resolved.capabilities.has("preview") === browserToolsAvailable &&
@@ -521,7 +539,7 @@ export const layerWithOptions = (
                   capabilities,
                 });
                 const toolSnapshot = yield* Effect.gen(function* () {
-                  const thread = yield* projectionStore.getThread(threadId);
+                  if (!thread) return { appMcpServers: [] };
                   const adapter = yield* registry.get(providerInstanceId);
                   const settings = Option.isSome(serverSettings)
                     ? yield* serverSettings.value.getSettings
@@ -534,6 +552,7 @@ export const layerWithOptions = (
                         .resolveCatalogue({
                           projectId: thread.projectId,
                           provider: adapter.driver,
+                          overrides: thread.toolOverrides?.skills,
                           ...(toolsScope === undefined
                             ? {}
                             : {
@@ -551,6 +570,7 @@ export const layerWithOptions = (
                     : undefined;
                   return {
                     projectId: thread.projectId,
+                    ...(thread.toolOverrides ? { toolOverrides: thread.toolOverrides } : {}),
                     appMcpServers:
                       settings === undefined
                         ? []
@@ -560,6 +580,7 @@ export const layerWithOptions = (
                             adapter.driver,
                             toolsScope?.scopeId,
                             toolsScope?.projectIds,
+                            thread.toolOverrides?.mcpServers,
                           ),
                     ...(skillCatalogue === undefined ? {} : { skillCatalogue }),
                   };

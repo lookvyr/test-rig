@@ -2959,6 +2959,9 @@ const make = Effect.gen(function* () {
                   }),
                   threadId,
                   projectId: parent.thread.projectId,
+                  ...(parent.thread.toolOverrides
+                    ? { toolOverrides: parent.thread.toolOverrides }
+                    : {}),
                   title,
                   modelSelection: target.modelSelection,
                   runtimeMode,

@@ -876,6 +876,54 @@ describe("OrchestratorMcpService provider resolution", () => {
     turnItems: [],
   } as unknown as OrchestrationV2ThreadProjection;
 
+  it.effect("snapshots the parent selection in every batched thread", () =>
+    Effect.gen(function* () {
+      const toolOverrides = {
+        mcpServers: { build: false },
+        skills: { "00000000-0000-4000-8000-000000000000": true },
+      };
+      const parent = parentProjection([]);
+      const selections: Array<unknown> = [];
+      const dependencies = Layer.mergeAll(
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        NodeServices.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: (threadId) =>
+            Effect.succeed(
+              threadId === parentThreadId
+                ? { ...parent, thread: { ...parent.thread, toolOverrides } }
+                : { ...childProjection, thread: { ...parent.thread, id: threadId } },
+            ),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              if (command.type === "thread.create") selections.push(command.toolOverrides);
+              return { sequence: 1, storedEvents: [] } as never;
+            }),
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+          ]),
+        }),
+        adapterRegistryLayer([codexInstanceId]),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* service.createThreads(scope, {
+          clientRequestId: "batch",
+          threads: [{ title: "One" }, { title: "Two" }],
+        });
+        assert.deepEqual(selections, [toolOverrides, toolOverrides]);
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
+  );
+
   it.effect(
     "refreshes explicitly, filters local models, and picks one visible favorite per batch",
     () =>

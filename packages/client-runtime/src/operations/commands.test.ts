@@ -31,6 +31,7 @@ import {
   createProject,
   updateProject,
   settleThread,
+  setThreadToolOverrides,
   stopThreadSession,
   startThreadTurn,
   unsettleThread,
@@ -90,6 +91,22 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
 });
 
 describe("environment commands", () => {
+  it.effect("dispatches a scoped tool selection with the previous values", () =>
+    Effect.gen(function* () {
+      const dispatched: unknown[] = [];
+      const supervisor = yield* makeSupervisor(dispatched);
+      const update = {
+        commandId: CommandId.make("tools"),
+        threadId: ThreadId.make("thread"),
+        toolOverrides: { mcpServers: { build: false } },
+        expectedToolOverrides: {},
+      };
+      yield* setThreadToolOverrides(update).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      );
+      expect(dispatched).toEqual([{ type: "thread.tool-overrides.set", ...update }]);
+    }),
+  );
   it.effect.each([undefined, "start", "queue", "auto"] as const)(
     "preserves the intended delivery policy for mode %s",
     (mode) =>

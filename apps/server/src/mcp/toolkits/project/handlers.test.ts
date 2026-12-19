@@ -37,6 +37,7 @@ it.effect("attributes a launched thread's first message to the calling thread", 
     const modelSelection = { instanceId: providerInstanceId, model: "gpt-5" };
     const caller = {
       id: sourceThreadId,
+      toolOverrides: { mcpServers: { docs: false } },
       projectId,
       providerInstanceId,
       modelSelection: {
@@ -70,6 +71,7 @@ it.effect("attributes a launched thread's first message to the calling thread", 
       Layer.mock(ThreadLaunch.ThreadLaunchService)({
         launch: (input) => {
           launch = input;
+          expect(input.toolOverrides).toEqual(caller.toolOverrides);
           return Effect.succeed({
             threadId: input.threadId,
             projection: {

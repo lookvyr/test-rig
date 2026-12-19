@@ -2723,11 +2723,18 @@ function ChatViewContent(props: ChatViewProps) {
     const defaultInstanceId = defaultInstanceIdForDriver(selectedProvider);
     return providerStatuses.find((status) => status.instanceId === defaultInstanceId) ?? null;
   }, [activeProviderInstanceId, providerStatuses, selectedProvider]);
+  const activeThreadShell = useThreadShell(isServerThread ? activeThreadRef : null);
   const activeWorkspaceCatalog = useEnvironmentQuery(
     gitCwd !== null && activeProviderStatus?.enabled
       ? serverEnvironment.providerWorkspaceCatalog({
           environmentId,
-          input: { instanceId: activeProviderStatus.instanceId, cwd: gitCwd },
+          input: {
+            instanceId: activeProviderStatus.instanceId,
+            cwd: gitCwd,
+            ...(activeThreadShell?.source.toolOverrides?.skills
+              ? { skillOverrides: activeThreadShell.source.toolOverrides.skills }
+              : {}),
+          },
         })
       : null,
   );
@@ -4209,7 +4216,6 @@ function ChatViewContent(props: ChatViewProps) {
   // Settled state of the open thread, resolved exactly like the sidebar
   // partition (same shell, same capability gate, same PR auto-settle input)
   // so the banner and the sidebar row never disagree.
-  const activeThreadShell = useThreadShell(isServerThread ? activeThreadRef : null);
   const activeThreadPr = useThreadPullRequest({
     environmentId: environmentId,
     projectCwd: activeProject?.workspaceRoot ?? null,
@@ -6986,6 +6992,9 @@ function ChatViewContent(props: ChatViewProps) {
                                 promptHistoryMessages={activeThreadMessages}
                                 activeThreadEnvironmentId={activeThread?.environmentId}
                                 activeThread={activeThread}
+                                threadSkillOverrides={
+                                  activeThreadShell?.source.toolOverrides?.skills
+                                }
                                 isServerThread={isServerThread}
                                 isLocalDraftThread={isLocalDraftThread}
                                 forceExpandedOnMobile={
