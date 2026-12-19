@@ -1,4 +1,5 @@
 import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts";
+import { expandShellHttpSnapshot } from "@t3tools/shared/orchestrationV2ShellWire";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -34,8 +35,10 @@ export const fetchEnvironmentShellSnapshot = Effect.fn(
   readonly timeoutMs?: number;
   readonly omitIdleSubagents?: boolean;
   readonly omitOlderSettled?: boolean;
+  readonly compactShellV1?: boolean;
 }) {
   const query = {
+    ...(input.compactShellV1 ? { compactShell: "1" } : {}),
     ...(input.omitIdleSubagents === true ? { omitIdleSubagents: "1" } : {}),
     ...(input.omitOlderSettled === true ? { omitOlderSettled: "1" } : {}),
   };
@@ -51,7 +54,7 @@ export const fetchEnvironmentShellSnapshot = Effect.fn(
     timeoutMs: input.timeoutMs ?? DEFAULT_SHELL_SNAPSHOT_TIMEOUT_MS,
     request: ({ client, headers }) =>
       client.shellSnapshot({ headers: withOrchestrationProtocolHeader(headers), query }),
-  });
+  }).pipe(Effect.map(expandShellHttpSnapshot));
 });
 
 /**
@@ -65,7 +68,11 @@ export class ShellSnapshotLoader extends Context.Service<
   {
     readonly load: (
       prepared: PreparedConnection,
-      options?: { readonly omitIdleSubagents?: boolean; readonly omitOlderSettled?: boolean },
+      options?: {
+        readonly omitIdleSubagents?: boolean;
+        readonly omitOlderSettled?: boolean;
+        readonly compactShellV1?: boolean;
+      },
     ) => Effect.Effect<Option.Option<OrchestrationV2ShellSnapshot>>;
   }
 >()("@t3tools/client-runtime/state/shellSnapshotHttp/ShellSnapshotLoader") {}

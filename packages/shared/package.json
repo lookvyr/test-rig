@@ -211,6 +211,10 @@
       "types": "./src/orchestrationV2ThreadWire.ts",
       "import": "./src/orchestrationV2ThreadWire.ts"
     },
+    "./orchestrationV2ShellWire": {
+      "types": "./src/orchestrationV2ShellWire.ts",
+      "import": "./src/orchestrationV2ShellWire.ts"
+    },
     "./threadPullRequests": {
       "types": "./src/threadPullRequests.ts",
       "import": "./src/threadPullRequests.ts"

@@ -1,10 +1,19 @@
 import {
   EnvironmentId,
+  MessageId,
   ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2ShellHttpSnapshot,
+  OrchestrationV2ShellSnapshot,
+  OrchestrationV2ShellStreamItem,
+  OrchestrationV2ShellWireItem,
+  ProviderInstanceId,
   ThreadId,
-  type OrchestrationV2ShellSnapshot,
-  type OrchestrationV2ShellStreamItem,
 } from "@t3tools/contracts";
+import {
+  compactShellItem,
+  compactShellSnapshot,
+  expandShellItem,
+} from "@t3tools/shared/orchestrationV2ShellWire";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -14,6 +23,8 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
+import * as Schema from "effect/Schema";
+import { HttpClient, HttpClientResponse } from "effect/unstable/http";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
@@ -30,7 +41,7 @@ import * as RpcSession from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import { makeEnvironmentShellState, type EnvironmentShellState } from "./shell.ts";
 import * as ShellSnapshotLoader from "./shellSnapshotHttp.ts";
-import { v2Project, v2ShellSnapshot } from "./orchestrationV2TestFixtures.ts";
+import { v2Now, v2Project, v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 
 const TARGET = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("environment-1"),
@@ -62,6 +73,85 @@ function session(client: WsRpcProtocolClient): RpcSession.RpcSession {
     closed: Effect.never,
   };
 }
+
+describe("compact shell wire", () => {
+  const child = {
+    ...v2ThreadShell,
+    id: ThreadId.make("child"),
+    branch: "topic",
+    worktreePath: "/tmp/worktree",
+    lineage: {
+      rootThreadId: v2ThreadShell.id,
+      parentThreadId: v2ThreadShell.id,
+      relationshipToParent: "fork",
+      sideChat: true,
+    },
+    providerInstanceId: ProviderInstanceId.make("another-instance"),
+    itemCount: 9,
+    visibleItemCount: 2,
+    activeOrderKey: "a",
+    pinnedAt: null,
+    archivedAt: v2Now,
+    lastVisitedAt: v2Now,
+    latestVisibleMessage: {
+      id: MessageId.make("m"),
+      role: "assistant",
+      text: "Hello",
+      updatedAt: v2Now,
+    },
+  } as const;
+  const snapshot = { ...LIVE_SHELL_SNAPSHOT, archivedThreads: [child] };
+  const canonical = Schema.toCodecJson(OrchestrationV2ShellSnapshot);
+  const legacyResponse = Schema.encodeSync(canonical)(snapshot);
+
+  it.effect.each([true, false])(
+    "decodes negotiated and legacy HTTP snapshots (compact=%s)",
+    (compactShellV1) =>
+      Effect.gen(function* () {
+        const encode = Schema.encodeEffect(Schema.toCodecJson(OrchestrationV2ShellHttpSnapshot));
+        const response = yield* encode(
+          compactShellV1 ? { compactShellV1: compactShellSnapshot(snapshot) } : snapshot,
+        );
+        if (!compactShellV1) expect(response).toEqual(legacyResponse);
+        const client = HttpClient.make((request, url) => {
+          expect(url.searchParams.get("compactShell")).toBe(compactShellV1 ? "1" : null);
+          return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(response)));
+        });
+        const decoded = yield* ShellSnapshotLoader.fetchEnvironmentShellSnapshot({
+          prepared: PREPARED,
+          compactShellV1,
+        }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+        expect(decoded).toEqual(yield* Schema.decodeUnknownEffect(canonical)(legacyResponse));
+      }),
+  );
+
+  it("preserves snapshot enrichment, optional nulls and non-default updates across WS JSON", () => {
+    const items: OrchestrationV2ShellStreamItem[] = [
+      { kind: "snapshot", snapshot, resolvedRepositoryIdentityRoots: ["/tmp/worktree"] },
+      { kind: "thread.updated", location: "archive", thread: child, sequence: 5 },
+      { kind: "thread.updated", location: "active", thread: v2ThreadShell, sequence: 6 },
+      { kind: "synchronized" },
+    ];
+    const schema = Schema.toCodecJson(OrchestrationV2ShellWireItem);
+    const encode = Schema.encodeSync(schema);
+    const decode = Schema.decodeUnknownSync(schema);
+    const old = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ShellStreamItem));
+    const rows = items.map((item) => encode(compactShellItem(item)));
+    expect(JSON.stringify(rows).length).toBeLessThan(
+      JSON.stringify(items.map((item) => old(item))).length,
+    );
+    for (const [index, item] of items.entries()) {
+      expect(encode(item)).toEqual(old(item));
+      expect(expandShellItem(decode(JSON.parse(JSON.stringify(rows[index]))))).toEqual(
+        decode(old(item)),
+      );
+    }
+    expect(compactShellSnapshot(snapshot).threads[0]).not.toHaveProperty("lineage");
+    expect(compactShellSnapshot(snapshot).threads[0]).not.toHaveProperty("pinnedAt");
+    expect(compactShellSnapshot(snapshot).archivedThreads[0]).toHaveProperty("pinnedAt", null);
+    expect(v2ThreadShell.lineage.rootThreadId).toBe(v2ThreadShell.id);
+  });
+});
 
 describe("environment shell synchronization", () => {
   it.effect("publishes live state before persistence and preserves it when ready", () =>
@@ -965,6 +1055,7 @@ describe("environment shell synchronization", () => {
           shellResumeCompletionMarker: true,
           shellThreadFamilies: true,
           shellOlderSettled: true,
+          compactShellV1: true,
         } as never),
       };
       const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
@@ -1009,9 +1100,10 @@ describe("environment shell synchronization", () => {
         afterSequence: 1,
         omitIdleSubagents: true,
         omitOlderSettled: true,
+        compactShellV1: true,
       });
       expect(yield* Ref.get(loadOptions)).toEqual([
-        { omitIdleSubagents: true, omitOlderSettled: true },
+        { omitIdleSubagents: true, omitOlderSettled: true, compactShellV1: true },
       ]);
       const loaded = Option.getOrThrow(yield* stateWhere((state) => state.generation > 0));
       expect(loaded.removedAt.size).toBe(0);

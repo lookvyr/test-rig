@@ -257,7 +257,10 @@ export function createThreadFamilyAtoms<R, ER, E>(
             previous?.snapshot.threads === snapshot.threads &&
             prior.length === snapshot.threads.length + extras.length &&
             extras.every((row, index) => prior[snapshot.threads.length + index] === row);
-          merged = { ...snapshot, threads: sameExtras ? prior : [...snapshot.threads, ...extras] };
+          merged =
+            sameExtras && previous?.snapshot === snapshot
+              ? previous.merged
+              : { ...snapshot, threads: sameExtras ? prior : [...snapshot.threads, ...extras] };
         }
       }
       return { snapshot, removedAt: state.removedAt, families, merged };

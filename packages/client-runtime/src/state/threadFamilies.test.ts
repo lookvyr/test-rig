@@ -114,6 +114,7 @@ describe("createThreadFamilyAtoms", () => {
       ["old", "old"],
     ]);
     const before = merged();
+    const beforeSnapshot = registry.get(families.snapshotAtom(TARGET.environmentId));
     const duplicate = Atom.make<ReadonlyArray<OrchestrationV2ThreadFamily>>([
       { snapshotSequence: 9, threads: [row("kept"), row("old", "duplicate copy")] },
     ]);
@@ -124,8 +125,10 @@ describe("createThreadFamilyAtoms", () => {
       duplicate,
     );
     expect(merged()).toBe(before);
+    expect(registry.get(families.snapshotAtom(TARGET.environmentId))).toBe(beforeSnapshot);
     removeDuplicate();
     expect(merged()).toBe(before);
+    expect(registry.get(families.snapshotAtom(TARGET.environmentId))).toBe(beforeSnapshot);
     release();
     expect(merged()?.map(({ id }) => id)).toEqual(["kept"]);
     registry.dispose();

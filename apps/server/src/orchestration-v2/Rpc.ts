@@ -20,6 +20,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { makeThreadWireEncoder } from "@t3tools/shared/orchestrationV2ThreadWire";
+import { compactShellItem } from "@t3tools/shared/orchestrationV2ShellWire";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
@@ -297,7 +298,12 @@ export const makeHandlers = Effect.fn("orchestrationV2.makeRpcHandlers")(functio
     [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (input) =>
       observe.streamEffect(
         ORCHESTRATION_V2_WS_METHODS.subscribeShell,
-        subscribeOrchestrationV2Shell(input).pipe(Effect.provide(context)),
+        subscribeOrchestrationV2Shell(input).pipe(
+          Effect.provide(context),
+          Effect.map((stream) =>
+            input.compactShellV1 === true ? stream.pipe(Stream.map(compactShellItem)) : stream,
+          ),
+        ),
       ),
     [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input) =>
       observe.streamEffect(
