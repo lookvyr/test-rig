@@ -238,19 +238,23 @@ export const prepareChange = Effect.fn("mcpServers.prepareChange")(function* (
   const enabled = input.enabled ?? previous?.enabled ?? true;
   const review = {
     operation: previous ? "Replace server" : "Add server",
-    providers,
-    enabled,
     ...(http ? { url: input.url } : { command: input.command, args }),
-    variables: Object.fromEntries(
-      entries.map(([key, value]) => [
-        key,
-        typeof value === "string"
-          ? value
-          : "stored" in value
-            ? "Keep saved secret"
-            : "Use requested secret",
-      ]),
-    ),
+    enabled,
+    providers,
+    ...(entries.length
+      ? {
+          variables: Object.fromEntries(
+            entries.map(([key, value]) => [
+              key,
+              typeof value === "string"
+                ? value
+                : "stored" in value
+                  ? "Keep saved secret"
+                  : "Use requested secret",
+            ]),
+          ),
+        }
+      : {}),
   };
   return {
     review,

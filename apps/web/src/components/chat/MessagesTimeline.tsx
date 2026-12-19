@@ -1,6 +1,7 @@
 import { checkpointFileTotals } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { threadRepositoryFile } from "@t3tools/client-runtime/state/thread-repositories";
 import { useDiffTheme } from "~/hooks/useDiffTheme";
+import { ToolApprovalDetail } from "./ToolApprovalDetail";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { useChatCanvas } from "./ChatCanvasContext";
@@ -3523,14 +3524,11 @@ const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalRow({
         />
       }
       label={
-        <code
-          aria-label={presentation.detailLabel}
-          className="block max-h-40 min-w-0 overflow-auto whitespace-pre-wrap font-mono text-xs leading-5 text-foreground select-text! wrap-anywhere [scrollbar-width:thin] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
-          data-approval-detail="complete"
-          tabIndex={0}
-        >
-          {approval.detail || presentation.label}
-        </code>
+        <ToolApprovalDetail
+          approval={approval}
+          label={presentation.detailLabel}
+          fallback={presentation.label}
+        />
       }
     >
       <div className="ms-7.5 flex min-w-0 flex-col gap-1 pb-1 text-xs">
