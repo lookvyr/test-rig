@@ -1,3 +1,4 @@
+import { withDispatchModeLimit } from "../../dispatchAccess.ts";
 import {
   type ChatAttachment,
   type ThreadId,
@@ -71,7 +72,7 @@ export const AttachmentHandlersLive = AttachmentToolkit.toLayer({
     }),
   t3_thread_send_attachments: (input) =>
     Effect.gen(function* () {
-      const { projection, scope } = yield* readWritableThread(input.threadId, ["messages"]);
+      const { caller, projection, scope } = yield* readWritableThread(input.threadId, ["messages"]);
       if (projection.thread.archivedAt !== null)
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -101,6 +102,7 @@ export const AttachmentHandlersLive = AttachmentToolkit.toLayer({
             ? new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message })
             : unavailable(),
         ),
+        withDispatchModeLimit(scope, caller),
       );
       return {
         threadId: projection.thread.id,

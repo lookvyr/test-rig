@@ -1,4 +1,10 @@
 import {
+  isLiveCallerShell,
+  resolveInteractionMode,
+  resolveRuntimeMode,
+} from "./OrchestratorMcpService.ts";
+import { withDispatchModeLimit } from "./dispatchAccess.ts";
+import {
   CommandId,
   OrchestratorMcpFailure,
   type OrchestrationV2AppThread,
@@ -130,8 +136,14 @@ const make = Effect.gen(function* () {
           ),
         ),
       );
-    if (parentShell === null) {
+    if (parentShell === null || parentShell.deletedAt !== null) {
       return yield* failure("thread_not_found", `Calling thread ${scope.threadId} was not found.`);
+    }
+    if (!isLiveCallerShell(parentShell, scope.providerInstanceId)) {
+      return yield* failure(
+        "parent_not_active",
+        "The calling provider no longer owns an active thread run.",
+      );
     }
     const threadId = input.threadId ?? scope.threadId;
     // Any thread, in any project: Test Rig has one user, whose threads all belong to them.
@@ -149,6 +161,8 @@ const make = Effect.gen(function* () {
       if (targetShell === null || targetShell.deletedAt !== null) {
         return yield* failure("thread_not_found", `Thread ${threadId} was not found.`);
       }
+      yield* resolveRuntimeMode(parentShell.runtimeMode, targetShell.runtimeMode);
+      yield* resolveInteractionMode(parentShell.interactionMode, targetShell.interactionMode);
     }
     const requestKey =
       input.clientRequestId === undefined
@@ -175,6 +189,7 @@ const make = Effect.gen(function* () {
             `Unable to ${input.action} for thread ${threadId}: ${errorMessage(error)}`,
           ),
         ),
+        withDispatchModeLimit(scope, parentShell),
       );
     const metadataEvent = dispatched.storedEvents.find(
       (stored) => stored.event.type === "thread.metadata-updated",

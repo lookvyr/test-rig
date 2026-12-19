@@ -410,6 +410,10 @@ export interface ThreadManagementServiceShape {
     { readonly matched: ReadonlyArray<string>; readonly unmatched: ReadonlyArray<string> },
     ThreadManagementBackgroundWaitError
   >;
+  /** Every local app-owned child, including those with a published result and later work. */
+  readonly listAppOwnedChildThreadIds: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, Orchestrator.OrchestratorV2Error>;
   /**
    * Sends `thread.stop` to every delegated task under a thread, depth first. Their command IDs
    * derive from `commandId`, so a retry repeats nothing that already stopped. A task that
@@ -1108,13 +1112,30 @@ const make = Effect.gen(function* () {
       return { type: "interrupt_requested", run: interruptibleRun, dispatch } as const;
     });
 
+  const listAppOwnedChildThreadIds: ThreadManagementServiceShape["listAppOwnedChildThreadIds"] = (
+    threadId,
+  ) =>
+    orchestrator
+      .getThreadRecords(threadId, ["subagents"])
+      .pipe(
+        Effect.map(({ subagents }) =>
+          Array.from(
+            new Set(
+              subagents.flatMap((task) =>
+                task.origin === "app_owned" && task.childThreadId !== null
+                  ? [task.childThreadId]
+                  : [],
+              ),
+            ),
+          ),
+        ),
+      );
+
   const stopDelegatedTasks: ThreadManagementServiceShape["stopDelegatedTasks"] = (input) =>
     Effect.gen(function* () {
-      const { subagents } = yield* orchestrator.getThreadRecords(input.threadId, ["subagents"]);
+      const children = yield* listAppOwnedChildThreadIds(input.threadId);
       const failures: Array<Orchestrator.OrchestratorV2Error> = [];
-      for (const task of subagents) {
-        if (task.origin !== "app_owned" || task.childThreadId === null) continue;
-        const threadId = task.childThreadId;
+      for (const threadId of children) {
         yield* dispatch({
           type: "thread.stop",
           commandId: CommandId.make(`${input.commandId}:stop:${threadId}`),
@@ -1222,6 +1243,7 @@ const make = Effect.gen(function* () {
     settleAfterRun,
     settleThread,
     interruptThread,
+    listAppOwnedChildThreadIds,
     stopDelegatedTasks,
     awaitBackgroundTasks,
     stopWorkflow: (input) =>

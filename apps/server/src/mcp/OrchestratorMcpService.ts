@@ -1,3 +1,4 @@
+import { withDispatchModeLimit } from "./dispatchAccess.ts";
 import {
   interactionModeRank,
   isLiveCallerShell,
@@ -1298,6 +1299,28 @@ const make = Effect.gen(function* () {
       return { parent, target } as const;
     });
 
+  /** Stop and task cancellation affect the entire local, app-owned subtree. Check
+   * it before stopping any thread, including children with a published result. */
+  const assertStoppable = Effect.fn("OrchestratorMcpService.assertStoppable")(function* (
+    caller: Pick<OrchestrationV2ThreadShell, "runtimeMode" | "interactionMode">,
+    root: ThreadId,
+  ) {
+    const pending = new Set([root]);
+    for (const id of pending) {
+      const shell = yield* threadManagement
+        .getThreadShell(id)
+        .pipe(Effect.mapError(threadManagementFailure));
+      if (shell !== null && shell.deletedAt === null) {
+        yield* resolveRuntimeMode(caller.runtimeMode, shell.runtimeMode);
+        yield* resolveInteractionMode(caller.interactionMode, shell.interactionMode);
+      }
+      const children = yield* threadManagement
+        .listAppOwnedChildThreadIds(id)
+        .pipe(Effect.mapError(threadManagementFailure));
+      for (const child of children) pending.add(child);
+    }
+  });
+
   const loadReadableThread = (scope: McpInvocationScope, threadId: ThreadId) =>
     Effect.gen(function* () {
       yield* requireCapability(scope);
@@ -2393,6 +2416,7 @@ const make = Effect.gen(function* () {
                     `Unable to create delegated task: ${errorMessage(error)}`,
                   ),
                 ),
+                withDispatchModeLimit(scope, parent.thread),
               );
         const taskEvent = result.storedEvents.find(
           (stored) =>
@@ -2479,6 +2503,8 @@ const make = Effect.gen(function* () {
         const current = yield* readTask(scope, input.taskId);
         const key = yield* requestKey(input.clientRequestId);
         const parentProjection = yield* loadProjection(scope.threadId);
+        yield* assertLiveCaller(scope, parentProjection);
+        yield* assertStoppable(parentProjection.thread, current.childThreadId);
         const parentTask = parentProjection.subagents.find(
           (task) => task.id === input.taskId && task.origin === "app_owned",
         );
@@ -2504,6 +2530,7 @@ const make = Effect.gen(function* () {
                       `Unable to dispose delegated task ${input.taskId} completion delivery: ${errorMessage(error)}`,
                     ),
                   ),
+                  withDispatchModeLimit(scope, parentProjection.thread),
                 );
         // Cancelling stops the child thread the way Stop does, including work that came
         // after a published result: follow-up runs, pull request watch wakes, and the
@@ -2537,7 +2564,7 @@ const make = Effect.gen(function* () {
                 ),
               ),
             );
-        });
+        }).pipe(withDispatchModeLimit(scope, parentProjection.thread));
         if (isTerminalTaskStatus(current.status)) {
           yield* stopChild;
           yield* disposeCompletionDelivery;
@@ -2717,7 +2744,7 @@ const make = Effect.gen(function* () {
                 providerInstanceId: target.modelSelection.instanceId,
                 model: target.modelSelection.model,
               } satisfies OrchestratorMcpCreatedThread;
-            }),
+            }).pipe(withDispatchModeLimit(scope, parent.thread)),
           { concurrency: 1 },
         );
         return { threads: created };
@@ -2861,7 +2888,7 @@ const make = Effect.gen(function* () {
       }),
     sendToThread: (scope, input) =>
       Effect.gen(function* () {
-        const { target } = yield* loadWritableThread(scope, input.threadId);
+        const { parent, target } = yield* loadWritableThread(scope, input.threadId);
 
         const mode = input.mode ?? "auto";
         const key = yield* requestKey(input.clientRequestId);
@@ -2897,6 +2924,7 @@ const make = Effect.gen(function* () {
                     `Unable to send to thread ${input.threadId}: ${errorMessage(error)}`,
                   ),
             ),
+            withDispatchModeLimit(scope, parent.thread),
           );
         return {
           threadId: input.threadId,
@@ -2975,9 +3003,10 @@ const make = Effect.gen(function* () {
       }),
     interruptThread: (scope, input) =>
       Effect.gen(function* () {
-        const { target } = yield* loadWritableThread(scope, input.threadId);
+        const { parent, target } = yield* loadWritableThread(scope, input.threadId);
         const key = yield* requestKey(input.clientRequestId);
         if (input.stop === true) {
+          yield* assertStoppable(parent.thread, input.threadId);
           const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-stop" });
           const reason = agentStopReason(input.reason);
           const stopFailed = (error: unknown) =>
@@ -2987,11 +3016,16 @@ const make = Effect.gen(function* () {
             );
           const stopped = yield* threadManagement
             .dispatch({ type: "thread.stop", commandId, threadId: input.threadId, reason })
-            .pipe(Effect.mapError(stopFailed));
+            .pipe(Effect.mapError(stopFailed), withDispatchModeLimit(scope, parent.thread));
           // A retry with the same clientRequestId repeats only the stops that failed.
           yield* threadManagement
             .stopDelegatedTasks({ threadId: input.threadId, commandId, reason })
-            .pipe(Effect.mapError(stopFailed));
+            .pipe(
+              Effect.mapError(stopFailed),
+              withDispatchModeLimit(scope, parent.thread, {
+                continuingSelfStop: scope.threadId === input.threadId,
+              }),
+            );
           // The run this stop interrupted, from its own events, so a retry reports the same run
           // even if another has started since. Held queued runs are not the run it interrupted.
           const interrupted = stopped.storedEvents.find(
@@ -3028,6 +3062,7 @@ const make = Effect.gen(function* () {
                     `Unable to interrupt thread ${input.threadId}: ${errorMessage(error)}`,
                   ),
             ),
+            withDispatchModeLimit(scope, parent.thread),
           );
         if (result.type === "no_active_run") {
           return {

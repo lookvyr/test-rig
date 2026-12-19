@@ -1,3 +1,4 @@
+import { withDispatchModeLimit } from "../../dispatchAccess.ts";
 import {
   MessageId,
   ThreadId,
@@ -142,6 +143,7 @@ export const ProjectHandlersLive = ProjectToolkit.toLayer({
             ? new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message })
             : unavailable(),
         ),
+        withDispatchModeLimit(scope, caller),
       );
       const thread = result.projection.thread;
       const run = result.projection.runs.find((run) => run.userMessageId === messageId);

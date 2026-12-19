@@ -1,3 +1,8 @@
+import {
+  DispatchModeRefusal,
+  provideDispatchModeLimit,
+} from "../orchestration-v2/DispatchModeLimit.ts";
+import { dispatchRefusal } from "./dispatchAccess.ts";
 import type {
   ProjectionRecordField,
   ProjectionRecordFilter,
@@ -24,16 +29,23 @@ export const unavailable = () =>
   });
 
 /** Decider string rejections are public; wrapped storage and hydration causes are not. */
-export const dispatchFailure = (error: OrchestratorV2Error) =>
-  (error._tag === "OrchestratorDispatchError" ||
+export const dispatchFailure = (error: OrchestratorV2Error) => {
+  if (
+    error._tag === "OrchestratorCommandRejectedError" &&
+    error.cause instanceof DispatchModeRefusal
+  ) {
+    return dispatchRefusal(error.cause);
+  }
+  return (error._tag === "OrchestratorDispatchError" ||
     error._tag === "OrchestratorCommandRejectedError") &&
-  typeof error.cause === "string" &&
-  error.cause.length > 0
+    typeof error.cause === "string" &&
+    error.cause.length > 0
     ? new OrchestratorMcpFailure({
         code: "orchestration_error",
         message: Array.from(error.cause).slice(0, 1000).join(""),
       })
     : unavailable();
+};
 
 /**
  * Modes whose tool calls are not each approved by a person: full access, and auto, where
@@ -145,7 +157,15 @@ export const readWritableThread = Effect.fn("mcp.readWritableThread")(function* 
     context.caller.interactionMode,
     context.projection.thread.interactionMode,
   );
-  return context;
+  // The target can change after preflight. Carry the original permissions into
+  // every thread-tool write, including a settle deferred to the end of a turn.
+  const guard = provideDispatchModeLimit(context.scope, context.caller);
+  const threads: ThreadManagement.ThreadManagementServiceShape = {
+    ...context.threads,
+    dispatch: (command) => context.threads.dispatch(command).pipe(guard),
+    settleThread: (input) => context.threads.settleThread(input).pipe(guard),
+  };
+  return { ...context, threads };
 });
 
 export const newCommandId = Effect.fn("mcp.newCommandId")(function* () {

@@ -1,4 +1,5 @@
 import { canShareGroup, groupWakeTime, newGroupFor, validGroupIcon } from "./threadGroups.ts";
+import { checkDispatchModeLimit, DispatchModeRefusal } from "./DispatchModeLimit.ts";
 import * as Semaphore from "effect/Semaphore";
 import { ServerSettingsService } from "../serverSettings.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
@@ -3836,6 +3837,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  const recheckAgentAccess = (
+    command: OrchestrationV2ServerCommand,
+    source?: Pick<OrchestrationV2AppThread, "id" | "runtimeMode" | "interactionMode">,
+  ) =>
+    checkDispatchModeLimit(
+      command,
+      commandThreadId(command),
+      projectionStore.getThreadShell,
+      source,
+    ).pipe(
+      Effect.mapError((cause) =>
+        cause instanceof DispatchModeRefusal
+          ? new OrchestratorCommandRejectedError({
+              commandType: command.type,
+              commandId: command.commandId,
+              cause,
+            })
+          : new OrchestratorProjectionError({ threadId: commandThreadId(command), cause }),
+      ),
+    );
+
   const dispatchThreadFork = Effect.fn("orchestrationV2.dispatch.threadFork")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "thread.fork" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -3867,6 +3889,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
 
+    yield* recheckAgentAccess(command, sourceProjection.thread);
     // A retried fork was handled by its command receipt. A new command
     // must not replace a thread (or a tombstone) or its group membership.
     const targetExists = yield* projectionStore.getThread(command.targetThreadId).pipe(
@@ -4018,6 +4041,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       );
+    yield* recheckAgentAccess(command, sourceProjection.thread);
     const targetProjection = yield* projectionStore
       .getThreadRecords(command.targetThreadId, ["runs", "contextTransfers"])
       .pipe(
@@ -11700,6 +11724,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       "orchestration_v2.thread_id": commandThreadId(command),
     });
 
+    // A replay can resume a queue. Check it under the same locks as a fresh command.
+    yield* recheckAgentAccess(command);
     const existingResult = yield* getCommandResult(command);
     if (Option.isSome(existingResult)) {
       if (command.type === "queue.resume") {
