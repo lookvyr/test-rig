@@ -12002,7 +12002,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   commandType: command.type,
                   cause: "The original run can no longer resume after the worktree handoff.",
                 });
-              continuation = { ...continuation, modelSelection: active.modelSelection };
+              continuation = {
+                ...continuation,
+                modelSelection: active.modelSelection,
+                ...(active.outputSchema === undefined ? {} : { outputSchema: active.outputSchema }),
+              };
             }
           }
         }
