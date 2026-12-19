@@ -66,7 +66,13 @@ export const snapshot = Effect.fn("ReviewGuides.snapshot")(function* (
       `pulls/${number}/files?per_page=100&page=${page}`,
     );
     for (const entry of entries) {
-      if (changes.length >= 80 || patchBudget <= 0 || !entry.patch) {
+      if (
+        changes.length >= 80 ||
+        patchBudget <= 0 ||
+        !entry.patch ||
+        entry.filename.includes("\\") ||
+        entry.filename.split("/").some((part) => part === "." || part === ".." || part === "")
+      ) {
         clipped = true;
         continue;
       }

@@ -171,3 +171,33 @@ it.effect(
       expect(yield* store.read(key)).toEqual({ guide: null, run: null });
     }).pipe(Effect.provide(storeLayer)),
 );
+
+it.effect("interrupts an in-flight guide on user Stop and removes the read-only snapshot", () =>
+  Effect.gen(function* () {
+    const store = yield* ReviewGuideStore;
+    const fs = yield* FileSystem.FileSystem;
+    const started = yield* Deferred.make<string>();
+    const stop = yield* Deferred.make<void>();
+    const interrupted = yield* Deferred.make<void>();
+    const h = yield* harness({
+      store,
+      stopDuringGuide: Deferred.await(stop),
+      api: ({ operation }) => (operation === "guideChangedFiles" ? [file] : "return true;"),
+      generate: (input) =>
+        Deferred.succeed(started, input.cwd).pipe(
+          Effect.andThen(Effect.never),
+          Effect.ensuring(Deferred.succeed(interrupted, undefined)),
+        ),
+    });
+    yield* h.call("write_pull_request_guides", { pullRequests: [{ number: 7 }] });
+    const cwd = yield* Deferred.await(started);
+    expect(yield* fs.exists(cwd)).toBe(true);
+    yield* Deferred.succeed(stop, undefined);
+    yield* Deferred.await(interrupted);
+    expect(yield* finished(store)).toMatchObject({
+      guide: null,
+      run: { _tag: "Failed", headSha: head },
+    });
+    expect(yield* fs.exists(cwd)).toBe(false);
+  }).pipe(Effect.provide(storeLayer)),
+);

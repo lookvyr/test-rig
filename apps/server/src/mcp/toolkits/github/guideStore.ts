@@ -23,6 +23,7 @@ const format = Schema.fromJsonString(GuideState);
 const decode = Schema.decodeUnknownEffect(format);
 const encode = Schema.encodeEffect(format);
 const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
+const isFailure = Schema.is(OrchestratorMcpFailure);
 
 export class ReviewGuideStore extends Context.Service<
   ReviewGuideStore,
@@ -35,7 +36,7 @@ export class ReviewGuideStore extends Context.Service<
       generate: Effect.Effect<ReviewGuide, OrchestratorMcpFailure>,
     ) => Effect.Effect<"started" | "running", OrchestratorMcpFailure>;
   }
->()("test-rig/ReviewGuideStore") {}
+>()("t3/mcp/toolkits/github/guideStore/ReviewGuideStore") {}
 
 /** One queue per server. Runs outlive the requesting MCP call, but not the server. */
 export const guideStoreLayer = Layer.effect(
@@ -104,10 +105,9 @@ export const guideStoreLayer = Layer.effect(
                 _tag: "Failed",
                 headSha: head,
                 failedAt: yield* now,
-                detail:
-                  error instanceof OrchestratorMcpFailure
-                    ? error.message
-                    : "Guide generation did not finish. Check the current PR head, GitHub access and local provider before retrying.",
+                detail: isFailure(error)
+                  ? error.message
+                  : "Guide generation did not finish. Check the current PR head, GitHub access and local provider before retrying.",
               };
               yield* save(key, { guide: previous.guide, run });
             }),

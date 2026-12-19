@@ -160,6 +160,7 @@ export interface Options {
   readonly store?: ReviewGuideStore["Service"];
   readonly generate?: WriteReviewGuide;
   readonly stopGuide?: boolean;
+  readonly stopDuringGuide?: Effect.Effect<void>;
   readonly headers?: Readonly<Record<string, string>>;
   readonly issues?: ReadonlyArray<ThreadIssueLink>;
   readonly git?: (args: ReadonlyArray<string>) => string;
@@ -192,7 +193,7 @@ export function dependencies(options: Options = {}) {
     NodeServices.layer,
     options.store
       ? Layer.succeed(ReviewGuideStore, options.store)
-      : Layer.mock(ReviewGuideStore)({}),
+      : Layer.mock(ReviewGuideStore)({ running: () => false }),
     Layer.mock(ProviderInstanceRegistry)({
       getInstance: (instanceId) =>
         Effect.succeed({
@@ -283,7 +284,21 @@ export function dependencies(options: Options = {}) {
           };
         }),
       stream: (input) => {
-        if (input?.afterSequence === 333) return Stream.never;
+        if (input?.afterSequence === 333) {
+          if (!options.stopDuringGuide) return Stream.never;
+          return Stream.fromEffect(
+            options.stopDuringGuide.pipe(
+              Effect.as({
+                sequence: 334,
+                commandId: null,
+                event: {
+                  type: "turn-item.updated",
+                  payload: { type: "run_interrupt_request", runId: current.activeRunId },
+                } as OrchestrationV2DomainEvent,
+              }),
+            ),
+          );
+        }
         sequence.push(input?.afterSequence ?? -1);
         const pending = events.find((event) => event.type === "runtime-request.updated");
         if (!pending || pending.type !== "runtime-request.updated")
