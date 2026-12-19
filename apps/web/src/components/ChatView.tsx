@@ -3641,7 +3641,7 @@ function ChatViewContent(props: ChatViewProps) {
             ? api.dialogs.confirm(
                 [
                   `Delete side chat "${title}"?`,
-                  "This permanently clears its conversation history.",
+                  "This permanently clears the side chat and its subagents.",
                 ].join("\n"),
               )
             : Promise.resolve(false),

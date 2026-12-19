@@ -2885,7 +2885,7 @@ export default function SidebarV2() {
           api.dialogs.confirm(
             [
               `Delete ${count} thread${count === 1 ? "" : "s"}?`,
-              "This permanently clears conversation history for these threads.",
+              "This permanently clears their history, side chats and subagents. Independent forks are kept.",
             ].join("\n"),
           ),
         );

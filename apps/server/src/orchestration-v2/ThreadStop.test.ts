@@ -59,7 +59,7 @@ const testLayer = ThreadManagementService.layer.pipe(
       makeOrchestratorV2ReplayLayerWithRegistry(
         { name: "thread-stop" },
         ProviderAdapterRegistry.makeLayer([adapter]),
-        { databaseLayer: database, runEffectWorker: false },
+        { databaseLayer: database, runEffectWorker: false, threadGroupsEnabled: true },
       ),
     ),
   ),
@@ -817,4 +817,136 @@ it.effect.each([
       assert.equal((yield* request)?.status, question);
       assert.equal((yield* request)?.decision, question === "resolved" ? "cancel" : undefined);
     }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("a hidden delegate inherits neither the group nor its parent's pin and PR watch", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:group-owner");
+    const group = { id: "release", name: "Release" };
+    yield* createWatchingThread(threadId, 5);
+    yield* orchestrator.dispatch({
+      type: "thread.group.set",
+      commandId: CommandId.make("group-create"),
+      threadId,
+      expectedGroup: null,
+      change: { kind: "create", group },
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.pin",
+      commandId: CommandId.make("pin-parent"),
+      threadId,
+    });
+    yield* send(threadId, "Check release", "start_immediately");
+    const childId = yield* delegate(threadId, "Check release notes");
+    const child = yield* projections.getThread(childId);
+    assert.isNotOk(child.group);
+    assert.isNull(child.pinnedAt);
+    assert.deepEqual(child.pullRequests, []);
+    assert.equal(child.lineage.parentThreadId, threadId);
+
+    // Restore a legacy child payload that inherited its parent's group.
+    yield* projections.apply({
+      id: EventId.make("event:legacy-child-group"),
+      type: "thread.metadata-updated",
+      threadId: childId,
+      occurredAt: yield* DateTime.now,
+      payload: { ...child, group },
+    });
+    assert.isNotOk((yield* projections.getThread(childId)).group);
+    assert.deepEqual(
+      (yield* projections.getThreadGroupMembers(group.id)).map((member) => member.id),
+      [threadId],
+    );
+    yield* orchestrator.dispatch({
+      type: "thread.group.set",
+      commandId: CommandId.make("group-rename"),
+      threadId,
+      expectedGroup: group,
+      change: { kind: "rename", name: "Release 2" },
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.group.set",
+      commandId: CommandId.make("group-dissolve"),
+      threadId,
+      expectedGroup: { ...group, name: "Release 2" },
+      change: { kind: "dissolve" },
+    });
+    const parent = yield* projections.getThread(threadId);
+    assert.isNotOk(parent.group);
+    assert.isOk(parent.pinnedAt);
+    assert.equal(parent.pullRequests?.length, 1);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("archive rejects a running delegated task but allows a terminal one", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:archive-owner");
+    yield* createWatchingThread(threadId, 6);
+    yield* send(threadId, "Check release", "start_immediately");
+    yield* delegate(threadId, "Inspect changelog");
+    const archive = {
+      type: "thread.archive",
+      commandId: CommandId.make("archive-parent"),
+      threadId,
+    } as const;
+    const error = yield* Effect.flip(orchestrator.dispatch(archive));
+    assert.match(String(error.cause), /running delegated tasks/);
+    assert.isNull((yield* projections.getThread(threadId)).archivedAt);
+    const task = (yield* orchestrator.getThreadProjection(threadId)).subagents[0]!;
+    const now = yield* DateTime.now;
+    yield* projections.apply({
+      id: EventId.make("event:worker-finished"),
+      type: "subagent.updated",
+      threadId,
+      occurredAt: now,
+      payload: { ...task, status: "completed", updatedAt: now },
+    });
+    yield* orchestrator.dispatch({ ...archive, commandId: CommandId.make("archive-after-worker") });
+    assert.isNotNull((yield* projections.getThread(threadId)).archivedAt);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("deletion follows nested and archived children, preserving separate forks", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:delete-parent");
+    yield* createWatchingThread(threadId, 7);
+    yield* send(threadId, "Check release", "start_immediately");
+    const childId = yield* delegate(threadId, "Check release suite");
+    const child = yield* projections.getThread(childId);
+    const nestedId = ThreadId.make("thread:archived-child");
+    const forkId = ThreadId.make("thread:independent-fork");
+    const now = yield* DateTime.now;
+    for (const id of [nestedId, forkId]) {
+      yield* projections.apply({
+        id: EventId.make(`event:create:${id}`),
+        type: "thread.created",
+        threadId: id,
+        occurredAt: now,
+        payload: {
+          ...child,
+          id,
+          archivedAt: now,
+          lineage: {
+            rootThreadId: threadId,
+            parentThreadId: childId,
+            relationshipToParent: id === forkId ? "fork" : "subagent",
+          },
+        },
+      });
+    }
+    yield* orchestrator.dispatch({
+      type: "thread.delete",
+      commandId: CommandId.make("delete-parent"),
+      threadId,
+    });
+    for (const id of [threadId, childId, nestedId])
+      assert.isNotNull((yield* projections.getThread(id)).deletedAt);
+    assert.isNull((yield* projections.getThread(forkId)).deletedAt);
+  }).pipe(Effect.provide(testLayer)),
 );

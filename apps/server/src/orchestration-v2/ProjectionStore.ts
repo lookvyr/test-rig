@@ -798,7 +798,7 @@ export function emptyProjection(
   event: Extract<OrchestrationV2DomainEvent, { readonly type: "thread.created" }>,
 ): OrchestrationV2ThreadProjection {
   return {
-    thread: event.payload,
+    thread: normalizeLegacyGroup(event.payload),
     runs: [],
     attempts: [],
     nodes: [],
@@ -869,7 +869,7 @@ export function applyToProjection(
     case "thread.provider-switched":
       return {
         ...base,
-        thread: event.payload,
+        thread: normalizeLegacyGroup(event.payload),
       };
     // Visited tracking is read state, not activity: skip the updatedAt bump so
     // viewing a thread does not surface it as recently active.
@@ -877,7 +877,7 @@ export function applyToProjection(
     case "thread.marked-unread":
       return {
         ...projection,
-        thread: event.payload,
+        thread: normalizeLegacyGroup(event.payload),
       };
     case "run.created":
     case "run.updated":
@@ -1245,9 +1245,22 @@ const encodeContextTransferPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2ContextTransferJsonSchema),
 );
 
-const decodeThreadPayload = Schema.decodeUnknownEffect(
+const decodeStoredThread = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema),
 );
+// Older child records inherited the parent's group. A hidden member must
+// never prevent renaming, dissolving or reusing that group, even after replay.
+const regularGroupMember = (thread: OrchestrationV2AppThread) =>
+  thread.lineage.relationshipToParent !== "subagent" &&
+  thread.sideOfThreadId == null &&
+  thread.lineage.sideChat !== true;
+
+const normalizeLegacyGroup = (thread: OrchestrationV2AppThread) =>
+  thread.group == null || regularGroupMember(thread) ? thread : { ...thread, group: null };
+
+const decodeThreadPayload = (payload: string) =>
+  decodeStoredThread(payload).pipe(Effect.map(normalizeLegacyGroup));
+
 const decodeRunPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2RunJsonSchema),
 );
@@ -4603,7 +4616,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.group.id') END = ${groupId}
           ORDER BY thread_id
         `;
-        return yield* Effect.forEach(rows, (row) => decodeThreadPayload(row.payload_json));
+        return (yield* Effect.forEach(rows, (row) => decodeThreadPayload(row.payload_json))).filter(
+          regularGroupMember,
+        );
       }).pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
 
     const getThread: ProjectionStoreV2Shape["getThread"] = (threadId) =>
@@ -6662,7 +6677,12 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
         Ref.get(replayState).pipe(
           Effect.map(({ projections }) =>
             Array.from(projections.values(), (projection) => projection.thread)
-              .filter((thread) => thread.deletedAt === null && thread.group?.id === groupId)
+              .filter(
+                (thread) =>
+                  thread.deletedAt === null &&
+                  regularGroupMember(thread) &&
+                  thread.group?.id === groupId,
+              )
               .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
           ),
         ),

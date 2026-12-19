@@ -361,7 +361,7 @@ export function useThreadActionMenu() {
                 api.dialogs.confirm(
                   [
                     `Delete thread "${thread.title}"?`,
-                    "This permanently clears conversation history for this thread.",
+                    "This permanently clears the thread’s history, side chats and subagents. Independent forks are kept.",
                   ].join("\n"),
                 ),
               );

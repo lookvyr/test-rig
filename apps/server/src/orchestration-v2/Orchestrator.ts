@@ -25,6 +25,7 @@ import {
   type ChatAttachment,
   CommandId,
   isCompactionCommandMessage,
+  isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   MessageId,
   type NodeId,
@@ -2804,6 +2805,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Thread ${command.threadId} is already archived.`,
       });
     }
+    const archive =
+      command.type === "thread.archive"
+        ? yield* loadProjectionForCommand(
+            command,
+            ["runs", "attempts", "nodes", "subagents", "messages", "turnItems"],
+            {
+              turnItemTypes: ["command_execution"],
+              turnItemStatuses: ["pending", "running", "waiting"],
+              messageRoles: ["user"],
+            },
+          )
+        : undefined;
+    if (
+      archive?.subagents.some(
+        (task) =>
+          task.origin === "app_owned" &&
+          task.childThreadId !== null &&
+          isOrchestrationV2WorkActive(task.status),
+      )
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Thread ${command.threadId} has running delegated tasks. Wait for them or cancel them before archiving.`,
+      });
+    }
     if (command.type === "thread.unarchive" && thread.archivedAt === null) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
@@ -3581,16 +3608,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ]);
     }
 
-    if (command.type === "thread.archive") {
-      const projection = yield* loadProjectionForCommand(
-        command,
-        ["runs", "attempts", "nodes", "subagents", "messages", "turnItems"],
-        {
-          turnItemTypes: ["command_execution"],
-          turnItemStatuses: ["pending", "running", "waiting"],
-          messageRoles: ["user"],
-        },
-      );
+    if (archive !== undefined) {
+      const projection = archive;
       const emitEvent = emit(events, command);
       const activeRunIds = new Set(
         projection.runs
@@ -11258,6 +11277,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const dispatchOnce = Effect.fn("orchestrationV2.dispatch.once")(function* (
     command: OrchestrationV2ServerCommand,
+    deletedIds: ReadonlyArray<ThreadId> = [],
   ): Effect.fn.Return<
     {
       readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
@@ -11354,9 +11374,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       }
       case "thread.delete": {
-        const target = yield* projectionStore
-          .getThread(command.threadId)
-          .pipe(mapDispatchError(command));
         // Checked under the parent's lock: a message sent since the client looked keeps the thread.
         if (command.onlyIfUnused === true) {
           const usage = yield* projectionStore
@@ -11366,39 +11383,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             return { events: [], effects: [] };
           }
         }
-        const shell = yield* projectionStore.getShellSnapshot().pipe(mapDispatchError(command));
-        const shells = [...shell.threads, ...shell.archivedThreads];
-        // Side chats live inside their parent, so deleting the parent deletes them too.
-        const childIds = shells
-          .filter((thread) => sideChatParentThreadId(thread.lineage) === command.threadId)
-          .map((thread) => thread.id);
-        const temporaryIds = new Set(
-          // Retired temporary side chats still own their subagents until startup deletes them.
-          target.lineage.sideChat === true || target.sideOfThreadId != null
-            ? [command.threadId, ...childIds]
-            : childIds,
-        );
-        const childrenByParent = new Map<ThreadId, ThreadId[]>();
-        for (const thread of shells) {
-          const parentId =
-            sideChatParentThreadId(thread.lineage) ??
-            (thread.lineage.relationshipToParent === "subagent"
-              ? thread.lineage.parentThreadId
-              : null);
-          if (parentId === null) continue;
-          const children = childrenByParent.get(parentId) ?? [];
-          children.push(thread.id);
-          childrenByParent.set(parentId, children);
-        }
-        const pending = [...temporaryIds];
-        for (const parentId of pending) {
-          for (const childId of childrenByParent.get(parentId) ?? []) {
-            if (temporaryIds.has(childId)) continue;
-            temporaryIds.add(childId);
-            pending.push(childId);
-          }
-        }
-        const deletedIds = [...temporaryIds].filter((id) => id !== command.threadId);
         const plans = yield* Effect.forEach([...deletedIds, command.threadId], (threadId) =>
           Effect.gen(function* () {
             const projection = yield* projectionStore
@@ -11691,6 +11675,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const dispatchWithReceiptEffect = Effect.fn("orchestrationV2.dispatch.withReceipt")(function* (
     command: OrchestrationV2ServerCommand,
+    deletedIds: ReadonlyArray<ThreadId> = [],
   ): Effect.fn.Return<OrchestratorV2DispatchResult, OrchestratorV2Error> {
     yield* Effect.annotateCurrentSpan({
       "orchestration_v2.command_id": command.commandId,
@@ -11706,7 +11691,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return { ...existingResult.value, replayed: true };
     }
 
-    const plan = yield* dispatchOnce(command).pipe(
+    const plan = yield* dispatchOnce(command, deletedIds).pipe(
       Effect.flatMap((planned) =>
         // A settle that finds the provider already ended everything, or a
         // stop that finds nothing running, has nothing to record. That is
@@ -11868,6 +11853,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }),
     );
 
+  // Resolve by lineage rather than a possibly incomplete provider report. A
+  // regular fork has its own lifetime, even when it shares the same worktree.
+  const deletionCascade = Effect.fn("orchestrationV2.deletionCascade")(function* (
+    command: Extract<OrchestrationV2ServerCommand, { type: "thread.delete" }>,
+    owner: ThreadId,
+  ) {
+    const shell = yield* projectionStore.getShellSnapshot().pipe(mapDispatchError(command));
+    const children = new Map<ThreadId, ThreadId[]>();
+    for (const thread of [...shell.threads, ...shell.archivedThreads]) {
+      const parent =
+        sideChatParentThreadId(thread.lineage) ??
+        (thread.lineage.relationshipToParent === "subagent" ? thread.lineage.parentThreadId : null);
+      if (parent === null) continue;
+      const siblings = children.get(parent) ?? [];
+      siblings.push(thread.id);
+      children.set(parent, siblings);
+    }
+    const family = new Set([command.threadId]);
+    for (const parent of family) {
+      for (const child of children.get(parent) ?? []) family.add(child);
+    }
+    family.delete(command.threadId);
+    // Take locks ancestor first, just like a follow-up. Side chats and their
+    // descendants already share a lock with the owning regular thread.
+    const owners = new Set(yield* Effect.forEach(family, resolveThreadLockOwner));
+    owners.delete(owner);
+    let dispatch = dispatchWithReceiptEffect(command, [...family]);
+    for (const id of [...owners].reverse()) dispatch = threadDispatch.withLock(id, dispatch);
+    return yield* dispatch;
+  });
+
   const dispatchWithReceipt = (command: OrchestrationV2ServerCommand) =>
     Effect.gen(function* () {
       if (command.type === "thread.group.set") return yield* dispatchGroup(command);
@@ -11890,6 +11906,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? command.sourceThreadId
           : commandThreadId(command),
       );
+      if (command.type === "thread.delete") {
+        return yield* threadDispatch.withLock(childOwner, deletionCascade(command, childOwner));
+      }
       const dispatch = threadDispatch.withLock(childOwner, dispatchWithReceiptEffect(command));
       if (command.type === "thread.create" && command.initialGroupId !== undefined) {
         return yield* groupChanges.withPermit(dispatch);

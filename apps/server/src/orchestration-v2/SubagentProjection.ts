@@ -52,7 +52,19 @@ export function makeSubagentChildThread(input: {
   readonly creationSource: OrchestrationV2CreationSource;
 }): OrchestrationV2AppThread {
   return {
-    ...input.parentThread,
+    // Only inherit execution context. The parent owns its group, pin, PRs,
+    // recovery state and ordering even when both threads share a checkout.
+    projectId: input.parentThread.projectId,
+    runtimeMode: input.parentThread.runtimeMode,
+    interactionMode: input.parentThread.interactionMode,
+    branch: input.parentThread.branch,
+    worktreePath: input.parentThread.worktreePath,
+    linkedPullRequest: null,
+    pullRequests: [],
+    branchPullRequest: null,
+    pinnedAt: null,
+    pinOrderKey: null,
+    autoSettleDisabledAt: null,
     createdBy: input.createdBy,
     creationSource: input.creationSource,
     id: input.childThreadId,
