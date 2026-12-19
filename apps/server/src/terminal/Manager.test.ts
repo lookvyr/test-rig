@@ -915,6 +915,32 @@ it.layer(
     }),
   );
 
+  it.effect("keeps all idle panes when the last process inspection fails during settlement", () =>
+    Effect.gen(function* () {
+      let unavailable: number | null = null;
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        subprocessPollIntervalMs: 60_000,
+        subprocessInspector: (terminalPid) =>
+          terminalPid === unavailable
+            ? Effect.fail(
+                new TerminalManager.TerminalSubprocessCheckError({ terminalPid, command: "ps" }),
+              )
+            : Effect.succeed({
+                hasRunningSubprocess: false,
+                childCommand: null,
+                processIds: [terminalPid],
+              }),
+      });
+      yield* manager.open(openInput());
+      unavailable = (yield* manager.open(openInput({ terminalId: "term-2" }))).pid;
+      yield* manager.closeOnSettle({ threadId: "thread-1" });
+      expect(ptyAdapter.processes.map((process) => process.killed)).toEqual([false, false]);
+      unavailable = null;
+      yield* manager.closeOnSettle({ threadId: "thread-1" });
+      expect(ptyAdapter.processes.map((process) => process.killed)).toEqual([true, true]);
+    }),
+  );
+
   it.effect("treats a failed query as busy even when the last poll was idle", () =>
     Effect.gen(function* () {
       const { manager } = yield* createManager(5, {

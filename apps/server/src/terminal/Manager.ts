@@ -2894,21 +2894,18 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         const marks = new Map(
           running.map((session) => [session.terminalId, activityMark(session)]),
         );
-        // Inspect now instead of trusting the last poll, so a command started
-        // since then keeps its terminal.
-        yield* Effect.forEach(
-          running,
-          (session) =>
-            subprocessInspector(session.pid).pipe(
-              Effect.flatMap((result) =>
-                result.hasRunningSubprocess ||
-                activityMark(session) !== marks.get(session.terminalId)
-                  ? Effect.void
-                  : closeSession(input.threadId, session.terminalId, false),
-              ),
-            ),
-          { discard: true },
-        );
+        // Finish all inspections before closing any pane. If a later check
+        // fails, the whole set stays open for the next cleanup attempt.
+        const idle = [];
+        for (const session of running) {
+          const result = yield* subprocessInspector(session.pid);
+          if (!result.hasRunningSubprocess) idle.push(session);
+        }
+        for (const session of idle) {
+          if (activityMark(session) === marks.get(session.terminalId)) {
+            yield* closeSession(input.threadId, session.terminalId, false);
+          }
+        }
       }),
     ).pipe(
       // The process check failed, so every terminal stays open.
