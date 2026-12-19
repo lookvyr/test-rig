@@ -1,3 +1,7 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as FileSystem from "effect/FileSystem";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -13,6 +17,7 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RuntimeRequestId,
+  type RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -1194,6 +1199,31 @@ it.effect.each(["orphan", "held", "native"] as const)(
     }).pipe(Effect.provide(testLayer)),
 );
 
+const privateCard = (threadId: ThreadId, runId: RunId, nodeId: NodeId) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const card = {
+      type: "secret_request.record" as const,
+      threadId,
+      runId,
+      nodeId,
+      turnItemId: TurnItemId.make("item:private-card"),
+      label: "Command inputs",
+      reason: "Sign in",
+      delivery: "file" as const,
+      fields: [
+        { name: "account", label: "Account", secret: false },
+        { name: "token", label: "Token" },
+      ],
+    };
+    yield* orchestrator.dispatch({
+      ...card,
+      commandId: CommandId.make("card:pending"),
+      secretStatus: "pending",
+    });
+    return card;
+  });
+
 it.effect(
   "Stop closes pending private fields and refuses a late answer in the superseded run",
   () =>
@@ -1203,25 +1233,7 @@ it.effect(
       yield* createWatchingThread(threadId, 4);
       yield* send(threadId, "Prepare the command", "start_immediately");
       const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
-      const card = {
-        type: "secret_request.record" as const,
-        threadId,
-        runId: run.id,
-        nodeId: run.rootNodeId!,
-        turnItemId: TurnItemId.make("item:private-card"),
-        label: "Command inputs",
-        reason: "Sign in",
-        delivery: "file" as const,
-        fields: [
-          { name: "account", label: "Account", secret: false },
-          { name: "token", label: "Token" },
-        ],
-      };
-      yield* orchestrator.dispatch({
-        ...card,
-        commandId: CommandId.make("card:pending"),
-        secretStatus: "pending",
-      });
+      const card = yield* privateCard(threadId, run.id, run.rootNodeId!);
       yield* orchestrator.dispatch({
         type: "thread.stop",
         threadId,
@@ -1246,4 +1258,72 @@ it.effect(
         ),
       );
     }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect(
+  "only the winning private submission reaches files and no field value reaches SQLite",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const requests = yield* SecretRequests.SecretRequests;
+      const fs = yield* FileSystem.FileSystem;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("thread:private-persistence");
+      yield* createWatchingThread(threadId, 8);
+      yield* send(threadId, "Authenticate the command", "start_immediately");
+      const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const { turnItemId } = yield* privateCard(threadId, run.id, run.rootNodeId!);
+      const submissions = [
+        { account: "synthetic-account-1", token: "synthetic-token-1" },
+        { account: "synthetic-account-2", token: "synthetic-token-2" },
+      ];
+      const attempts = yield* Effect.forEach(
+        submissions,
+        (values) =>
+          Effect.exit(requests.answer({ threadId, turnItemId, answer: { type: "save", values } })),
+        { concurrency: 2 },
+      );
+      assert.lengthOf(attempts.filter(Exit.isSuccess), 1);
+      const winning = submissions[attempts.findIndex(Exit.isSuccess)]!;
+      const files = yield* requests.saveToFiles({ threadId, turnItemId });
+      assert.equal(yield* fs.readFileString(files.account!), winning.account);
+      assert.equal(yield* fs.readFileString(files.token!), winning.token);
+      const records = {
+        events: yield* sql<{
+          readonly payload_json: string;
+        }>`SELECT * FROM orchestration_events WHERE stream_id = ${threadId}`,
+        turns:
+          yield* sql`SELECT * FROM orchestration_v2_projection_turn_items WHERE thread_id = ${threadId}`,
+        receipts:
+          yield* sql`SELECT * FROM orchestration_command_receipts WHERE aggregate_id = ${threadId}`,
+        effects: yield* sql`SELECT * FROM orchestration_v2_effect_outbox`,
+      };
+      assert.isTrue(
+        records.events.some((event) => event.payload_json.includes('"secretStatus":"saved"')),
+      );
+      assert.isNotEmpty(records.turns);
+      assert.isNotEmpty(records.receipts);
+      for (const submission of submissions) {
+        assert.notInclude(JSON.stringify(records), submission.account);
+        assert.notInclude(JSON.stringify(records), submission.token);
+      }
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        threadId,
+        commandId: CommandId.make("card:stop-after-answer"),
+      });
+      const error = yield* requests.saveToFiles({ threadId, turnItemId }).pipe(Effect.flip);
+      assert.equal(error.reason, "agent_stopped");
+    }).pipe(
+      Effect.provide(
+        SecretRequests.layer.pipe(
+          Layer.provideMerge(
+            ServerSecretStore.layer.pipe(
+              Layer.provideMerge(testLayer),
+              Layer.provide(NodeCrypto.layer),
+            ),
+          ),
+        ),
+      ),
+    ),
 );

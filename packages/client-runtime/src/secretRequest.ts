@@ -32,11 +32,11 @@ export type SecretRequestDisplay =
       readonly label: string;
     };
 
-const SAVED_DISPLAY: SecretRequestDisplay = {
+const SAVED_DISPLAY = {
   kind: "answered",
   outcome: "saved",
   label: "Saved for one use",
-};
+} as const satisfies SecretRequestDisplay;
 const DECLINED_DISPLAY: SecretRequestDisplay = {
   kind: "answered",
   outcome: "declined",
