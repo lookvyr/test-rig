@@ -528,8 +528,10 @@ it.effect("executes a local gate through the process runner before timed dispatc
       }
     }).pipe(Effect.provide(harness.service), Effect.scoped);
   }).pipe(
-    Effect.provide(ProcessRunner.layer.pipe(Layer.provide(NodeServices.layer))),
-    Effect.provide(V2SqlitePersistenceMemory),
+    Effect.provide([
+      ProcessRunner.layer.pipe(Layer.provide(NodeServices.layer)),
+      V2SqlitePersistenceMemory,
+    ]),
   ),
 );
 

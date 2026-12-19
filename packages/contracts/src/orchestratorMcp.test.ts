@@ -270,6 +270,17 @@ describe("orchestrator MCP contracts", () => {
     expect(created.freshSession).toBe(true);
   });
 
+  it("keeps shell checks out of agent schedules, including attempts to clear a saved check", () => {
+    const create = { prompt: "Check progress", schedule: { type: "interval", everyMs: 60_000 } };
+    const edit = { scheduledTaskId: "task-1", enabled: true };
+    for (const gateScript of ["exit 0", null]) {
+      expect(decodeSaveScheduledTaskInput({ ...create, gateScript })).toEqual(create);
+      expect(decodeScheduleTask({ ...create, gateScript })).toEqual(create);
+      expect(decodeSaveScheduledTaskInput({ ...edit, gateScript })).toEqual(edit);
+      expect(decodeUpdateScheduledTask({ ...edit, gateScript })).toEqual(edit);
+    }
+  });
+
   it("accepts secret delivery, sign-in links, and pasted values", () => {
     const request = decodeRequestSecretInput({
       label: "Pairing code",
