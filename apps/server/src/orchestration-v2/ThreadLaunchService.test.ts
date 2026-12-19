@@ -56,6 +56,7 @@ import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import { DispatchModeLimit, provideDispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "./IdAllocator.ts";
@@ -836,6 +837,84 @@ it.effect("provisions independent launches concurrently instead of behind a glob
       yield* Deferred.succeed(allowSetup, undefined);
     }).pipe(Effect.provide(harness.layer));
   }),
+);
+
+it.effect.each(["release", "fail", "stop"] as const)(
+  "keeps accepted worktree preparation independent of the launching run (%s)",
+  (outcome) =>
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<boolean>();
+      const finish = yield* Deferred.make<void>();
+      const harness = makeHarness({
+        runSetup: () =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(entered, (yield* DispatchModeLimit) !== undefined);
+            yield* Deferred.await(finish);
+            if (outcome === "fail") return yield* Effect.fail(new Error("setup failed") as never);
+            return { status: "no-script" as const };
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const parent = yield* launches.launch(
+          launchInput({
+            command: "launch-parent",
+            thread: "parent",
+            message: "Start independent work",
+          }),
+        );
+        const child = yield* launches
+          .launch({
+            ...launchInput({
+              command: "launch-child",
+              thread: "child",
+              message: "Prepare a checkout",
+              workspace: { type: "worktree", baseRef: "main", branch: "child" },
+            }),
+            createdBy: "agent",
+            creationSource: "mcp",
+          })
+          .pipe(
+            provideDispatchModeLimit(
+              {
+                threadId: parent.threadId,
+                providerInstanceId: modelSelection.instanceId,
+              },
+              parent.projection.thread,
+            ),
+          );
+        assert.isFalse(yield* Deferred.await(entered));
+        yield* threads.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("stop-parent"),
+          threadId: parent.threadId,
+        });
+        if (outcome === "stop") {
+          yield* threads.dispatch({
+            type: "thread.stop",
+            commandId: CommandId.make("stop-child"),
+            threadId: child.threadId,
+          });
+        }
+        yield* Deferred.succeed(finish, undefined);
+        yield* waitUntil(() =>
+          threads
+            .getThreadProjection(child.threadId)
+            .pipe(Effect.map(({ runs }) => runs[0]?.status !== "preparing")),
+        );
+        const projection = yield* threads.getThreadProjection(child.threadId);
+        assert.equal(
+          projection.runs[0]?.status,
+          outcome === "release" ? "starting" : outcome === "fail" ? "failed" : "interrupted",
+        );
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        assert.lengthOf(
+          yield* outbox.listByCommandId(CommandId.make("launch-child:release")),
+          outcome === "release" ? 1 : 0,
+        );
+      }).pipe(Effect.provide(harness.layer));
+    }),
 );
 
 it.effect("enqueues provider work only after setup has been initiated", () =>

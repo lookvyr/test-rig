@@ -56,6 +56,7 @@ import * as ProviderRegistry from "../provider/Services/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
+import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as IdAllocator from "./IdAllocator.ts";
 import { makeProviderFailure } from "./ProviderFailure.ts";
@@ -911,6 +912,10 @@ const make = Effect.gen(function* () {
       ),
       Effect.ignoreCause,
       Effect.ensuring(releasePreparation(input.commandId)),
+      // Creation and message acceptance were guarded under their dispatch
+      // locks. Preparation now belongs to this thread. Its release, failure
+      // and Stop cleanup must work even after the launching agent goes idle.
+      Effect.provideService(DispatchModeLimit, undefined),
       Effect.forkIn(preparationScope),
     );
   });
