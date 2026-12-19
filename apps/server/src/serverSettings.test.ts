@@ -374,6 +374,40 @@ const makeFailingSecretStoreLayer = (cause: ServerSecretStore.SecretStoreError) 
   );
 
 it.layer(NodeServices.layer)("server settings", (it) => {
+  it.effect("pauses settlement and cleanup without overwriting malformed settings", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ServerConfig.ServerConfig;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const broken = '{"sidebarAutoSettleAfterDays": null, "storageCleanup": {';
+      yield* fs.writeFileString(config.settingsPath, broken);
+      const settings = yield* service.getSettings;
+      assert.isNull(settings.sidebarAutoSettleAfterDays);
+      assert.isFalse(settings.sidebarAutoSettleOnMerge);
+      assert.isNull(settings.storageCleanup.worktreeSettledAfterDays);
+      const error = yield* Effect.flip(service.updateSettings({ fastWorktreeCheckout: true }));
+      assert.equal(error.operation, "read-file");
+      assert.equal(yield* fs.readFileString(config.settingsPath), broken);
+
+      yield* fs.writeFileString(config.settingsPath, '{"sidebarAutoSettleAfterDays": 7}');
+      const repaired = yield* service.updateSettings({ fastWorktreeCheckout: true });
+      assert.equal(repaired.sidebarAutoSettleAfterDays, 7);
+      assert.isTrue(repaired.fastWorktreeCheckout);
+    }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
+
+  it.effect("retains first-run defaults when settings.json is absent", () =>
+    Effect.gen(function* () {
+      const settings = yield* (yield* ServerSettingsModule.ServerSettingsService).getSettings;
+      assert.equal(
+        settings.sidebarAutoSettleAfterDays,
+        DEFAULT_SERVER_SETTINGS.sidebarAutoSettleAfterDays,
+      );
+      assert.isTrue(settings.sidebarAutoSettleOnMerge);
+      assert.equal(settings.storageCleanup.worktreeSettledAfterDays, 0);
+    }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
+
   it.effect("ignores the obsolete prefix instead of migrating it", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

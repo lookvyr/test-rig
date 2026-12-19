@@ -88,7 +88,7 @@ const TERMINAL_ENV_BLOCKLIST = new Set(["PORT", "ELECTRON_RENDERER_PORT", "ELECT
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 const MAX_TERMINAL_LABEL_LENGTH = 128;
 
-class TerminalSubprocessCheckError extends Schema.TaggedError<TerminalSubprocessCheckError>()(
+export class TerminalSubprocessCheckError extends Schema.TaggedError<TerminalSubprocessCheckError>()(
   "TerminalSubprocessCheckError",
   {
     cause: Schema.optional(Schema.Defect()),
@@ -179,6 +179,8 @@ export class TerminalManager extends Context.Service<
      * `stopOnSettle`, along with their processes, then every idle shell.
      */
     readonly closeOnSettle: (input: { readonly threadId: string }) => Effect.Effect<void>;
+    /** Check now, treating unavailable process information as busy. */
+    readonly hasActiveSubprocess: (input: { readonly threadId: string }) => Effect.Effect<boolean>;
 
     /**
      * Subscribe to terminal runtime events with a direct callback.
@@ -2768,6 +2770,36 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       }),
     );
 
+  // A command started during inspection may miss the process snapshot, but
+  // its input or echo still lands. Both counters only grow.
+  const activityMark = (session: TerminalSessionState) =>
+    session.eventSequence + session.inputCount;
+
+  const hasActiveSubprocess: TerminalManager["Service"]["hasActiveSubprocess"] = ({ threadId }) =>
+    withThreadLock(
+      threadId,
+      Effect.gen(function* () {
+        const sessions = yield* sessionsForThread(threadId);
+        const marks = sessions.map(activityMark);
+        for (const session of sessions) {
+          if (session.status === "starting") return true;
+          if (session.status !== "running") continue;
+          if (session.pid === null || !Number.isInteger(session.pid) || session.pid <= 0)
+            return true;
+          const result = yield* subprocessInspector(session.pid);
+          if (result.hasRunningSubprocess) return true;
+        }
+        return sessions.some((session, index) => activityMark(session) !== marks[index]);
+      }),
+    ).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Skipping settlement because terminal activity is unknown", {
+          threadId,
+          error: error.message,
+        }).pipe(Effect.as(true)),
+      ),
+    );
+
   const closeIdle: TerminalManager["Service"]["closeIdle"] = (input) =>
     withThreadLock(
       input.threadId,
@@ -2779,11 +2811,6 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             (input.terminalId === undefined || session.terminalId === input.terminalId),
         );
         if (running.length === 0) return;
-        // A command started during the process check can miss the snapshot,
-        // but its input or echo still lands. Both counters only grow, so the
-        // sum changes when either one does.
-        const activityMark = (session: TerminalSessionState) =>
-          session.eventSequence + session.inputCount;
         const marks = new Map(
           running.map((session) => [session.terminalId, activityMark(session)]),
         );
@@ -2836,6 +2863,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     close,
     closeIdle,
     closeOnSettle,
+    hasActiveSubprocess,
     subscribe,
     subscribeMetadata,
   });

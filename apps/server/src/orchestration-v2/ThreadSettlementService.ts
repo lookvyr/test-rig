@@ -144,8 +144,7 @@ export function isAutoSettlementCandidate(
   if (thread.pinnedAt != null || thread.autoSettleDisabledAt != null) return false;
   // Blocked-on-you work must never park behind a settled override.
   if (thread.pendingRuntimeRequest !== null) return false;
-  // A live run, or background work the agent waits on, is not staleness. A dev
-  // server it left running is.
+  // Terminal subprocesses are checked separately just before dispatch.
   if (thread.activityRunStatus != null) return false;
   if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])) return false;
   if (threadHasQueuedTurnStart(thread, nowMs)) return false;
@@ -329,6 +328,22 @@ export const make = Effect.gen(function* () {
           autoSettleKeepPullRequests: currentSettings.sidebarAutoSettleKeepPullRequests,
         });
         if (settledAt === null) return thread;
+        if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+        // A failed settings reload during a PR lookup or terminal inspection
+        // must also stop the closed-PR path, which ignores the merge switch.
+        const latest = resolveProjectSettings(
+          yield* settingsService.getSettings,
+          thread.projectId,
+        ).settings;
+        if (
+          (!latest.sidebarAutoSettleOnMerge && latest.sidebarAutoSettleAfterDays === null) ||
+          latest.sidebarAutoSettleOnMerge !== currentSettings.sidebarAutoSettleOnMerge ||
+          latest.sidebarAutoSettleAfterDays !== currentSettings.sidebarAutoSettleAfterDays ||
+          latest.sidebarAutoSettleKeepPullRequests !==
+            currentSettings.sidebarAutoSettleKeepPullRequests
+        ) {
+          return null;
+        }
         const uuid = yield* crypto.randomUUIDv4;
         yield* orchestrator.dispatch({
           type: "thread.auto-settle",

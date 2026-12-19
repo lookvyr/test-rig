@@ -205,11 +205,14 @@ const multiTerminalHistoryLogPath = (
 interface CreateManagerOptions {
   shellResolver?: () => string;
   env?: NodeJS.ProcessEnv;
-  subprocessInspector?: (terminalPid: number) => Effect.Effect<{
-    readonly hasRunningSubprocess: boolean;
-    readonly childCommand: string | null;
-    readonly processIds: ReadonlyArray<number>;
-  }>;
+  subprocessInspector?: (terminalPid: number) => Effect.Effect<
+    {
+      readonly hasRunningSubprocess: boolean;
+      readonly childCommand: string | null;
+      readonly processIds: ReadonlyArray<number>;
+    },
+    TerminalManager.TerminalSubprocessCheckError
+  >;
   subprocessPollIntervalMs?: number;
   processKillGraceMs?: number;
   maxRetainedInactiveSessions?: number;
@@ -883,6 +886,44 @@ it.layer(
         data: "\r",
       });
       expect(process.writes).toEqual([]);
+    }),
+  );
+
+  it.effect("checks each thread's live terminals for settlement between process polls", () =>
+    Effect.gen(function* () {
+      const activePids = new Set<number>();
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        subprocessInspector: (pid) =>
+          Effect.succeed({
+            hasRunningSubprocess: activePids.has(pid),
+            childCommand: activePids.has(pid) ? "vim" : null,
+            processIds: [pid],
+          }),
+        subprocessPollIntervalMs: 60_000,
+      });
+      const input = { threadId: "thread-1" };
+      expect(yield* manager.hasActiveSubprocess(input)).toBe(false);
+      yield* manager.open(openInput());
+      yield* manager.open(openInput({ terminalId: "editor", stopOnSettle: true }));
+      activePids.add(ptyAdapter.processes[1]!.pid);
+      expect(yield* manager.hasActiveSubprocess(input)).toBe(true);
+      expect(yield* manager.hasActiveSubprocess({ threadId: "another-thread" })).toBe(false);
+      expect(ptyAdapter.processes.some((process) => process.killed)).toBe(false);
+      activePids.clear();
+      expect(yield* manager.hasActiveSubprocess(input)).toBe(false);
+    }),
+  );
+
+  it.effect("treats a failed query as busy even when the last poll was idle", () =>
+    Effect.gen(function* () {
+      const { manager } = yield* createManager(5, {
+        subprocessInspector: (terminalPid) =>
+          Effect.fail(
+            new TerminalManager.TerminalSubprocessCheckError({ terminalPid, command: "ps" }),
+          ),
+      });
+      yield* manager.open(openInput());
+      expect(yield* manager.hasActiveSubprocess({ threadId: "thread-1" })).toBe(true);
     }),
   );
 

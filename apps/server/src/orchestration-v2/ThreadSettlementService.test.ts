@@ -545,6 +545,7 @@ interface HarnessOptions {
   readonly branchPullRequest?: GitManager.GitManager["Service"]["branchPullRequest"];
   readonly pullRequestSummary?: PullRequestService.PullRequestService["Service"]["summary"];
   readonly existingWorktreePaths?: ReadonlyArray<string>;
+  readonly hasActiveSubprocess?: TerminalManager.TerminalManager["Service"]["hasActiveSubprocess"];
   readonly onDispatch?: (command: AutoSettleCommand) => Effect.Effect<void>;
   /** Threads `getThread` returns when a `thread.settled` event is handled. */
   readonly currentThreads?: ReadonlyArray<OrchestrationV2AppThread>;
@@ -659,6 +660,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
       dispatch,
     }),
     Layer.mock(TerminalManager.TerminalManager)({
+      hasActiveSubprocess: options.hasActiveSubprocess ?? (() => Effect.succeed(false)),
       closeOnSettle: (input) => Queue.offer(closedIdle, input).pipe(Effect.asVoid),
     }),
     Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
@@ -720,6 +722,80 @@ const startHarness = Effect.fn("startThreadSettlementHarness")(function* (
 });
 
 describe("ThreadSettlementServiceV2 worker", () => {
+  it.effect("skips inactive and merged threads with a live terminal command, then retries", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const inactive = makeThread("inactive");
+        const merged = makeThread("merged", {
+          branch: "feature",
+          latestRunCompletedAt: DateTime.makeUnsafe(Date.parse(NOW) - DAY_MS),
+        });
+        const idle = makeThread("idle");
+        const active = new Set<string>([inactive.id, merged.id]);
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([inactive, merged, idle]),
+          branchPullRequest: () => Effect.succeed(makeBranchPullRequest("merged")),
+          hasActiveSubprocess: ({ threadId }) => Effect.succeed(active.has(threadId)),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+          expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
+            idle.id,
+          ]);
+          active.clear();
+          yield* Ref.set(fixture.snapshots, makeSnapshot([inactive, merged]));
+          yield* TestClock.adjust("1 minute");
+          yield* Queue.take(fixture.snapshotReads);
+          yield* service.drain;
+          expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
+            idle.id,
+            inactive.id,
+            merged.id,
+          ]);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+  );
+
+  it.effect("honors disabled settings loaded during a closed-PR settlement check", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([
+            makeThread("closed", {
+              branch: "feature",
+              latestRunCompletedAt: DateTime.makeUnsafe(Date.parse(NOW) - DAY_MS),
+            }),
+          ]),
+          branchPullRequest: () => Effect.succeed(makeBranchPullRequest("closed")),
+          hasActiveSubprocess: () =>
+            Deferred.succeed(entered, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.as(false),
+            ),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* service.start();
+          yield* Deferred.succeed(fixture.activation, undefined);
+          yield* Deferred.await(entered);
+          yield* fixture.updateSettings({
+            sidebarAutoSettleOnMerge: false,
+            sidebarAutoSettleAfterDays: null,
+          });
+          yield* Deferred.succeed(release, undefined);
+          yield* service.drain;
+          expect(yield* Ref.get(fixture.commands)).toEqual([]);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+  );
+
   it.effect("settles a merged pull request stored only in the thread links", () =>
     Effect.scoped(
       Effect.gen(function* () {

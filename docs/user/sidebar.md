@@ -118,8 +118,13 @@ In **Settings → Threads → Auto-settle**, automatic settlement defaults to th
 with settlement after a pull request merges enabled. These server preferences
 apply to both web and desktop clients. Closed pull requests can also settle
 threads. Work in progress, pending questions or approvals, and background work the
-agent is waiting on prevent automatic settlement; a dev server it left running does
-not. Disabling auto-settle on a thread prevents automatic settlement. Turn on **Keep threads with a pull request** to stop inactivity from settling any
+agent is waiting on prevent automatic settlement. A running command in a thread
+terminal, including a dev server, also keeps the thread active. An idle shell
+allows automatic settlement. You can still settle the thread manually.
+If Test Rig can't parse `settings.json`, automatic settlement and worktree cleanup
+pause until you repair the file.
+
+Disabling auto-settle on a thread prevents automatic settlement. Turn on **Keep threads with a pull request** to stop inactivity from settling any
 thread that has a pull request; merged and closed pull requests still settle as
 configured.
 
