@@ -159,6 +159,7 @@ export const ProviderAdapterV2Event = Schema.Union([
     providerTurnId: ProviderTurnId,
     runOrdinal: PositiveInt,
     status: Schema.Literals(["completed", "interrupted", "cancelled"]),
+    reason: Schema.optional(Schema.String),
     failure: Schema.Null,
     threadDisposition: Schema.Literals(["reusable", "broken"]),
   }),

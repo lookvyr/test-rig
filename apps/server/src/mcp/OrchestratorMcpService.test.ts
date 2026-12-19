@@ -1762,7 +1762,8 @@ describe("OrchestratorMcpService provider resolution", () => {
           assert.isFalse(result.waitTimedOut);
           assert.equal(result.status, "completed");
           assert.equal(result.summary, "Task completed");
-          assert.equal(childReads, beforeWait + 2);
+          // Stored results need just one control read, never a transcript read.
+          assert.equal(childReads, beforeWait + 1);
           return;
         }
         if (["live-question", "async-question", "approval"].includes(outcome)) {

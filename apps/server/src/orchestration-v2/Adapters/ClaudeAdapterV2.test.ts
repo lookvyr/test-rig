@@ -8067,6 +8067,14 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         // The backgrounded subagent ends idle; its wake names it.
         yield* Queue.offer(harness.sdkMessages, ended("00000000-0000-4000-8000-000000000903"));
         yield* awaitUntil(() => harness.continuationRequests.length === 1, "subagent wake");
+        const wakeHeld = () =>
+          providerThreadRosterEvents(harness.events)
+            .at(-1)
+            ?.providerThread.pendingBackgroundTasks?.some(
+              (task) => task.kind === "background_task" && task.taskId === taskId,
+            );
+        while (!wakeHeld()) yield* Queue.take(harness.providerThreadReceipts);
+        assert.isTrue(wakeHeld());
         yield* Queue.offer(harness.sdkMessages, result("00000000-0000-4000-8000-000000000904"));
         yield* harness.runtime.startTurn(
           makeClaudeTestTurnInput({
@@ -8082,6 +8090,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           }),
         );
         yield* awaitUntil(() => harness.terminalEvents().length === 2, "wake terminal");
+
+        assert.isFalse(wakeHeld());
 
         // A later turn re-runs it in the foreground and starts a background command.
         yield* userTurn("attempt-rerun-3", 3);

@@ -1,3 +1,4 @@
+import { terminalOutputPlainText } from "@t3tools/shared/terminalOutput";
 import { revertCodexThread } from "../../provider/CodexThreadRevert.ts";
 import { historyResponseItems } from "../ContextHandoffBudget.ts";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
@@ -1147,6 +1148,7 @@ function codexErrorInfoCode(value: unknown): string | null {
 
 interface ActiveCodexTurnContext {
   pendingSteers?: Map<string, Extract<ProviderAdapterV2Event, { type: "steer.updated" }>>;
+  hookStopReason?: string;
   latestProviderFailure?: {
     readonly nativeMessage: string;
     readonly failure: OrchestrationV2ProviderFailure;
@@ -4248,6 +4250,22 @@ export function makeCodexAdapterV2(adapterOptions: CodexAdapterV2Options): Provi
           return updateSubagentModel(payload.threadId, payload.toModel);
         });
 
+        yield* client.handleServerNotification("hook/completed", (payload) =>
+          Effect.gen(function* () {
+            if (payload.turnId == null || payload.run.status !== "stopped") return;
+            const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
+            if (context?.providerThread.nativeThreadRef?.nativeId !== payload.threadId) return;
+            const reason = payload.run.entries
+              .filter((entry) => entry.kind === "stop")
+              .map((entry) => terminalOutputPlainText(entry.text).trim())
+              .filter(Boolean)
+              .join("\n");
+            if (!reason) return;
+            const source = payload.run.source === undefined ? "" : ` (${payload.run.source})`;
+            context.hookStopReason = `${payload.run.eventName} hook${source}: ${reason}`;
+          }),
+        );
+
         yield* client.handleServerNotification("turn/started", (payload) =>
           Effect.gen(function* () {
             const context = (yield* Ref.get(activeTurns)).get(payload.turn.id);
@@ -5533,6 +5551,9 @@ export function makeCodexAdapterV2(adapterOptions: CodexAdapterV2Options): Provi
               providerTurnId: input.context.providerTurnId,
               runOrdinal: input.context.input.runOrdinal,
               status: terminalStatus,
+              ...(input.context.hookStopReason === undefined
+                ? {}
+                : { reason: input.context.hookStopReason }),
               failure: null,
               threadDisposition: "reusable",
             };

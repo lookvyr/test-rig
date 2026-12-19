@@ -4260,6 +4260,29 @@ export function makeClaudeAdapterV2(
             taskId,
           );
 
+        // A finished background subagent has one last piece of work until
+        // the continuation actually consumes its notice. Keep the wait on
+        // the owning provider thread even across intervening user turns.
+        const owedSubagentWakes = Effect.fnUntraced(function* (nativeThreadId: string) {
+          const tasks = new Map<string, OrchestrationV2PendingBackgroundTask>();
+          if ((yield* Ref.get(requestedContinuations)).has(nativeThreadId)) {
+            const registered = yield* Ref.get(sessionSubagentsByTaskId);
+            for (const entry of (yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages ?? []) {
+              if (entry.type !== "system" || entry.subtype !== "task_notification") continue;
+              const child = registered.get(entry.task_id)?.task;
+              if (child === undefined || (yield* isNestedSubagentTask(entry.task_id))) continue;
+              tasks.set(entry.task_id, {
+                taskId: entry.task_id,
+                // The subagent itself ended. Only the wake is still pending.
+                kind: "background_task",
+                ...(child.runId == null ? {} : { runId: child.runId }),
+                ...(child.title ? { description: child.title } : {}),
+              });
+            }
+          }
+          return [...tasks.values()];
+        });
+
         const emitProviderThreadRoster = Effect.fnUntraced(function* (input: {
           readonly nativeThreadId: string;
           readonly providerThread: OrchestrationV2ProviderThread;
@@ -4277,7 +4300,10 @@ export function makeClaudeAdapterV2(
             ...input.providerThread,
             providerSessionId: session.id,
             ...(input.status === undefined ? {} : { status: input.status }),
-            pendingBackgroundTasks: claudePendingBackgroundTasksFromRoster(roster, waits),
+            pendingBackgroundTasks: [
+              ...claudePendingBackgroundTasksFromRoster(roster, waits),
+              ...(yield* owedSubagentWakes(input.nativeThreadId)),
+            ],
             ...(goalsByNativeThread.has(input.nativeThreadId)
               ? { goal: goalsByNativeThread.get(input.nativeThreadId) ?? null }
               : {}),
@@ -6579,7 +6605,12 @@ export function makeClaudeAdapterV2(
                     input.context.input.providerThread.firstRunOrdinal ??
                     input.context.input.runOrdinal,
                   lastRunOrdinal: input.context.input.runOrdinal,
-                  pendingBackgroundTasks: claudePendingBackgroundTasksFromRoster(roster, waits),
+                  pendingBackgroundTasks: [
+                    ...claudePendingBackgroundTasksFromRoster(roster, waits),
+                    ...(nativeThreadId !== null && input.status === "completed"
+                      ? yield* owedSubagentWakes(nativeThreadId)
+                      : []),
+                  ],
                   status: input.status === "completed" ? "active" : "idle",
                   updatedAt: input.completedAt,
                 };
@@ -6881,6 +6912,8 @@ export function makeClaudeAdapterV2(
             updated.add(wakeInput.nativeThreadId);
             return [true, updated] as const;
           });
+          if (isPendingSubagentNotification)
+            yield* emitRosterUpdate(wakeInput.nativeThreadId, null);
           if (!shouldOffer) {
             return;
           }
@@ -9311,6 +9344,14 @@ export function makeClaudeAdapterV2(
               updated.delete(nativeThreadId);
               return updated;
             });
+            const subagents = yield* Ref.get(sessionSubagentsByTaskId);
+            if (
+              (yield* Ref.get(lastProviderThreadByNativeThread))
+                .get(nativeThreadId)
+                ?.pendingBackgroundTasks?.some((task) => subagents.has(task.taskId))
+            ) {
+              yield* emitRosterUpdate(nativeThreadId, context);
+            }
             if (drained.length === 0) {
               // Spurious continuation (buffer already lost with a recycled
               // session, or a duplicate request): settle immediately instead

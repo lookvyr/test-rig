@@ -149,6 +149,10 @@ import { RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import {
   makeSubagentChildThread,
   subagentResultForRun,
+  delegatedTaskReportRuns,
+  delegatedTaskResultRun,
+  delegatedTaskRuns,
+  SUBAGENT_RESULT_TURN_ITEM_TYPES,
   delegatedTaskProgress,
   delegatedTaskProgressForTask,
   subagentThreadTitle,
@@ -10782,13 +10786,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         return;
       }
-      const taskRuns = childControls.runs.filter((run) => run.delegatedTaskId === options.task.id);
+      const taskRuns = delegatedTaskRuns(childControls, options.task.id);
       const childRun =
         taskRuns.length === 0
           ? options.task.id === forkedFrom.nodeId
             ? options.resultRun
             : undefined
-          : taskRuns.toSorted((a, b) => b.ordinal - a.ordinal)[0];
+          : delegatedTaskResultRun(taskRuns);
       if (childRun === undefined) return;
       const terminalStatus = delegatedTaskTerminalStatus(childRun.status);
       if (terminalStatus === null) {
@@ -10849,7 +10853,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       if (
         taskRuns.length > 0 &&
-        delegatedTaskProgressForTask(childControls, options.task.id).state !== "result_available"
+        delegatedTaskProgressForTask(childControls, options.task.id, { unsettled: true }).state !==
+          "result_available"
       )
         return;
       if (
@@ -10861,19 +10866,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       )
         return;
 
+      const reportRuns = delegatedTaskReportRuns(childControls, childRun);
+      const resultRunIds = [childRun.id, ...reportRuns.map((run) => run.id)];
       const childResult = yield* projectionStore.getThreadRecords(
         childThreadId,
         ["messages", "turnItems"],
         {
           messageRoles: ["assistant"],
-          messageRunIds: [childRun.id],
-          turnItemRunId: childRun.id,
-          turnItemTypes: ["assistant_message", "error"],
+          messageRunIds: resultRunIds,
+          turnItemRunIds: resultRunIds,
+          turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
         },
       );
       const childProjection = {
         ...childControls,
-        messages: childResult.messages,
+        messages: [...childControls.messages, ...childResult.messages],
         turnItems: childResult.turnItems,
       };
       const parentThreadId = childControls.thread.lineage.parentThreadId;
@@ -11193,7 +11200,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         childControls.thread.forkedFrom?.type !== "node"
       )
         return;
-      const progress = delegatedTaskProgress(childControls);
+      const progress = delegatedTaskProgress(childControls, { unsettled: true });
       const parent = yield* projectionStore.getThreadRecords(parentThreadId, [
         "subagents",
         "contextTransfers",
@@ -12514,12 +12521,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         { messageRoles: ["user"] },
       );
       if (taskId !== undefined) {
-        const progress = delegatedTaskProgressForTask(child, taskId);
+        const progress = delegatedTaskProgressForTask(child, taskId, { unsettled: true });
         if (progress.state !== "result_available" || progress.resultRun === undefined) return true;
-        const runs = child.runs.filter((run) => run.delegatedTaskId === taskId);
+        const runs = delegatedTaskRuns(child, taskId);
         return yield* childAwaitsRestartContinuation(runs, progress.resultRun);
       }
-      const progress = delegatedTaskProgress(child);
+      const progress = delegatedTaskProgress(child, { unsettled: true });
       // A caller's older read saw a result; newer work since then means it is not final.
       if (progress.state !== "result_available") return true;
       if (progress.resultRun === undefined) return false;

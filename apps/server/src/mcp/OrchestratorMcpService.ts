@@ -107,8 +107,12 @@ import * as Stream from "effect/Stream";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   subagentResultForRun,
-  delegatedTaskProgress,
+  delegatedTaskReportRuns,
+  delegatedTaskResultRun,
+  delegatedTaskRuns,
   delegatedTaskProgressForTask,
+  monitorUpdateRunIds,
+  SUBAGENT_RESULT_TURN_ITEM_TYPES,
 } from "../orchestration-v2/SubagentProjection.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -636,17 +640,34 @@ function pageIncludesTerminalTaskResult(input: {
 function latestTerminalResultRun(
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs">,
   delegatedRun: OrchestrationV2Run | undefined,
+  awaitingContinuationRun: OrchestrationV2Run | undefined,
 ): OrchestrationV2Run | undefined {
-  const monitorRunIds = new Set(
-    projection.messages
-      .filter((message) => message.notification?.source.kind === "monitor")
-      .map((message) => message.runId),
-  );
+  const monitorRunIds = monitorUpdateRunIds(projection.messages, projection.runs);
+  // A restart-cut run, and each cut run before it in the chain, has no outcome while a
+  // continuation is pending, live, or ran to a result.
+  const runsById = new Map(projection.runs.map((run) => [run.id, run]));
+  const supersededRunIds = new Set<RunId>();
+  const supersede = (runId: RunId | undefined) => {
+    let id = runId;
+    while (id !== undefined && !supersededRunIds.has(id)) {
+      supersededRunIds.add(id);
+      id = runsById.get(id)?.restartContinuationOfRunId;
+    }
+  };
+  supersede(awaitingContinuationRun?.id);
+  for (const run of projection.runs) {
+    if (
+      !ThreadManagementService.isTerminalRunStatus(run.status) ||
+      (run.status !== "rolled_back" && run.startedAt !== null)
+    )
+      supersede(run.restartContinuationOfRunId);
+  }
   return projection.runs
     .filter(
       (run) =>
         ThreadManagementService.isTerminalRunStatus(run.status) &&
         !monitorRunIds.has(run.id) &&
+        !supersededRunIds.has(run.id) &&
         run.status !== "rolled_back" &&
         (run.id === delegatedRun?.id || run.startedAt !== null),
     )
@@ -1562,7 +1583,7 @@ const make = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* requireCapability(scope);
       const parentProjection = yield* threadManagement
-        .getThreadRecords(scope.threadId, ["subagents", "contextTransfers"], {
+        .getThreadRecords(scope.threadId, ["runs", "subagents", "contextTransfers"], {
           subagentIds: [taskId],
         })
         .pipe(Effect.mapError(threadManagementFailure));
@@ -1594,39 +1615,25 @@ const make = Effect.gen(function* () {
         )
         .pipe(Effect.mapError(threadManagementFailure));
       const childRun = delegatedTaskRun(childControls, task);
-      const terminalRun = latestTerminalResultRun(childControls, childRun);
-      const progress = delegatedTaskProgress(childControls);
+      const progress = delegatedTaskProgressForTask(childControls, task.id, {
+        unsettled: task.result === null,
+      });
       const taskResultRun =
         childRun?.delegatedTaskId === task.id
-          ? childControls.runs
-              .filter((run) => run.delegatedTaskId === task.id)
-              .toSorted((a, b) => b.ordinal - a.ordinal)[0]
+          ? delegatedTaskResultRun(delegatedTaskRuns(childControls, task.id))
           : progress.resultRun;
-      const taskWorkState = delegatedTaskProgressForTask(childControls, task.id).state;
-      const resultRunIds = [
-        ...new Set(
-          [taskResultRun?.id, terminalRun?.id].filter((id): id is RunId => id !== undefined),
-        ),
-      ];
-      const resultRecords = yield* threadManagement
-        .getThreadRecords(task.childThreadId, ["messages", "turnItems"], {
-          messageRoles: ["assistant"],
-          messageRunIds: resultRunIds,
-          turnItemRunIds: resultRunIds,
-          turnItemTypes: ["assistant_message", "error"],
-        })
-        .pipe(Effect.mapError(threadManagementFailure));
-      const childProjection = {
-        ...childControls,
-        messages: [...childControls.messages, ...resultRecords.messages],
-        turnItems: resultRecords.turnItems,
-      };
+      const taskWorkState = progress.state;
       const heldForRestart =
         task.result === null &&
         taskWorkState === "result_available" &&
         (yield* threadManagement
           .delegatedTaskResultPending(task.childThreadId, childRun?.delegatedTaskId)
           .pipe(Effect.mapError(threadManagementFailure)));
+      const terminalRun = latestTerminalResultRun(
+        childControls,
+        childRun,
+        heldForRestart ? taskResultRun : undefined,
+      );
       const workState =
         task.result !== null ? "result_available" : heldForRestart ? "working" : taskWorkState;
       const status =
@@ -1645,12 +1652,50 @@ const make = Effect.gen(function* () {
                 taskStatusForRun(taskResultRun ?? childRun) === "starting"
               ? taskStatusForRun(taskResultRun ?? childRun)
               : "running";
-      const derivedResult =
-        task.result !== null
-          ? task.result
-          : taskResultRun !== undefined && isTerminalTaskStatus(status)
-            ? subagentResultForRun(childProjection, taskResultRun).text
-            : null;
+      // Fetch assistant transcript records only when deriving an unstored result or a distinct follow-up summary.
+      const summaryRun =
+        task.result === null && isTerminalTaskStatus(status) ? taskResultRun : undefined;
+      const latestSummaryRun =
+        canExposeTaskRunResult(terminalRun) &&
+        terminalRun.id !== childRun?.id &&
+        terminalRun.id !== summaryRun?.id
+          ? terminalRun
+          : undefined;
+      const runsNeedingText = [summaryRun, latestSummaryRun].filter(
+        (run): run is OrchestrationV2Run => run !== undefined,
+      );
+      // Only the task's own result looks back for its report, and only among its own runs.
+      const reportRuns =
+        task.result === null &&
+        taskResultRun !== undefined &&
+        runsNeedingText.some((run) => run.id === taskResultRun.id)
+          ? delegatedTaskReportRuns(childControls, taskResultRun)
+          : [];
+      const resultRunIds = [...new Set([...runsNeedingText, ...reportRuns].map((run) => run.id))];
+      const resultRecords =
+        resultRunIds.length === 0
+          ? { messages: [], turnItems: [] }
+          : yield* threadManagement
+              .getThreadRecords(task.childThreadId, ["messages", "turnItems"], {
+                messageRoles: ["assistant"],
+                messageRunIds: resultRunIds,
+                turnItemRunIds: resultRunIds,
+                turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
+              })
+              .pipe(Effect.mapError(threadManagementFailure));
+      const resultText = (run: OrchestrationV2Run) =>
+        subagentResultForRun(
+          {
+            providerTurns: childControls.providerTurns,
+            messages: [...childControls.messages, ...resultRecords.messages],
+            turnItems: resultRecords.turnItems,
+            runs: run.id === taskResultRun?.id ? reportRuns : [],
+          },
+          run,
+        ).text;
+      const derivedResult = summaryRun === undefined ? task.result : resultText(summaryRun);
+      const latestTerminalSummary =
+        latestSummaryRun === undefined ? null : resultText(latestSummaryRun);
       const resultTransfers = parentProjection.contextTransfers.filter(
         (transfer) =>
           transfer.type === "subagent_result" &&
@@ -1665,7 +1710,7 @@ const make = Effect.gen(function* () {
               ? resultTransfers.find((transfer) => transfer.sourcePoint.runId === undefined)
               : undefined) ??
             null);
-      const resultTransfer = taskResultTransfer(parentProjection, childProjection, task) ?? null;
+      const resultTransfer = taskResultTransfer(parentProjection, childControls, task) ?? null;
       const terminalStatus = terminalRun === undefined ? null : taskStatusForRun(terminalRun);
       const activeChildRun = ThreadManagementService.latestActiveRun(childControls);
       const taskOwnsActiveRun =
@@ -1702,7 +1747,7 @@ const make = Effect.gen(function* () {
         childNodeId: task.id,
         status,
         workState,
-        hasPendingChildRuns: hasPendingChildRuns(childProjection, childRun),
+        hasPendingChildRuns: hasPendingChildRuns(childControls, childRun),
         providerInstanceId: modelSelection?.instanceId ?? task.providerInstanceId,
         runtimeMode: childControls.thread.runtimeMode,
         interactionMode: childControls.thread.interactionMode,
@@ -1714,12 +1759,12 @@ const make = Effect.gen(function* () {
         latestTerminalRunId: terminalRun?.id ?? null,
         latestTerminalStatus:
           terminalStatus !== null && isTerminalTaskStatus(terminalStatus) ? terminalStatus : null,
-        latestTerminalSummary: canExposeTaskRunResult(terminalRun)
-          ? terminalRun.id === childRun?.id
-            ? derivedResult
-            : subagentResultForRun(childProjection, terminalRun).text
-          : null,
-        latestTerminalResultContextTransferId: resultTransferForRun(terminalRun)?.id ?? null,
+        latestTerminalSummary:
+          latestTerminalSummary === derivedResult ? null : latestTerminalSummary,
+        latestTerminalResultContextTransferId:
+          resultTransferForRun(terminalRun)?.id === resultTransfer?.id
+            ? null
+            : (resultTransferForRun(terminalRun)?.id ?? null),
         hasPendingQuestion,
         pendingApproval:
           isTerminalTaskStatus(status) || task.completionDelivery?.state === "disposed"
@@ -1786,11 +1831,20 @@ const make = Effect.gen(function* () {
       // One stream per event type, so transcript events never fill a buffer.
       return yield* Stream.mergeAll(
         TASK_WAKE_EVENTS.map(({ thread, eventType }) =>
-          threadManagement.streamStoredEventsFrom({
-            threadId: thread === "parent" ? scope.threadId : initial.childThreadId,
-            afterSequence,
-            eventType,
-          }),
+          threadManagement
+            .streamStoredEventsFrom({
+              threadId: thread === "parent" ? scope.threadId : initial.childThreadId,
+              afterSequence,
+              eventType,
+            })
+            .pipe(
+              Stream.filter(
+                ({ event }) =>
+                  thread === "child" ||
+                  event.type !== "subagent.updated" ||
+                  event.payload.id === taskId,
+              ),
+            ),
         ),
         { concurrency: "unbounded" },
       ).pipe(
@@ -2959,13 +3013,17 @@ const make = Effect.gen(function* () {
         for (const task of (input.textOffset ?? 0) === 0 ? tasks : []) {
           const transfer = taskResultTransfer(parent, target, task);
           const resultRunId = transfer?.sourcePoint.runId ?? delegatedTaskRun(target, task)?.id;
-          const resultRunIds = resultRunId === undefined ? [] : [resultRunId];
+          const run = target.runs.find((candidate) => candidate.id === resultRunId);
+          const resultRunIds =
+            run === undefined
+              ? []
+              : [run.id, ...delegatedTaskReportRuns(target, run).map((prior) => prior.id)];
           const resultRecords = yield* threadManagement
             .getThreadRecords(target.thread.id, ["messages", "turnItems"], {
               messageRoles: ["assistant"],
               messageRunIds: resultRunIds,
               turnItemRunIds: resultRunIds,
-              turnItemTypes: ["assistant_message", "error"],
+              turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
             })
             .pipe(Effect.mapError(threadManagementFailure));
           if (
@@ -2973,7 +3031,11 @@ const make = Effect.gen(function* () {
               parent,
               page,
               task,
-              target: { ...target, ...resultRecords },
+              target: {
+                ...target,
+                ...resultRecords,
+                messages: [...target.messages, ...resultRecords.messages],
+              },
               maxChars,
             })
           ) {

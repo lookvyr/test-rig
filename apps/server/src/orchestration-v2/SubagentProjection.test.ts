@@ -356,3 +356,113 @@ it("scopes follow-up descendants while retaining native work across later provid
     "waiting_for_children",
   );
 });
+
+it("keeps reports across silent completions but stops at another task or a failure", () => {
+  const { projection, run } = taskFixture();
+  const original = { ...run, delegatedTaskId: NodeId.make("review") };
+  const followUp = { ...original, id: RunId.make("follow-up"), ordinal: 2 };
+  const artifacts = makeSubagentConversationArtifacts({
+    messageId: MessageId.make("report"),
+    turnItemId: TurnItemId.make("item:report"),
+    threadId: parentThreadId,
+    rootNodeId: NodeId.make("root"),
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    role: "assistant",
+    text: "Checkout fails after a retry.",
+    ordinal: 2,
+    now: childCreatedAt,
+  });
+  if (artifacts.turnItem.type !== "assistant_message") throw new Error("Expected assistant item");
+  const item = { ...artifacts.turnItem, runId: original.id };
+  const records = {
+    ...projection,
+    runs: [original, followUp],
+    turnItems: [item],
+    messages: [
+      {
+        ...artifacts.message,
+        id: MessageId.make("earlier"),
+        runId: original.id,
+        text: "Starting.",
+      },
+      { ...artifacts.message, runId: original.id },
+    ],
+  };
+  assert.equal(subagentResultForRun(records, followUp).text, item.text);
+  assert.equal(
+    subagentResultForRun(records, { ...followUp, delegatedTaskId: NodeId.make("second-task") })
+      .text,
+    "Child task completed without an assistant result.",
+  );
+  assert.equal(
+    subagentResultForRun(
+      { ...records, runs: [{ ...original, status: "failed" }, followUp] },
+      followUp,
+    ).messageId,
+    null,
+  );
+  const result = subagentResultForRun(
+    {
+      ...records,
+      turnItems: [
+        item,
+        {
+          ...item,
+          type: "error",
+          ordinal: 3,
+          failure: {
+            class: "unknown",
+            message: "Provider disconnected.",
+            code: null,
+            retryable: false,
+          },
+        },
+      ],
+    },
+    { ...original, status: "failed" },
+  );
+  assert.include(result.text, "Provider disconnected.");
+  assert.include(result.text, item.text);
+});
+
+it("holds a delegated result for a held user request and a running monitor update", () => {
+  const { projection, run } = taskFixture();
+  const queued = {
+    ...run,
+    id: RunId.make("held"),
+    ordinal: 2,
+    status: "queued" as const,
+    queueHeld: true,
+    startedAt: null,
+  };
+  const input = {
+    ...projection,
+    runs: [run, queued],
+    messages: [{ runId: queued.id, createdBy: "user" as const }],
+  };
+  assert.isTrue(delegatedTaskProgress(input).onlyAwaitsUserRun);
+  assert.equal(delegatedTaskProgress(input).state, "working");
+  const monitor = { ...queued, status: "running" as const, startedAt: childCreatedAt };
+  const notice = {
+    runId: monitor.id,
+    createdBy: "system" as const,
+    notification: {
+      source: { kind: "monitor" as const },
+      outcome: "updated" as const,
+      summary: "Build running",
+    },
+  };
+  assert.equal(
+    delegatedTaskProgress({ ...projection, runs: [run, monitor], messages: [notice] }).state,
+    "working",
+  );
+  const ended = {
+    ...projection,
+    runs: [run, { ...monitor, status: "completed" as const }],
+    messages: [notice],
+  };
+  assert.equal(delegatedTaskProgress(ended).resultRun?.id, run.id);
+  assert.equal(delegatedTaskProgress(ended, { unsettled: true }).resultRun?.id, monitor.id);
+});

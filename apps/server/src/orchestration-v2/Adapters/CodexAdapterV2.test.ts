@@ -2046,6 +2046,75 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       };
     });
 
+  it.effect("a stopped Codex hook reports its reason only for the matching turn", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const scenario = "codex-stopped-hook";
+        const nativeThreadId = `native-${scenario}`;
+        const nativeTurnId = `turn-${scenario}`;
+        const transcript = makeCodexReplayTranscript({
+          scenario,
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Run checks." }),
+            ...[nativeTurnId, "other-turn"].map((turnId) => ({
+              type: "emit_inbound" as const,
+              label: "hook/completed",
+              frame: {
+                method: "hook/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId,
+                  run: {
+                    id: "checkpoint-hook",
+                    eventName: "preCompact",
+                    source: "project",
+                    sourcePath: "/workspace/.codex/hooks.json",
+                    scope: "turn",
+                    executionMode: "sync",
+                    handlerType: "command",
+                    displayOrder: 1,
+                    startedAt: 1_782_622_440,
+                    status: "stopped",
+                    entries: [
+                      { kind: "warning", text: "other" },
+                      { kind: "stop", text: `Checkpoint needed for ${turnId}` },
+                    ],
+                  },
+                },
+              },
+            })),
+            {
+              type: "emit_inbound",
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript);
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-hook"),
+            text: "Run checks.",
+          }),
+        );
+        yield* harness.firstTerminal;
+        assert.deepInclude(harness.terminalEvents()[0], {
+          status: "completed",
+          reason: `preCompact hook (project): Checkpoint needed for ${nativeTurnId}`,
+        });
+      }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
+    ),
+  );
+
   it.effect("delivers command output directly while the durable event consumer is blocked", () =>
     Effect.scoped(
       Effect.gen(function* () {
