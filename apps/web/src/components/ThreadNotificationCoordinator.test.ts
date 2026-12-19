@@ -210,7 +210,7 @@ describe("live thread notifications", () => {
   it("routes an agent question to the visible parent and suppresses repeats", () => {
     client.inApp = true;
     const { emit } = harness();
-    const parent = row();
+    const parent = row({ ...done, latestRunRequestedAt: at });
     const child = row({
       id: "subagent",
       lineage: {
@@ -367,5 +367,84 @@ describe("live thread notifications", () => {
     emit([row({ ...done, pendingBackgroundTasks })]);
     expect(client.show).toHaveBeenCalledOnce();
     expect(client.show).toHaveBeenCalledWith(expect.objectContaining({ title: "Input needed" }));
+  });
+
+  it("gives a live or waking parent the chance to answer a child question", () => {
+    client.inApp = true;
+    const { emit } = harness();
+    const child = row({
+      id: "child",
+      lineage: { relationshipToParent: "subagent", parentThreadId: threadId },
+      pendingRuntimeRequest: { ...requests, kind: "user_input" },
+    });
+    const before = row({ ...done, latestRunRequestedAt: DateTime.subtract(at, { seconds: 1 }) });
+    emit([before]);
+    emit([before, child]);
+    emit([row({ latestRunRequestedAt: at }), child]);
+    expect(client.show).not.toHaveBeenCalled();
+    emit([row({ ...done, latestRunRequestedAt: at }), child]);
+    expect(client.show).toHaveBeenCalledWith(expect.objectContaining({ title: "Input needed" }));
+  });
+  it("routes a nested child approval to the visible fork even while it works", () => {
+    client.inApp = true;
+    const { emit } = harness();
+    const parent = row({
+      lineage: { rootThreadId: "root", parentThreadId: "root", relationshipToParent: "fork" },
+    });
+    const child = row({
+      id: "child",
+      lineage: { rootThreadId: "root", relationshipToParent: "subagent", parentThreadId: threadId },
+    });
+    const nested = row({
+      id: "nested",
+      lineage: { rootThreadId: "root", relationshipToParent: "subagent", parentThreadId: "child" },
+      pendingRuntimeRequest: requests,
+    });
+    emit([parent, child]);
+    emit([parent, child, nested]);
+    expect(client.show).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Approval needed", description: parent.title }),
+    );
+  });
+  it("surfaces a side chat question and a delegated action even with a busy parent", () => {
+    client.inApp = true;
+    const { emit } = harness();
+    const parent = row();
+    const side = row({
+      id: "side",
+      lineage: { sideChat: true, parentThreadId: threadId },
+      pendingRuntimeRequest: { ...requests, kind: "user_input" },
+    });
+    const action = row({
+      id: "action",
+      lineage: { relationshipToParent: "subagent", parentThreadId: threadId },
+      pendingBackgroundTasks: [{ taskId: "auth", kind: "background_task", needsUserAction: true }],
+    });
+    emit([parent]);
+    emit([parent, side]);
+    emit([parent, action]);
+    expect(client.show).toHaveBeenCalledTimes(2);
+    expect(client.show).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Input needed", description: parent.title }),
+    );
+  });
+  it("drops orphaned approvals from provider-native, completed and cyclic child rows", () => {
+    client.inApp = true;
+    const { emit } = harness();
+    const parent = row();
+    const child = {
+      id: "child",
+      lineage: {
+        rootThreadId: threadId,
+        relationshipToParent: "subagent",
+        parentThreadId: threadId,
+      },
+      pendingRuntimeRequest: requests,
+    };
+    emit([parent]);
+    emit([parent, row({ ...child, creationSource: "provider" })]);
+    emit([parent, row({ ...child, ...done })]);
+    emit([parent, row({ ...child, lineage: { ...child.lineage, parentThreadId: "child" } })]);
+    expect(client.show).not.toHaveBeenCalled();
   });
 });

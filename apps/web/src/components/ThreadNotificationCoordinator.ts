@@ -4,12 +4,14 @@ import { presentThreadShell } from "@t3tools/client-runtime/state/models";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import {
   isListedThreadLineage,
+  isProviderNativeSubagentThread,
   type EnvironmentId,
   type OrchestrationV2ThreadShell,
   type ThreadId,
 } from "@t3tools/contracts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { AnyRouter } from "@tanstack/react-router";
+import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import type { AtomRegistry } from "effect/unstable/reactivity";
 
@@ -42,7 +44,10 @@ import {
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
 
-type Request = OrchestrationV2ThreadShell["pendingRuntimeRequest"];
+type Request = {
+  readonly kind: NonNullable<OrchestrationV2ThreadShell["pendingRuntimeRequest"]>["kind"];
+  readonly id: string;
+} | null;
 type Status = "approval" | "input" | "plan" | "failed" | "limited" | "completed";
 const TITLES: Record<Status, string> = {
   approval: "Approval needed",
@@ -59,6 +64,81 @@ interface ObservedThread extends ThreadNotificationObservation {
   readonly status: Status | null;
   readonly visitedAt: number;
   readonly snoozed: boolean;
+}
+
+const isLive = (thread: OrchestrationV2ThreadShell) =>
+  thread.activityRunStatus !== undefined
+    ? thread.activityRunStatus !== null
+    : ["preparing", "starting", "running", "waiting"].includes(thread.status);
+
+const pendingAction = (thread: OrchestrationV2ThreadShell) =>
+  thread.pendingBackgroundTasks?.find(
+    (task) => "needsUserAction" in task && task.needsUserAction === true,
+  );
+
+// The question reactor wakes a delegated child's parent in a later commit. Give it a
+// chance to answer before asking the user. Older clients omit run times.
+function awaitingParent(parent: OrchestrationV2ThreadShell, askedAt: DateTime.Utc) {
+  if (parent.status === "queued") return true;
+  if (parent.latestRunRequestedAt === undefined) return false;
+  const since = DateTime.toEpochMillis(askedAt);
+  if (parent.latestRunRequestedAt && DateTime.toEpochMillis(parent.latestRunRequestedAt) >= since)
+    return false;
+  const stopped = parent.status === "interrupted" || parent.status === "cancelled";
+  return !(
+    stopped &&
+    parent.latestRunCompletedAt &&
+    DateTime.toEpochMillis(parent.latestRunCompletedAt) >= since
+  );
+}
+
+/** Roll hidden children up to the nearest visible parent, including a fork or side chat. */
+function childRequests(rows: ReadonlyArray<OrchestrationV2ThreadShell>) {
+  const requests = new Map<ThreadId, NonNullable<Request>>();
+  let byId: Map<ThreadId, OrchestrationV2ThreadShell> | undefined;
+  for (const row of rows) {
+    if (
+      isListedThreadLineage(row.lineage) ||
+      row.archivedAt ||
+      row.deletedAt ||
+      isProviderNativeSubagentThread(row)
+    )
+      continue;
+    const pending = row.pendingRuntimeRequest;
+    const action = pendingAction(row);
+    const direct = row.lineage.sideChat === true;
+    const request: Request =
+      pending && pending.kind !== "auth_refresh" && (direct || isLive(row))
+        ? pending
+        : action
+          ? { kind: "user_input", id: action.taskId }
+          : null;
+    if (!request) continue;
+    byId ??= new Map(rows.map((thread) => [thread.id, thread]));
+    const question = !direct && !action && pending?.kind === "user_input" ? pending : null;
+    const seen = new Set<ThreadId>([row.id]);
+    let id = row.lineage.parentThreadId;
+    while (id !== null && !seen.has(id)) {
+      const parent = byId.get(id);
+      if (!parent || parent.archivedAt || parent.deletedAt) break;
+      if (
+        question &&
+        (isLive(parent) ||
+          (id === row.lineage.parentThreadId && awaitingParent(parent, question.createdAt)))
+      )
+        break;
+      if (isListedThreadLineage(parent.lineage)) {
+        const current = requests.get(id);
+        // An approval always requires a person, so it comes before an unanswered question.
+        if (!current || (current.kind === "user_input" && request.kind !== "user_input"))
+          requests.set(id, request);
+        break;
+      }
+      seen.add(id);
+      id = parent.lineage.parentThreadId;
+    }
+  }
+  return requests;
 }
 
 function readThread(
@@ -80,9 +160,7 @@ function readThread(
       (task) => task.kind === "monitor" && !task.taskId.startsWith("pull-request-watch:"),
     );
   const waiting = backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks) || monitorWake;
-  const action = thread.pendingBackgroundTasks.find(
-    (task) => "needsUserAction" in task && task.needsUserAction === true,
-  );
+  const action = pendingAction(source);
   const status: Status | null = request
     ? request.kind === "user_input" || request.kind === "auth_refresh"
       ? "input"
@@ -266,18 +344,7 @@ export function startThreadNotifications(registry: AtomRegistry.AtomRegistry, ro
         if (rows === live) return;
         const resumed = live === null;
         live = rows;
-        const children = new Map<ThreadId, Request>();
-        for (const row of rows) {
-          if (
-            row.lineage.relationshipToParent !== "subagent" ||
-            row.pendingRuntimeRequest === null ||
-            row.archivedAt ||
-            row.deletedAt
-          )
-            continue;
-          const parent = row.lineage.rootThreadId;
-          if (!children.has(parent)) children.set(parent, row.pendingRuntimeRequest);
-        }
+        const children = childRequests(rows);
         const next = new Map<ThreadId, ObservedThread>();
         const changed: Array<[ObservedThread | undefined, ObservedThread]> = [];
         const now = Date.now();
@@ -285,7 +352,12 @@ export function startThreadNotifications(registry: AtomRegistry.AtomRegistry, ro
           if (!isListedThreadLineage(row.lineage) || row.deletedAt !== null) continue;
           const prior = previous.get(row.id);
           const childRequest = children.get(row.id) ?? null;
-          if (!resumed && prior?.source === row && prior.childRequest === childRequest) {
+          if (
+            !resumed &&
+            prior?.source === row &&
+            prior.childRequest?.id === childRequest?.id &&
+            prior.childRequest?.kind === childRequest?.kind
+          ) {
             next.set(row.id, prior);
             continue;
           }
