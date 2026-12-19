@@ -16,6 +16,16 @@ import {
 } from "./KeybindingsSettings.logic";
 
 describe("KeybindingsSettings.logic", () => {
+  it("offers custom thread commands without assigning default keys", () => {
+    const options = buildKeybindingCommandOptions(DEFAULT_RESOLVED_KEYBINDINGS);
+    for (const command of ["thread.toggleRead", "thread.regenerateTitle"] as const) {
+      expect(options).toContain(command);
+      expect(DEFAULT_RESOLVED_KEYBINDINGS.some((entry) => entry.command === command)).toBe(false);
+    }
+    expect(commandLabel("thread.toggleRead")).toBe("Thread: Toggle Read/Unread");
+    expect(commandLabel("thread.regenerateTitle")).toBe("Thread: Regenerate Title");
+  });
+
   it("builds searchable rows with readable key and when values", () => {
     const rows = buildKeybindingRows(
       [

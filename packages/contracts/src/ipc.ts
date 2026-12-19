@@ -102,6 +102,8 @@ import type {
 export interface ContextMenuItem<T extends string = string> {
   separatorBefore?: boolean;
   checked?: boolean;
+  /** Secondary display text, e.g. a keyboard shortcut. Never registers an accelerator. */
+  detail?: string;
   id: T;
   label: string;
   destructive?: boolean;
@@ -116,6 +118,9 @@ export interface ContextMenuItem<T extends string = string> {
 export interface ContextMenuItemSchemaType {
   readonly id: string;
   readonly label: string;
+  readonly detail?: string;
+  readonly separatorBefore?: boolean;
+  readonly checked?: boolean;
   readonly destructive?: boolean;
   readonly disabled?: boolean;
   readonly header?: boolean;
@@ -126,6 +131,9 @@ export interface ContextMenuItemSchemaType {
 export const ContextMenuItemSchema: Schema.Codec<ContextMenuItemSchemaType> = Schema.Struct({
   id: Schema.String,
   label: Schema.String,
+  detail: Schema.optionalKey(Schema.String),
+  separatorBefore: Schema.optionalKey(Schema.Boolean),
+  checked: Schema.optionalKey(Schema.Boolean),
   destructive: Schema.optionalKey(Schema.Boolean),
   disabled: Schema.optionalKey(Schema.Boolean),
   header: Schema.optionalKey(Schema.Boolean),

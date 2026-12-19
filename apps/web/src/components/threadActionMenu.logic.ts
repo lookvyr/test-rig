@@ -1,12 +1,13 @@
-import type { ContextMenuItem } from "@t3tools/contracts";
+import type { ContextMenuItem, KeybindingCommand } from "@t3tools/contracts";
+import {
+  threadRuntimeIsActive,
+  type EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/models";
 import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 
-/**
- * Ids for the per-thread action menu. Snooze presets are dispatched as
- * `snooze:<presetId>` so the union stays closed while the preset list
- * remains data-driven.
- */
 export type ThreadActionMenuId =
+  | "find"
+  | "project-settings"
   | "new-thread-on-branch"
   | "pin"
   | "unpin"
@@ -21,125 +22,263 @@ export type ThreadActionMenuId =
   | "rename"
   | "regenerate-title"
   | "mark-unread"
+  | "mark-read"
   | "link-pr"
+  | "copy"
+  | "copy-thread-id"
   | "copy-path"
   | "copy-branch"
   | "archive"
   | "delete";
 
-export interface ThreadActionMenuState {
-  readonly branch: string | null;
+export const THREAD_ACTION_SHORTCUTS: Partial<Record<ThreadActionMenuId, KeybindingCommand>> = {
+  find: "thread.find",
+  pin: "thread.pin",
+  unpin: "thread.pin",
+  settle: "thread.settle",
+  unsettle: "thread.settle",
+  "regenerate-title": "thread.regenerateTitle",
+  "mark-read": "thread.toggleRead",
+  "mark-unread": "thread.toggleRead",
+};
+
+export interface ThreadActionState {
+  readonly canOperate: boolean;
   readonly isPinned: boolean;
   readonly isSettled: boolean;
-  readonly autoSettleEnabled: boolean;
+  readonly canSettleNow: boolean;
   readonly isSnoozed: boolean;
   readonly canSnoozeNow: boolean;
   readonly isRegeneratingTitle: boolean;
-  readonly isRunning: boolean;
+  readonly canToggleRead: boolean;
+  readonly isUnread: boolean;
   readonly supports: {
     readonly settlement: boolean;
     readonly autoSettleOptOut: boolean;
     readonly snooze: boolean;
     readonly pinning: boolean;
     readonly titleRegeneration: boolean;
+    readonly github: boolean;
   };
-  readonly snoozePresets: ReadonlyArray<SnoozePreset>;
 }
 
-/**
- * Single source for the per-thread action menu: the sidebar row's right-click
- * menu and the chat header menu both render exactly this list, so labels,
- * ordering, and capability gating cannot drift between the two surfaces.
- */
-export function buildThreadActionMenuItems(
-  state: ThreadActionMenuState,
-): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+export interface ThreadActionMenuState extends ThreadActionState {
+  readonly surface: "sidebar" | "header" | "palette";
+  readonly branch: string | null;
+  readonly hasPath: boolean;
+  readonly canRename: boolean;
+  readonly canOpenProjectSettings: boolean;
+  readonly autoSettleEnabled: boolean;
+  readonly canArchive: boolean;
+  readonly confirmsDelete: boolean;
+  readonly snoozePresets: ReadonlyArray<SnoozePreset>;
+  /** Only the open thread may advertise commands that act on the current route. */
+  readonly shortcutLabel?: (command: KeybindingCommand) => string | null;
+}
+
+type ThreadMenuItem = ContextMenuItem<ThreadActionMenuId>;
+
+/** The local read marker is a watermark relative to the last visible completion. */
+export function canMarkLatestRunUnread(
+  thread: Pick<EnvironmentThreadShell, "latestRun" | "runtime">,
+): boolean {
+  const run = thread.latestRun;
+  return (
+    (run?.status === "completed" || run?.status === "failed") &&
+    run.completedAt != null &&
+    Number.isFinite(Date.parse(run.completedAt)) &&
+    !threadRuntimeIsActive(thread.runtime)
+  );
+}
+
+export function snoozeChildren(presets: ReadonlyArray<SnoozePreset>): ThreadMenuItem[] {
   return [
-    ...(state.branch
-      ? [
-          {
-            id: "new-thread-on-branch" as const,
-            label: `New thread on ${state.branch}`,
+    ...presets.map((preset) => ({
+      id: `snooze:${preset.id}` as const,
+      label: preset.whenLabel ? `${preset.label} (${preset.whenLabel})` : preset.label,
+    })),
+    { id: "snooze:custom", label: "Custom…", separatorBefore: true },
+  ];
+}
+
+/** Use identical permissions, checked states and shortcuts for every single-thread surface. */
+export function buildThreadActionMenuItems(state: ThreadActionMenuState): ThreadMenuItem[] {
+  const compact = state.surface === "sidebar";
+  const groups: ThreadMenuItem[][] = [];
+  const navigation: ThreadMenuItem[] = [];
+  const status: ThreadMenuItem[] = [];
+  const edit: ThreadMenuItem[] = [];
+  const copy: ThreadMenuItem[] = [];
+  const removal: ThreadMenuItem[] = [];
+  groups.push(navigation, status, edit, copy, removal);
+  const locked = !state.canOperate;
+
+  if (!compact) navigation.push({ id: "find", label: "Find in thread", icon: "search" });
+  if (state.supports.pinning) {
+    status.push(
+      state.isPinned
+        ? {
+            id: "unpin",
+            label: compact ? "Unpin" : "Unpin thread",
+            icon: "pin-off",
+            disabled: locked,
+          }
+        : { id: "pin", label: compact ? "Pin" : "Pin thread", icon: "pin", disabled: locked },
+    );
+  }
+  if (state.supports.snooze) {
+    status.push(
+      state.isSnoozed
+        ? {
+            id: "unsnooze",
+            label: compact ? "Wake" : "Wake thread",
+            icon: "clock",
+            disabled: locked,
+          }
+        : {
+            id: "snooze",
+            label: "Snooze",
+            icon: "clock",
+            disabled: locked || !state.canSnoozeNow,
+            children: snoozeChildren(state.snoozePresets),
           },
-        ]
-      : []),
-    ...(state.supports.pinning
-      ? [
-          state.isPinned
-            ? { id: "unpin" as const, label: "Unpin thread" }
-            : { id: "pin" as const, label: "Pin thread" },
-        ]
-      : []),
-    // Both lifecycle actions stay available on pinned threads: settling
-    // clears the pin ("done" beats "keep on top"), and snoozing hides the
-    // card until wake with the pin intact.
-    ...(state.supports.settlement
-      ? [
-          state.isSettled
-            ? { id: "unsettle" as const, label: "Un-settle thread" }
-            : { id: "settle" as const, label: "Settle thread" },
-        ]
-      : []),
-    ...(state.supports.snooze
-      ? [
-          state.isSnoozed
-            ? { id: "unsnooze" as const, label: "Wake thread" }
-            : {
-                id: "snooze" as const,
-                label: "Snooze",
-                disabled: !state.canSnoozeNow,
-                children: [
-                  ...state.snoozePresets.map((preset) => ({
-                    id: `snooze:${preset.id}` as const,
-                    label: `${preset.label} (${preset.whenLabel})`,
-                  })),
-                  { id: "snooze:custom" as const, label: "Custom…", separatorBefore: true },
-                ],
-              },
-        ]
-      : []),
-    { id: "rename", label: "Rename thread" },
-    ...(state.supports.titleRegeneration
-      ? [
-          {
-            id: "regenerate-title" as const,
-            label: state.isRegeneratingTitle ? "Regenerating…" : "Regenerate title",
-            disabled: state.isRegeneratingTitle,
+    );
+  }
+  if (state.supports.settlement) {
+    status.push(
+      state.isSettled
+        ? {
+            id: "unsettle",
+            label: compact ? "Un-settle" : "Un-settle thread",
+            icon: "circle-check",
+            disabled: locked,
+          }
+        : {
+            id: "settle",
+            label: compact ? "Settle" : "Settle thread",
+            icon: "circle-check",
+            disabled: locked || !state.canSettleNow,
           },
-        ]
-      : []),
-    { id: "mark-unread", label: "Mark unread" },
-    ...(state.supports.autoSettleOptOut
-      ? [
-          {
-            id: "auto-settle" as const,
-            label: "Auto-settle behavior",
-            icon: "timer" as const,
-            children: [
-              {
-                id: "auto-settle:enabled" as const,
-                label: "Enabled",
-                checked: state.autoSettleEnabled,
-              },
-              {
-                id: "auto-settle:disabled" as const,
-                label: "Disabled",
-                checked: !state.autoSettleEnabled,
-              },
-            ],
-          },
-        ]
-      : []),
-    { id: "link-pr", label: "Link PR" },
-    { id: "copy-path", label: "Copy path", icon: "copy" },
-    ...(state.branch ? [{ id: "copy-branch" as const, label: "Copy branch", icon: "copy" }] : []),
+    );
+  }
+  if (state.canToggleRead) {
+    status.push(
+      state.isUnread
+        ? { id: "mark-read", label: "Mark read", icon: "mail-open" }
+        : { id: "mark-unread", label: "Mark unread", icon: "mail-open" },
+    );
+  }
+  edit.push({
+    id: "rename",
+    label: compact ? "Rename…" : "Rename thread",
+    icon: "pencil",
+    disabled: locked || !state.canRename,
+  });
+  if (state.supports.titleRegeneration) {
+    edit.push({
+      id: "regenerate-title",
+      label: state.isRegeneratingTitle ? "Regenerating…" : "Regenerate title",
+      icon: "refresh-cw",
+      disabled: locked || state.isRegeneratingTitle,
+    });
+  }
+  if (!compact && state.supports.autoSettleOptOut) {
+    edit.push({
+      id: "auto-settle",
+      label: "Auto-settle behavior",
+      icon: "timer",
+      disabled: locked,
+      children: [
+        { id: "auto-settle:enabled", label: "Follow settings", checked: state.autoSettleEnabled },
+        { id: "auto-settle:disabled", label: "Never", checked: !state.autoSettleEnabled },
+      ],
+    });
+  }
+  if (state.branch) {
+    (compact ? edit : navigation).push({
+      id: "new-thread-on-branch",
+      label: compact ? "New on branch" : `New thread on ${state.branch}`,
+      icon: "message-square-plus",
+      disabled: locked,
+    });
+  }
+  if (state.supports.github)
+    edit.push({ id: "link-pr", label: "Link PR", icon: "git-branch", disabled: locked });
+  const children: ThreadMenuItem[] = [{ id: "copy-thread-id", label: "Thread ID", icon: "hash" }];
+  if (state.branch) children.push({ id: "copy-branch", label: "Branch", icon: "git-branch" });
+  if (state.hasPath) children.push({ id: "copy-path", label: "Path", icon: "folder" });
+  copy.push({ id: "copy", label: "Copy", icon: "copy", children });
+  if (!compact && state.canOpenProjectSettings) {
+    copy.push({
+      id: "project-settings",
+      label: "Project settings",
+      icon: "settings",
+      disabled: locked,
+    });
+  }
+  removal.push(
     {
       id: "archive",
-      label: "Archive thread",
+      label: compact ? "Archive" : "Archive thread",
       icon: "archive",
-      disabled: state.isRunning,
-      separatorBefore: true,
+      disabled: locked || !state.canArchive,
     },
-    { id: "delete", label: "Delete", destructive: true, icon: "trash" },
-  ];
+    {
+      id: "delete",
+      label: state.confirmsDelete ? "Delete…" : "Delete",
+      icon: "trash",
+      destructive: true,
+      disabled: locked,
+    },
+  );
+
+  const result: ThreadMenuItem[] = [];
+  for (const group of groups) {
+    if (result.length > 0 && group[0]) group[0].separatorBefore = true;
+    for (const item of group) {
+      if (compact) delete item.icon;
+      const command = THREAD_ACTION_SHORTCUTS[item.id];
+      const detail = command && state.shortcutLabel?.(command);
+      if (detail) item.detail = detail;
+      result.push(item);
+    }
+  }
+  return result;
+}
+
+/** Never dispatch a leaf under a disabled parent, even from a stale palette submenu. */
+export function hasEnabledThreadAction(
+  items: readonly ThreadMenuItem[],
+  id: ThreadActionMenuId,
+): boolean {
+  return items.some(
+    (item) =>
+      !item.disabled &&
+      !item.header &&
+      (item.children ? hasEnabledThreadAction(item.children, id) : item.id === id),
+  );
+}
+
+/** A selection is a snapshot of scoped keys. Revalidate only those offered at open. */
+export function bulkThreadActionTargets(rows: ReadonlyMap<string, ThreadActionState>) {
+  const settle: string[] = [];
+  const unpin: string[] = [];
+  const markUnread: string[] = [];
+  const regenerate: string[] = [];
+  const remove: string[] = [];
+  let titleSupportedCount = 0;
+  let canSnoozeAll = rows.size > 0;
+  for (const [key, row] of rows) {
+    if (row.canToggleRead && !row.isUnread) markUnread.push(key);
+    if (!row.canOperate || !row.supports.snooze || !row.canSnoozeNow) canSnoozeAll = false;
+    if (!row.canOperate) continue;
+    remove.push(key);
+    if (row.supports.settlement && !row.isSettled && row.canSettleNow) settle.push(key);
+    if (row.supports.pinning && row.isPinned) unpin.push(key);
+    if (row.supports.titleRegeneration) {
+      titleSupportedCount++;
+      if (!row.isRegeneratingTitle) regenerate.push(key);
+    }
+  }
+  return { settle, unpin, markUnread, regenerate, titleSupportedCount, remove, canSnoozeAll };
 }

@@ -42,7 +42,13 @@ it.effect("parses keybinding rules", () =>
     });
     assert.strictEqual(parsedRightPanelToggle.command, "rightPanel.toggle");
 
-    for (const command of ["thread.pin", "thread.settle", "rightPanel.close"] as const) {
+    for (const command of [
+      "thread.pin",
+      "thread.settle",
+      "thread.toggleRead",
+      "thread.regenerateTitle",
+      "rightPanel.close",
+    ] as const) {
       const rule = yield* decode(KeybindingRule, { key: "mod+x", command });
       assert.strictEqual(rule.command, command);
     }

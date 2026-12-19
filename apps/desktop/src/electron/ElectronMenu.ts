@@ -77,6 +77,9 @@ function normalizeContextMenuItems(source: readonly ContextMenuItem[]): ContextM
     const normalizedItem: ContextMenuItem = {
       id: sourceItem.id,
       label: sourceItem.label,
+      ...(typeof sourceItem.detail === "string" ? { detail: sourceItem.detail } : {}),
+      ...(typeof sourceItem.checked === "boolean" ? { checked: sourceItem.checked } : {}),
+      separatorBefore: sourceItem.separatorBefore === true,
       destructive: sourceItem.destructive === true,
       disabled: sourceItem.disabled === true,
     };
@@ -141,17 +144,25 @@ export const make = Effect.gen(function* () {
     complete: (selectedItemId: Option.Option<string>) => void,
   ): Electron.MenuItemConstructorOptions[] => {
     const template: Electron.MenuItemConstructorOptions[] = [];
-    let hasInsertedDestructiveSeparator = false;
+    // Retain the legacy destructive separator on ungrouped menus.
+    let needsDestructiveSeparator = !entries.some((item) => item.separatorBefore);
 
     for (const item of entries) {
-      if (item.destructive && !hasInsertedDestructiveSeparator && template.length > 0) {
+      if (
+        (item.separatorBefore || (item.destructive && needsDestructiveSeparator)) &&
+        template.length > 0
+      ) {
         template.push({ type: "separator" });
-        hasInsertedDestructiveSeparator = true;
+        needsDestructiveSeparator = false;
       }
 
+      // Shortcuts are the renderer's, including user overrides. Native accelerators
+      // would also intercept them when the target thread isn't the current one.
+      const label = item.detail ? `${item.label} (${item.detail})` : item.label;
       const itemOption: Electron.MenuItemConstructorOptions = {
-        label: item.label,
+        label: platform === "darwin" ? label : label.replaceAll("&", "&&"),
         enabled: !item.disabled,
+        ...(typeof item.checked === "boolean" ? { type: "checkbox", checked: item.checked } : {}),
       };
       if (item.children && item.children.length > 0) {
         itemOption.submenu = buildTemplate(item.children, complete);

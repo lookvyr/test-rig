@@ -106,15 +106,39 @@ the parent. Completed agents stay completed when a late completion update arrive
 Side chats do not appear in the sidebar; find them under **Side chats** in thread details.
 See [Side chats](./side-chats.md) for how their context and lifetime work.
 
+## Thread menus
+
+Right-click a row or search result to act on that thread. You can keep reading
+the open conversation while you copy another thread's ID, branch, or workspace
+path from **Copy**. The submenu only shows values the thread has. **New on
+branch** starts a draft on the same branch and reuses the worktree when there
+is one. **Link PR** is available when GitHub is enabled.
+
+Click the open conversation's title for more actions, including **Find in
+thread**, **Auto-settle behavior**, and **Project settings**. You can rename
+the thread from its title or its regular sidebar row. Search results have no
+inline editor.
+
+When several rows are selected, each action shows how many threads it can
+change. **Unpin** acts on pinned threads, **Settle** skips settled threads and
+work that needs to finish, and **Mark unread** requires a finished run. Stops
+and cancellations do not count as unread completions. **Snooze** appears when
+the whole selection can snooze. If Unpin confirmation is on, one prompt covers
+the selected pins.
+
+In a web menu, use Up and Down to move, Home and End to jump to the first or
+last action, and Right to open a submenu. Enter or Space chooses the focused
+item. Left or Escape returns to the parent menu. Escape again closes it.
+
 ## Settle, snooze, and archive
 
 Older settled threads load as you expand the Settled section and choose **Show
 more**. Its count includes threads that have not loaded yet. Search, thread
 mentions, and direct links can still find and open those older conversations.
 
-Use a thread's actions menu from its heading or sidebar row. **Settle thread**
-moves it out of Active; **Un-settle** brings it back. **Auto-settle behavior**
-lets you disable automatic settlement for an individual thread.
+**Settle** moves a thread out of Active. **Un-settle** brings it back. In the
+thread title menu, choose **Auto-settle behavior → Never** to disable automatic
+settlement for this thread or **Follow settings** to restore it.
 
 If you ask an agent to settle its own thread, settlement waits until its current
 turn completes successfully. A failed or interrupted turn leaves the thread active,

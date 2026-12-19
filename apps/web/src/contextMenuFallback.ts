@@ -10,6 +10,10 @@ const ICON_PATHS: Record<string, ReadonlyArray<{ tag: string; attrs: Record<stri
     { tag: "path", attrs: { d: "M10 12h4" } },
   ],
   check: [{ tag: "path", attrs: { d: "M20 6 9 17l-5-5" } }],
+  search: [
+    { tag: "circle", attrs: { cx: "11", cy: "11", r: "8" } },
+    { tag: "path", attrs: { d: "m21 21-4.35-4.35" } },
+  ],
   timer: [
     { tag: "line", attrs: { x1: "10", x2: "14", y1: "2", y2: "2" } },
     { tag: "line", attrs: { x1: "12", x2: "15", y1: "14", y2: "11" } },
@@ -224,6 +228,8 @@ export function showContextMenuFallback<T extends string>(
   items: readonly ContextMenuItem<T>[],
   position?: { x: number; y: number },
 ): Promise<T | null> {
+  // Dismiss first so a replacement inherits the original focus return target.
+  dismissContextMenu();
   return new Promise<T | null>((resolve) => {
     const previouslyFocusedElement =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -231,10 +237,46 @@ export function showContextMenuFallback<T extends string>(
     const submenuTriggerStack: Array<HTMLButtonElement | undefined> = [];
     let isDisposed = false;
     let canDismissFromPointer = false;
+    // While the mouse moves diagonally into an open submenu it may cross
+    // sibling items. Defer their hover until it leaves that triangle or stops.
+    let crossing: {
+      trigger: HTMLButtonElement;
+      submenu: HTMLDivElement;
+      startX: number;
+      startY: number;
+      pending?: () => void;
+    } | null = null;
+    let hoverTimer: ReturnType<typeof setTimeout> | undefined;
+    const finishCrossing = (activate: boolean) => {
+      const pending = crossing?.pending;
+      crossing = null;
+      clearTimeout(hoverTimer);
+      if (activate) pending?.();
+    };
+    const onMouseMove = (event: MouseEvent) => {
+      if (!crossing) return;
+      const { submenu, startX, startY } = crossing;
+      if (isNodeWithinMenuStack(event.target, [submenu])) {
+        finishCrossing(false);
+        return;
+      }
+      const rect = submenu.getBoundingClientRect();
+      const edge = startX <= rect.left ? rect.left : rect.right;
+      const progress = (event.clientX - startX) / (edge - startX);
+      if (
+        !Number.isFinite(progress) ||
+        progress < 0 ||
+        progress > 1 ||
+        event.clientY < startY + (rect.top - startY) * progress - 6 ||
+        event.clientY > startY + (rect.bottom - startY) * progress + 6
+      ) {
+        finishCrossing(true);
+      }
+    };
 
     const dismiss = () => cleanup(null);
 
-    const cleanup = (result: T | null) => {
+    const cleanup = (result: T | null, restoreFocus = true) => {
       if (isDisposed) {
         return;
       }
@@ -245,7 +287,12 @@ export function showContextMenuFallback<T extends string>(
       document.removeEventListener("keydown", onKeyDown, true);
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("contextmenu", onContextMenu, true);
-      const shouldRestoreFocus = isNodeWithinMenuStack(document.activeElement, menuStack);
+      document.removeEventListener("mousemove", onMouseMove, true);
+      document.removeEventListener("focusin", onFocusIn);
+      window.removeEventListener("blur", onWindowBlur);
+      finishCrossing(false);
+      const shouldRestoreFocus =
+        restoreFocus && isNodeWithinMenuStack(document.activeElement, menuStack);
       for (const menu of menuStack) {
         menu.remove();
       }
@@ -256,12 +303,65 @@ export function showContextMenuFallback<T extends string>(
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
+      if (event.defaultPrevented || event.isComposing) return;
+      const level = menuStack.findIndex((menu) => menu.contains(document.activeElement));
+      const menu = menuStack[level];
+      if (!menu) return;
+      event.stopPropagation();
+      if (event.key === "Tab") {
         cleanup(null);
+        return;
       }
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      finishCrossing(false);
+      event.preventDefault();
+      const buttons = [...menu.querySelectorAll("button")].filter((button) => !button.disabled);
+      const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+      let target: HTMLButtonElement | undefined;
+      switch (event.key) {
+        case "ArrowDown":
+          target = buttons[index + 1] ?? buttons[0];
+          break;
+        case "ArrowUp":
+          target = buttons[index - 1] ?? buttons.at(-1);
+          break;
+        case "Home":
+          target = buttons[0];
+          break;
+        case "End":
+          target = buttons.at(-1);
+          break;
+        case "ArrowRight":
+          if (buttons[index]?.getAttribute("aria-haspopup") === "menu") buttons[index]?.click();
+          return;
+        case "Enter":
+        case " ":
+          if (!event.repeat) {
+            canDismissFromPointer = true;
+            buttons[index]?.click();
+          }
+          return;
+        case "ArrowLeft":
+        case "Escape": {
+          const parent = submenuTriggerStack[level];
+          if (parent) {
+            parent.focus({ preventScroll: true });
+            closeMenusFromLevel(level);
+          } else if (event.key === "Escape") cleanup(null);
+          return;
+        }
+        default:
+          return;
+      }
+      if (target !== submenuTriggerStack[level + 1]) closeMenusFromLevel(level + 1);
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "nearest" });
     };
+
+    const onFocusIn = (event: FocusEvent) => {
+      if (!isNodeWithinMenuStack(event.target, menuStack)) cleanup(null, false);
+    };
+    const onWindowBlur = () => cleanup(null, false);
 
     const onPointerDown = (event: PointerEvent) => {
       if (!canDismissFromPointer || isNodeWithinMenuStack(event.target, menuStack)) {
@@ -280,6 +380,7 @@ export function showContextMenuFallback<T extends string>(
 
     const closeMenusFromLevel = (level: number) => {
       while (menuStack.length > level) {
+        if (crossing?.submenu === menuStack.at(-1)) finishCrossing(false);
         submenuTriggerStack.pop()?.setAttribute("aria-expanded", "false");
         menuStack.pop()?.remove();
       }
@@ -298,7 +399,11 @@ export function showContextMenuFallback<T extends string>(
       menu.className =
         "dropdown-glass fixed z-[10000] min-w-32 max-w-sm overflow-hidden rounded-lg bg-clip-padding text-popover-foreground outline-none";
       menu.style.cssText =
-        "position:fixed;z-index:10000;min-width:8rem;max-width:24rem;overflow:hidden;border-radius:var(--radius-lg);background-clip:padding-box;color:var(--contrast-popover-foreground);outline:none;pointer-events:auto;";
+        "position:fixed;z-index:10000;width:max-content;min-width:min(8rem,100vw - 8px);max-width:min(24rem,100vw - 8px);overflow:hidden;border-radius:var(--radius-lg);background-clip:padding-box;color:var(--contrast-popover-foreground);outline:none;pointer-events:auto;";
+      menu.setAttribute("role", "menu");
+      menu.setAttribute("data-keybinding-capture", "");
+      menu.setAttribute("data-thread-selection-safe", "");
+      menu.tabIndex = -1;
       menu.style.left = `${preferredLeft}px`;
       menu.style.top = `${preferredTop}px`;
       menu.dataset.level = String(level);
@@ -334,6 +439,8 @@ export function showContextMenuFallback<T extends string>(
 
         const button = document.createElement("button");
         button.type = "button";
+        button.tabIndex = -1;
+        button.setAttribute("role", "menuitem");
         const isDisabled = item.disabled === true;
         button.disabled = isDisabled;
         const rowBase =
@@ -380,6 +487,13 @@ export function showContextMenuFallback<T extends string>(
         label.className = "min-w-0 flex-1 truncate";
         label.textContent = item.label;
         button.appendChild(label);
+        if (item.detail) {
+          button.setAttribute("aria-label", `${item.label}, ${item.detail}`);
+          const detail = document.createElement("span");
+          detail.className = "ms-auto shrink-0 ps-4 text-xs text-muted-foreground";
+          detail.textContent = item.detail;
+          button.appendChild(detail);
+        }
 
         if (hasChildren) {
           button.setAttribute("aria-haspopup", "menu");
@@ -397,10 +511,7 @@ export function showContextMenuFallback<T extends string>(
         }
 
         if (!isDisabled) {
-          let isHovered = false;
-          let isFocused = false;
-          const updateHighlight = () => {
-            const isHighlighted = isHovered || isFocused;
+          const updateHighlight = (isHighlighted: boolean) => {
             button.style.background = isHighlighted
               ? isLeafDestructive
                 ? "color-mix(in srgb, var(--destructive) 10%, transparent)"
@@ -414,57 +525,51 @@ export function showContextMenuFallback<T extends string>(
                 ? "var(--destructive-foreground)"
                 : "var(--contrast-foreground)";
           };
-          button.addEventListener("mouseenter", () => {
-            button.focus({ preventScroll: true });
-            isHovered = true;
-            updateHighlight();
-          });
-          button.addEventListener("mouseleave", () => {
-            isHovered = false;
-            updateHighlight();
-          });
-          button.addEventListener("focus", () => {
-            isFocused = true;
-            updateHighlight();
-          });
-          button.addEventListener("blur", () => {
-            isFocused = false;
-            updateHighlight();
-          });
-
-          if (hasChildren) {
-            const openSubmenu = (focusFirstItem = false) => {
+          button.addEventListener("focus", () => updateHighlight(true));
+          button.addEventListener("blur", () => updateHighlight(false));
+          const openSubmenu = (focusFirstItem = false) => {
+            if (!item.children) return;
+            if (submenuTriggerStack[level + 1] !== button) {
               const rect = button.getBoundingClientRect();
-              const nextLeft = rect.right + 4;
-              const nextTop = rect.top;
-              openMenu(item.children!, nextLeft, nextTop, level + 1, button);
+              openMenu(item.children, rect.right + 4, rect.top, level + 1, button);
               button.setAttribute("aria-expanded", "true");
-
-              const childMenu = menuStack[level + 1];
-              if (!childMenu) {
-                return;
-              }
-              const childRect = childMenu.getBoundingClientRect();
-              if (childRect.right > window.innerWidth) {
-                clampMenuPosition(childMenu, rect.left - childRect.width - 4, rect.top);
-              }
-              if (focusFirstItem) {
-                [...childMenu.querySelectorAll<HTMLButtonElement>("button")]
-                  .find((childButton) => !childButton.disabled)
-                  ?.focus();
-              }
-            };
-            button.addEventListener("mouseenter", () => {
-              openSubmenu();
-            });
+            }
+            const childMenu = menuStack[level + 1];
+            if (focusFirstItem && childMenu) {
+              const first = [...childMenu.querySelectorAll("button")].find(
+                (child) => !child.disabled,
+              );
+              (first ?? childMenu).focus({ preventScroll: true });
+            }
+          };
+          const activateHover = () => {
+            button.focus({ preventScroll: true });
+            if (hasChildren) openSubmenu();
+            else closeMenusFromLevel(level + 1);
+          };
+          button.addEventListener("mouseenter", () => {
+            if (crossing && crossing.trigger !== button && menu.contains(crossing.trigger)) {
+              crossing.pending = activateHover;
+              return;
+            }
+            finishCrossing(false);
+            activateHover();
+          });
+          button.addEventListener("mouseleave", (event) => {
+            if (crossing?.pending === activateHover) delete crossing.pending;
+            const submenu = menuStack[level + 1];
+            if (!submenu || submenuTriggerStack[level + 1] !== button) return;
+            finishCrossing(false);
+            crossing = { trigger: button, submenu, startX: event.clientX, startY: event.clientY };
+            hoverTimer = setTimeout(() => finishCrossing(true), 350);
+          });
+          if (hasChildren) {
             button.addEventListener("click", (event) => {
               event.preventDefault();
+              finishCrossing(false);
               openSubmenu(true);
             });
           } else {
-            button.addEventListener("mouseenter", () => {
-              closeMenusFromLevel(level + 1);
-            });
             button.addEventListener("click", () => {
               if (canDismissFromPointer) cleanup(item.id);
             });
@@ -476,32 +581,33 @@ export function showContextMenuFallback<T extends string>(
 
       menu.appendChild(inner);
 
-      menu.addEventListener("mouseenter", () => {
-        closeMenusFromLevel(level + 1);
-      });
-
       // A body child sits behind native fullscreen, irrespective of z-index.
       const modal = document.activeElement?.closest("dialog:modal");
       (modal ?? document.body).appendChild(menu);
       menuStack[level] = menu;
       submenuTriggerStack[level] = parentTrigger;
 
-      requestAnimationFrame(() => {
-        clampMenuPosition(menu, preferredLeft, preferredTop);
-      });
+      // Measure before clamping. A submenu already clamped to the right
+      // edge would appear to fit and overlap the trigger on every frame.
+      const width = menu.getBoundingClientRect().width;
+      const roomLeft = (parentTrigger?.getBoundingClientRect().left ?? 0) - 4;
+      const roomRight = window.innerWidth - preferredLeft - 4;
+      const flip = parentTrigger && width > roomRight && roomLeft > roomRight;
+      clampMenuPosition(menu, flip ? roomLeft - width : preferredLeft, preferredTop);
     };
 
     document.addEventListener("keydown", onKeyDown, true);
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("contextmenu", onContextMenu, true);
+    document.addEventListener("mousemove", onMouseMove, true);
     openMenu(items, position?.x ?? 0, position?.y ?? 0, 0);
-    // Only one fallback menu can be open at a time: a new show must dismiss
-    // any prior one, or its DOM and listeners leak and close() can only ever
-    // reach the newest menu.
-    if (activeContextMenuDismiss) {
-      activeContextMenuDismiss();
-    }
     activeContextMenuDismiss = dismiss;
+    const first = previouslyFocusedElement?.matches("button:focus-visible")
+      ? menuStack[0]?.querySelector<HTMLButtonElement>("button:not(:disabled)")
+      : null;
+    (first ?? menuStack[0])?.focus({ preventScroll: true });
+    document.addEventListener("focusin", onFocusIn);
+    window.addEventListener("blur", onWindowBlur);
 
     requestAnimationFrame(() => {
       canDismissFromPointer = true;

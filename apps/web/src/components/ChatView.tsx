@@ -229,7 +229,9 @@ import { resolveSelectableProvider } from "../providerModels";
 import { NO_PROVIDER_MODEL_SELECTION } from "../providerInstances";
 import { getClientSettings, useClientSettings, useEnvironmentSettings } from "../hooks/useSettings";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
-import { useThreadActions } from "../hooks/useThreadActions";
+import { useThreadActionMenu } from "../hooks/useThreadActionMenu";
+import { isContextMenuOpen } from "../contextMenuFallback";
+import { THREAD_ACTION_SHORTCUTS } from "./threadActionMenu.logic";
 import { resolveAppModelSelectionForInstance } from "../modelSelection";
 import { COMPACT_COMMAND_PATTERN } from "../lib/compactBeforeSend";
 import { deriveThreadContextWindow } from "../lib/contextWindow";
@@ -490,6 +492,9 @@ const TYPE_TO_FOCUS_INTERACTIVE_SELECTOR = [
 ].join(",");
 const TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR = [
   '[data-slot="dialog"]',
+  '[data-slot="dialog-popup"]',
+  '[role="alertdialog"]',
+  "dialog[open]",
   '[data-slot="menu-popup"]',
   '[data-slot="select-popup"]',
   '[data-slot="popover-popup"]',
@@ -1170,7 +1175,7 @@ function ChatViewContent(props: ChatViewProps) {
   const threadSyncPhase = routeKind === "server" ? (props.threadSyncPhase ?? null) : null;
   const threadDetailLoading = threadSyncPhase === "loading";
   const handleNewThread = useNewThreadHandler();
-  const { settleThread, pinThread, confirmAndUnpinThread: unpinThread } = useThreadActions();
+  const { createThreadMenu, updateThreadMetadata } = useThreadActionMenu();
   const routeThreadRef = useMemo(
     () => scopeThreadRef(environmentId, threadId),
     [environmentId, threadId],
@@ -1190,9 +1195,6 @@ function ChatViewContent(props: ChatViewProps) {
   const openSide = useAtomCommand(threadEnvironment.openSide, { reportFailure: false });
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const closeSide = useAtomCommand(threadEnvironment.closeSide, { reportFailure: false });
-  const updateThreadMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
-    reportFailure: false,
-  });
   const switchGitRef = useAtomCommand(vcsEnvironment.switchRef, { reportFailure: false });
   const startThreadTurn = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, {
@@ -4282,8 +4284,6 @@ function ChatViewContent(props: ChatViewProps) {
       github: false,
     },
   });
-  const supportsPinning = serverConfig?.environment.capabilities.threadPinning === true;
-  const activeThreadPinned = supportsPinning && activeThreadShell?.pinnedAt != null;
   const supportsSettlement = serverConfig?.environment.capabilities.threadSettlement === true;
   const supportsSnooze = serverConfig?.environment.capabilities.threadSnooze === true;
   const snoozeNow = new Date().toISOString();
@@ -4807,9 +4807,25 @@ function ChatViewContent(props: ChatViewProps) {
     terminalUiOpenByThreadRef.current[activeThreadKey] = current;
   }, [activeThreadKey, focusComposer, terminalUiState.terminalOpen]);
 
+  const openThreadMenu = useCallback(
+    (position: { x: number; y: number }) => {
+      if (!isServerThread || !activeThreadRef) return;
+      void createThreadMenu({ threadRef: activeThreadRef, surface: "header" })?.show(position);
+    },
+    [activeThreadRef, createThreadMenu, isServerThread],
+  );
+  const findInThread = useCallback(() => {
+    cancelTimelineLiveFollowForUserNavigation();
+    setThreadFindRequest((current) => ({
+      threadKey: routeThreadKey,
+      request: current.request + 1,
+    }));
+  }, [cancelTimelineLiveFollowForUserNavigation, routeThreadKey]);
+
   useEffect(() => {
     if (background) return;
     const handler = (event: globalThis.KeyboardEvent) => {
+      if (isContextMenuOpen()) return;
       if (preventRepeatedTerminalCloseShortcut(event, keybindings)) {
         event.stopPropagation();
         return;
@@ -4856,60 +4872,43 @@ function ChatViewContent(props: ChatViewProps) {
           sideChatFocused ||
           shortcutContext.terminalFocus ||
           shortcutContext.previewFocus ||
-          shortcutContext.modelPickerOpen
+          shortcutContext.modelPickerOpen ||
+          event.isComposing
         )
           return;
         event.preventDefault();
         event.stopPropagation();
-        if (!event.repeat) {
-          cancelTimelineLiveFollowForUserNavigation();
-          setThreadFindRequest((current) => ({
-            threadKey: routeThreadKey,
-            request: current.request + 1,
-          }));
-        }
+        if (!event.repeat) findInThread();
         return;
       }
 
-      if (command === "thread.settle") {
-        event.preventDefault();
-        event.stopPropagation();
-        if (event.repeat || !isServerThread || !activeThreadRef || !supportsSettlement) return;
-        if (activeThreadSettled) {
-          void handleUnsettleActiveThread();
+      if (
+        command === "thread.settle" ||
+        command === "thread.pin" ||
+        command === "thread.toggleRead" ||
+        command === "thread.regenerateTitle"
+      ) {
+        if (
+          event.isComposing ||
+          sideChatFocused ||
+          shortcutContext.modelPickerOpen ||
+          !isServerThread ||
+          !activeThreadRef ||
+          document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) ||
+          eventPathContainsSelector(
+            event,
+            '[data-keybinding-capture], [role="dialog"], [role="menu"]',
+          )
+        )
           return;
-        }
-
-        void settleThread(activeThreadRef).then((result) => {
-          if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-          const error = squashAtomCommandFailure(result);
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: "Failed to settle thread",
-              description: error instanceof Error ? error.message : "An error occurred.",
-            }),
-          );
-        });
-        return;
-      }
-
-      if (command === "thread.pin") {
         event.preventDefault();
         event.stopPropagation();
-        if (event.repeat || !isServerThread || !activeThreadRef || !supportsPinning) return;
-        const pinned = activeThreadPinned;
-        void (pinned ? unpinThread(activeThreadRef) : pinThread(activeThreadRef)).then((result) => {
-          if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-          const error = squashAtomCommandFailure(result);
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: pinned ? "Failed to unpin thread" : "Failed to pin thread",
-              description: error instanceof Error ? error.message : "An error occurred.",
-            }),
-          );
-        });
+        if (event.repeat) return;
+        const menu = createThreadMenu({ threadRef: activeThreadRef, surface: "header" });
+        const action = menu?.items.find(
+          (item) => !item.disabled && THREAD_ACTION_SHORTCUTS[item.id] === command,
+        );
+        if (action) void menu?.run(action.id);
         return;
       }
 
@@ -5094,30 +5093,22 @@ function ChatViewContent(props: ChatViewProps) {
     return () => window.removeEventListener("keydown", handler, true);
   }, [
     background,
-    routeThreadKey,
     activeTerminalLabelsById,
     restoreLastClosedView,
-    cancelTimelineLiveFollowForUserNavigation,
+    findInThread,
+    createThreadMenu,
     activeProject,
     activeRightPanelSurface,
     activateRightPanelSurface,
     rightPanelOpen,
     rightPanelState.surfaces,
     activeThreadRef,
-    activeThreadPinned,
-    activeThreadSettled,
     closePreviewPanel,
     closeRightPanelSurface,
     canInterruptRunningThread,
     onInterrupt,
     previewPanelOpen,
-    handleUnsettleActiveThread,
     isServerThread,
-    pinThread,
-    settleThread,
-    supportsPinning,
-    supportsSettlement,
-    unpinThread,
     addTerminalSurface,
     terminalUiState.terminalOpen,
     terminalUiState.activeTerminalId,
@@ -6734,7 +6725,8 @@ function ChatViewContent(props: ChatViewProps) {
             activeThreadId={activeThread.id}
             activeThreadTitle={activeThread.title}
             isServerThread={isServerThread}
-            changeRequestState={activeThreadPr?.state ?? null}
+            onFind={findInThread}
+            openMenu={openThreadMenu}
             activeProjectName={resolvedProject?.title}
             activeProjectCwd={activeProject?.workspaceRoot ?? null}
             onNewThreadInProject={handleNewThreadInActiveProject}
