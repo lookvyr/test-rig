@@ -13,11 +13,11 @@ import scheduledTaskFreshSession from "./Migrations/048_ScheduledTaskFreshSessio
 import projectAddedFolders from "./Migrations/049_ProjectAddedFolders.ts";
 import pendingSettleScripts from "./Migrations/050_PendingSettleScripts.ts";
 import threadGroupIndex from "./Migrations/051_ThreadGroupIndex.ts";
-import runRestartContinuationIndex from "./Migrations/220_RunRestartContinuationIndex.ts";
-import backgroundWorkIndexes from "./Migrations/230_BackgroundWorkIndexes.ts";
-import scheduledTaskDelivery from "./Migrations/250_ScheduledTaskDelivery.ts";
-import threadNotificationIndex from "./Migrations/251_ThreadNotificationIndex.ts";
-import projectOrganization from "./Migrations/270_ProjectOrganization.ts";
+import runRestartContinuationIndex from "./Migrations/052_RunRestartContinuationIndex.ts";
+import backgroundWorkIndexes from "./Migrations/053_BackgroundWorkIndexes.ts";
+import scheduledTaskDelivery from "./Migrations/054_ScheduledTaskDelivery.ts";
+import threadNotificationIndex from "./Migrations/055_ThreadNotificationIndex.ts";
+import projectOrganization from "./Migrations/056_ProjectOrganization.ts";
 // V1 retains its historical ledger. Only the snapshot-backed V2 layer runs these entries.
 export const runV2Migrations = Effect.fn("runV2Migrations")(function* () {
   return yield* Migrator.make({})({
@@ -36,11 +36,11 @@ export const runV2Migrations = Effect.fn("runV2Migrations")(function* () {
         ["49_ProjectAddedFolders", projectAddedFolders],
         ["50_PendingSettleScripts", pendingSettleScripts],
         ["51_ThreadGroupIndex", threadGroupIndex],
-        ["220_RunRestartContinuationIndex", runRestartContinuationIndex],
-        ["230_BackgroundWorkIndexes", backgroundWorkIndexes],
-        ["250_ScheduledTaskDelivery", scheduledTaskDelivery],
-        ["251_ThreadNotificationIndex", threadNotificationIndex],
-        ["270_ProjectOrganization", projectOrganization],
+        ["052_RunRestartContinuationIndex", runRestartContinuationIndex],
+        ["053_BackgroundWorkIndexes", backgroundWorkIndexes],
+        ["054_ScheduledTaskDelivery", scheduledTaskDelivery],
+        ["055_ThreadNotificationIndex", threadNotificationIndex],
+        ["056_ProjectOrganization", projectOrganization],
       ]),
     ),
   });
