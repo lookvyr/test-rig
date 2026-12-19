@@ -117,8 +117,10 @@ always matches the build you are running. Use that rather than a copied list.
 and project's model, permissions, and workspace defaults. When the project has
 no configured model, the viewed conversation's model can carry into the draft.
 Interaction mode can also carry forward. To keep a worktree, use the explicit
-**New thread in this worktree** action in the branch toolbar. With the current
-sidebar and more than one project, `chat.new` opens a project chooser first.
+**New thread in this worktree** action in the branch toolbar. When the sidebar
+is filtered to one project, `chat.new` starts there. If there’s more than one
+project to choose from, `chat.new` opens the project chooser. `chat.newLocal`
+keeps using the current thread or draft’s project.
 
 `thread.stop` interrupts the running turn in the active conversation. It has no default
 shortcut; assign one in **Settings** → **Keybindings**.
