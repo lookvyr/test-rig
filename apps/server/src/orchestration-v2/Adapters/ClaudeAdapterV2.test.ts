@@ -57,6 +57,10 @@ import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 import { HtmlPreviewToolkit, HtmlRenderToolkit } from "../../mcp/toolkits/html/tools.ts";
 import { PreviewControlsToolkit } from "../../mcp/toolkits/previewControls/tools.ts";
 import { ThemeToolkit } from "../../mcp/toolkits/theme/tools.ts";
+import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
+import { GitHubToolkit } from "../../mcp/toolkits/github/tools.ts";
+import { IssuesToolkit } from "../../mcp/toolkits/issues/tools.ts";
+import { McpServersToolkit } from "../../mcp/toolkits/mcpServers/tools.ts";
 import { PullRequestsToolkit } from "../../mcp/toolkits/pullRequests/tools.ts";
 import { EnvironmentToolkit } from "../../mcp/toolkits/environment/tools.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
@@ -665,7 +669,24 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
         ...ClaudeAdapterV2.CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS,
       ]);
       assert.isFalse(overrides.allowedTools?.includes(ClaudeAdapterV2.CLAUDE_T3_MCP_TOOL_WILDCARD));
-      assert.isFalse(overrides.allowedTools?.includes("mcp__test_rig__delegate_task"));
+      for (const name of [
+        "delegate_task",
+        "t3_queue",
+        "t3_pending_request",
+        "t3_thread_configure",
+        "t3_thread_transfer",
+        "t3_theme_set",
+        "t3_environment_preferences_update",
+        "t3_mcp_server_update",
+        "pull_request_create",
+        "ci_rerun",
+        "write_pull_request_guides",
+        "create_issue",
+        "t3_thread_send_attachments",
+        "t3_attachment_prepare_upload",
+      ]) {
+        assert.isFalse(overrides.allowedTools?.includes(`mcp__test_rig__${name}`), name);
+      }
       assert.deepEqual(overrides.mcpServers, T3_MCP_SERVERS);
     });
   });
@@ -755,6 +776,10 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
       ...Object.values(ProjectToolkit.tools),
       ...Object.values(EnvironmentToolkit.tools),
       ...Object.values(ThemeToolkit.tools),
+      ...Object.values(AttachmentToolkit.tools),
+      ...Object.values(GitHubToolkit.tools),
+      ...Object.values(IssuesToolkit.tools),
+      ...Object.values(McpServersToolkit.tools),
       ...Object.values(PullRequestsToolkit.tools),
       ...Object.values(PreviewControlsToolkit.tools),
       ...Object.values(HtmlPreviewToolkit.tools),

@@ -1157,10 +1157,20 @@ export function makeClaudeQueryOptions(input: {
 
 export const CLAUDE_T3_MCP_TOOL_WILDCARD = "mcp__test_rig__*";
 
-// Must stay in sync with the Tool.Readonly annotations on OrchestratorToolkit;
-// ClaudeAdapterV2.test.ts cross-checks this list against the toolkit.
+// ClaudeAdapterV2.test.ts cross-checks these pre-approvals against the
+// orchestration toolkits. Browser interactions always keep their own review.
 export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__test_rig__t3_theme_read",
+  "mcp__test_rig__t3_submit_output",
+  "mcp__test_rig__send_to_user",
+  "mcp__test_rig__t3_mcp_servers_read",
+  "mcp__test_rig__pull_request_list",
+  "mcp__test_rig__pull_request_read",
+  "mcp__test_rig__ci_logs",
+  "mcp__test_rig__read_pull_request_guide",
+  "mcp__test_rig__list_issues",
+  "mcp__test_rig__read_issue",
+  "mcp__test_rig__list_thread_issues",
   "mcp__test_rig__list_thread_pull_requests",
   "mcp__test_rig__html_preview",
   "mcp__test_rig__html_render",
