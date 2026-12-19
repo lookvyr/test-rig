@@ -9,6 +9,7 @@ import {
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as Executor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
@@ -61,7 +62,7 @@ it("omits environment values, arguments, full paths and URL credentials from ser
     origin: "https://api.example.org",
     headers: { Authorization: { stored: false } },
   });
-  expect(JSON.stringify(result)).not.toMatch(
+  expect(Schema.encodeSync(Schema.UnknownFromJsonString)(result)).not.toMatch(
     /sensitive-|\/home|hidden|alice|private|user-token|key=|fragment/u,
   );
 });
@@ -166,7 +167,9 @@ it.effect(
         expect(result.consumed).toEqual([caller.projectId]);
         expect(result.approvals).toHaveLength(1);
         expect(result.approvals[0]).toContain("https://docs.example.org/mcp");
-        expect(JSON.stringify(result)).not.toMatch(/never-return-this|one-time-ref/u);
+        expect(Schema.encodeSync(Schema.UnknownFromJsonString)(result)).not.toMatch(
+          /never-return-this|one-time-ref/u,
+        );
       }
       const refused = yield* exercise({ decision: "decline" });
       expect(refused.response).toMatchObject({ code: "capability_denied" });
