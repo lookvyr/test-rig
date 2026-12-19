@@ -62,7 +62,7 @@ it("omits environment values, arguments, full paths and URL credentials from ser
     origin: "https://api.example.org",
     headers: { Authorization: { stored: false } },
   });
-  expect(Schema.encodeSync(Schema.UnknownFromJsonString)(result)).not.toMatch(
+  expect(Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(result)).not.toMatch(
     /sensitive-|\/home|hidden|alice|private|user-token|key=|fragment/u,
   );
 });
@@ -167,9 +167,9 @@ it.effect(
         expect(result.consumed).toEqual([caller.projectId]);
         expect(result.approvals).toHaveLength(1);
         expect(result.approvals[0]).toContain("https://docs.example.org/mcp");
-        expect(yield* Schema.encodeEffect(Schema.UnknownFromJsonString)(result)).not.toMatch(
-          /never-return-this|one-time-ref/u,
-        );
+        expect(
+          yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(result),
+        ).not.toMatch(/never-return-this|one-time-ref/u);
       }
       const refused = yield* exercise({ decision: "decline" });
       expect(refused.response).toMatchObject({ code: "capability_denied" });

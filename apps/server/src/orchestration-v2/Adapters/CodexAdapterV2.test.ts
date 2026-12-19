@@ -3888,6 +3888,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           "test_rig_orchestration_01",
           "test_rig_orchestration_02",
           "test_rig_orchestration_03",
+          "test_rig_orchestration_04",
           "test_rig_runtime",
           "test_rig_tools",
         ]);

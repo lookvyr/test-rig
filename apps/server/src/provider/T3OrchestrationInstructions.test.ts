@@ -45,6 +45,19 @@ describe("T3 orchestration provider instructions", () => {
     assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "bindToCurrentThread=false");
   });
 
+  it("teaches local retries, group identity, structured results and approval boundaries", () => {
+    for (const phrase of [
+      "clientRequestId",
+      "t3_thread_group",
+      "t3_submit_output",
+      "t3_mcp_server_update",
+      "Auto and Full access",
+      "Leave approvals and private inputs to the user",
+    ])
+      assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, phrase);
+    assert.notInclude(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "Launch has no idempotency key");
+  });
+
   it("injects prompt fallback only for an MCP-enabled first run", () => {
     const prompt = "Inspect the repository.";
     const injected = t3OrchestrationPromptForFirstRun({
