@@ -637,6 +637,10 @@ function parseFirstChildPidFromPgrep(stdout: string): number | null {
   return null;
 }
 
+function completeProcessList(result: ProcessRunner.ProcessRunOutput): boolean {
+  return !result.timedOut && !result.stdoutTruncated && !result.stdoutInvalidUtf8;
+}
+
 function windowsInspectSubprocess(
   terminalPid: number,
   platform: NodeJS.Platform,
@@ -656,15 +660,19 @@ function windowsInspectSubprocess(
       command: "powershell.exe",
       args: ["-NoProfile", "-NonInteractive", "-Command", command],
       timeout: "1500 millis",
-      maxOutputBytes: 32_768,
+      maxOutputBytes: 262_144,
       outputMode: "truncate",
       timeoutBehavior: "timedOutResult",
     });
   }).pipe(
+    Effect.filterOrFail(
+      (result) =>
+        result.code === 0 &&
+        completeProcessList(result) &&
+        result.stdout.split(/\r?\n/g).some((line) => line.trim().startsWith(`${terminalPid}|`)),
+      () => new Error("Incomplete PowerShell process list"),
+    ),
     Effect.map((result) => {
-      if (result.code !== 0) {
-        return { hasRunningSubprocess: false, childCommand: null, processIds: [] } as const;
-      }
       const processNameById = new Map<number, string>();
       const childrenByParent = new Map<number, number[]>();
       for (const line of result.stdout.split(/\r?\n/g)) {
@@ -763,29 +771,33 @@ const posixInspectSubprocess = Effect.fn("terminal.posixInspectSubprocess")(func
   let childPid: number | null = null;
 
   const pgrepResult = yield* Effect.exit(runPgrep);
-  if (pgrepResult._tag === "Success") {
+  if (pgrepResult._tag === "Success" && completeProcessList(pgrepResult.value)) {
     if (pgrepResult.value.code === 0) {
       childPid = parseFirstChildPidFromPgrep(pgrepResult.value.stdout);
-    } else if (pgrepResult.value.code === 1) {
+    } else if (pgrepResult.value.code === 1 && pgrepResult.value.stderr.trim() === "") {
       return { hasRunningSubprocess: false, childCommand: null, processIds: [] };
     }
   }
 
   if (childPid === null) {
-    const psResult = yield* Effect.exit(runPs);
-    if (psResult._tag === "Failure" || psResult.value.code !== 0) {
-      return { hasRunningSubprocess: false, childCommand: null, processIds: [] };
+    const psResult = yield* runPs;
+    if (psResult.code !== 0 || !completeProcessList(psResult)) {
+      return yield* new TerminalSubprocessCheckError({ terminalPid, command: "ps" });
     }
-    for (const line of psResult.value.stdout.split(/\r?\n/g)) {
+    let sawShell = false;
+    for (const line of psResult.stdout.split(/\r?\n/g)) {
       const [pidRaw, ppidRaw] = line.trim().split(/\s+/g);
       const pid = Number(pidRaw);
       const ppid = Number(ppidRaw);
       if (!Number.isInteger(pid) || !Number.isInteger(ppid)) continue;
+      if (pid === terminalPid) sawShell = true;
       if (ppid === terminalPid) {
         childPid = pid;
         break;
       }
     }
+    if (childPid === null && !sawShell)
+      return yield* new TerminalSubprocessCheckError({ terminalPid, command: "ps" });
   }
 
   if (childPid === null) {

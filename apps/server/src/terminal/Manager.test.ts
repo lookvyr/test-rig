@@ -25,6 +25,7 @@ import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
+import { ChildProcessSpawner } from "effect/unstable/process";
 import { expect } from "vite-plus/test";
 
 import * as ProcessRunner from "../processRunner.ts";
@@ -925,6 +926,47 @@ it.layer(
       yield* manager.open(openInput());
       expect(yield* manager.hasActiveSubprocess({ threadId: "thread-1" })).toBe(true);
     }),
+  );
+
+  it.effect.each(["linux", "win32"] as const)(
+    "does not certify an idle shell from an incomplete %s process list",
+    (platform) =>
+      Effect.gen(function* () {
+        let mode: "failed" | "timeout" | "truncated" | "idle" = "failed";
+        const { manager, ptyAdapter } = yield* createManager(5, {
+          subprocessPollIntervalMs: 60_000,
+        }).pipe(
+          Effect.provide(withHostPlatform(platform)),
+          Effect.provideService(ProcessRunner.ProcessRunner, {
+            run: ({ command }) =>
+              Effect.sync(() => ({
+                code:
+                  mode === "timeout"
+                    ? null
+                    : ChildProcessSpawner.ExitCode(
+                        mode === "failed" || command === "pgrep" ? 2 : 0,
+                      ),
+                stdout: platform === "win32" ? "9000|1|pwsh.exe" : "9000 1",
+                stderr: "",
+                timedOut: mode === "timeout",
+                stdoutTruncated: mode === "truncated",
+                stderrTruncated: false,
+                stdoutInvalidUtf8: false,
+                stderrInvalidUtf8: false,
+              })),
+          }),
+        );
+        yield* manager.open(openInput());
+        const thread = { threadId: "thread-1" };
+        for (const failure of ["failed", "timeout", "truncated"] as const) {
+          mode = failure;
+          expect(yield* manager.hasActiveSubprocess(thread)).toBe(true);
+          yield* manager.closeIdle(thread);
+          expect(ptyAdapter.processes[0]!.killed).toBe(false);
+        }
+        mode = "idle";
+        expect(yield* manager.hasActiveSubprocess(thread)).toBe(false);
+      }),
   );
 
   it.effect("emits subprocess activity events when child-process state changes", () =>
