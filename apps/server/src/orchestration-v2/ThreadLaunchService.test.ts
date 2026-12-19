@@ -21,6 +21,7 @@ import {
   GitCommandError,
   MessageId,
   ProjectId,
+  RunId,
   ProviderDriverKind,
   ProviderInstanceId,
   OrchestrationV2ThreadProjectionJson,
@@ -372,6 +373,92 @@ it.effect(
           reuseExistingThread: true,
         })
         .pipe(Effect.flip);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
+it.effect.each(["resume", "prompt", "pause"] as const)(
+  "commits worktree binding and %s together, refusing a stale handoff",
+  (mode) => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const sink = yield* EventSink.EventSinkV2;
+      const input = launchInput({
+        command: "create-initial",
+        thread: "worktree-handoff",
+        message: "Make this change",
+      });
+      const threadId = input.threadId;
+      yield* launches.launch(input);
+      yield* waitUntil(() =>
+        threads
+          .getThreadProjection(threadId)
+          .pipe(Effect.map((state) => state.runs[0]?.status === "starting")),
+      );
+      const run = (yield* threads.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("handoff-running"),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "running", startedAt: now },
+          },
+        ],
+      });
+      const messageId = MessageId.make("continue-in-worktree");
+      const command = {
+        type: "thread.metadata.update" as const,
+        commandId: CommandId.make("move-worktree"),
+        threadId,
+        expectedActiveRunId: run.id,
+        expectedWorktreePath: null,
+        worktreePath: "/worktrees/feature",
+        branch: "feature",
+        ...(mode === "pause"
+          ? {}
+          : {
+              continuation:
+                mode === "resume"
+                  ? { messageId, resumeRunId: run.id }
+                  : { messageId, text: "Continue in the new worktree." },
+            }),
+      };
+      const stale = yield* threads
+        .dispatch({
+          ...command,
+          commandId: CommandId.make("stale-handoff"),
+          expectedActiveRunId: RunId.make("previous-run"),
+        })
+        .pipe(Effect.flip);
+      assert.match(String("cause" in stale ? stale.cause : stale), /another run took over/);
+      assert.isNull((yield* threads.getThreadProjection(threadId)).thread.worktreePath);
+      const accepted = yield* threads.dispatch(command);
+      assert.isTrue(
+        accepted.storedEvents.some(({ event }) => event.type === "thread.metadata-updated"),
+      );
+      assert.equal(
+        accepted.storedEvents.filter(({ event }) => event.type === "run.created").length,
+        mode === "pause" ? 0 : 1,
+      );
+      yield* threads.dispatch(command);
+      const after = yield* threads.getThreadProjection(threadId);
+      assert.equal(after.thread.worktreePath, command.worktreePath);
+      assert.equal(after.runs.length, mode === "pause" ? 1 : 2);
+      if (mode === "pause") return;
+      const next = after.runs.find((run) => run.userMessageId === messageId);
+      assert.equal(next?.status, "queued");
+      const message = after.messages.find((message) => message.id === messageId);
+      if (mode === "prompt") assert.equal(message?.text, "Continue in the new worktree.");
+      else {
+        assert.equal(message?.notification?.sourceRunId, run.id);
+        assert.equal(message?.notification?.source.kind, "system");
+      }
     }).pipe(Effect.provide(harness.layer));
   },
 );

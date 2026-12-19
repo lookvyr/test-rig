@@ -23,23 +23,21 @@ export const WorktreeMcpHandoffInput = Schema.Struct({
         "Fetch origin and start the worktree branch from the remote-tracking commit of baseRef instead of the local ref. Defaults to the server's 'new worktrees start from origin' setting.",
     }),
   ),
-  path: Schema.optional(
-    TrimmedNonEmptyString.check(
-      // Absolute POSIX (/...), Windows drive (C:\ or C:/), or UNC (\\host).
-      Schema.isPattern(/^(?:[A-Za-z]:[\\/]|[\\/])/),
-    ).annotate({
+  resume: Schema.optional(
+    Schema.Boolean.annotate({
       description:
-        "Absolute filesystem path for the new worktree. Relative paths are rejected. Defaults to the server-managed worktrees directory.",
+        "Continue the current task automatically after the move. Set false to pause until the next message.",
     }),
   ),
   runSetupScript: Schema.optional(
     Schema.Boolean.annotate({
-      description: "Default true.",
+      description: "Run project setup in Auto or Full access outside Plan mode. Default true.",
     }),
   ),
   continuationPrompt: Schema.optional(
     TrimmedNonEmptyString.check(Schema.isMaxLength(120_000)).annotate({
-      description: "Work to resume in the worktree next turn. Omitted: thread waits.",
+      description:
+        "Optional instructions for the next turn in the worktree. Omit to resume the current task.",
     }),
   ),
 });

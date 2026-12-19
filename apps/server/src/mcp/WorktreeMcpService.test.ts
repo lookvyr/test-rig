@@ -10,6 +10,7 @@ import {
   OrchestrationV2DomainEvent,
   OrchestrationV2TurnItemJson,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ServerCommand,
   type Project,
   ProjectId,
   ProviderInstanceId,
@@ -24,12 +25,12 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import {
   OrchestratorDispatchError,
+  type OrchestratorV2DispatchResult,
   OrchestratorProjectionError,
 } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -63,6 +64,8 @@ const makeScope = (
 });
 
 interface ThreadFixture {
+  readonly runtimeMode?: "auto" | "full-access" | "approval-required";
+  readonly interactionMode?: "default" | "plan";
   readonly branch?: string | null;
   readonly worktreePath?: string | null;
   readonly archivedAt?: string | null;
@@ -80,6 +83,8 @@ const makeProjection = (overrides: ThreadFixture = {}): OrchestrationV2ThreadPro
       id: threadId,
       projectId,
       title: "Worktree test thread",
+      runtimeMode: "full-access",
+      interactionMode: "default",
       branch: null,
       worktreePath: null,
       archivedAt: null,
@@ -115,11 +120,9 @@ interface HarnessOptions {
   readonly threadAttachedOnRecheck?: boolean;
   readonly threadArchivedOnRecheck?: boolean;
   readonly threadReadFailsOnRecheck?: boolean;
-  readonly continuation?: "queued" | "fails" | "dies";
   readonly projectMissing?: boolean;
   readonly projectReadFails?: boolean;
   readonly existingBranchWorktreePath?: string | null;
-  readonly pathSemantics?: "win32" | "posix";
   readonly createWorktreeFails?: boolean;
   readonly fetchRemoteFails?: boolean;
   readonly resolveRemoteFails?: boolean;
@@ -171,7 +174,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
         ],
       }
     : { runs: [], nodes: [], providerTurns: [] };
-  const dispatch = vi.fn((_: unknown) =>
+  const dispatch = vi.fn((command: OrchestrationV2ServerCommand) =>
     (options.dispatchGate ?? Effect.void).pipe(
       Effect.andThen(
         options.dispatchInterrupts
@@ -180,7 +183,23 @@ const makeHarness = (options: HarnessOptions = {}) => {
             ? Effect.die(new Error("dispatch defect"))
             : options.dispatchFails
               ? (Effect.fail("simulated dispatch failure") as never)
-              : Effect.succeed({ sequence: 1, storedEvents: [] }),
+              : Effect.succeed({
+                  sequence: 1,
+                  storedEvents:
+                    command.type === "thread.metadata.update" && command.continuation !== undefined
+                      ? [
+                          {
+                            event: {
+                              type: "run.created",
+                              payload: {
+                                userMessageId: command.continuation.messageId,
+                                status: "queued",
+                              },
+                            },
+                          },
+                        ]
+                      : [],
+                } as unknown as OrchestratorV2DispatchResult),
       ),
     ),
   );
@@ -230,22 +249,6 @@ const makeHarness = (options: HarnessOptions = {}) => {
           ...execution,
         } as unknown as OrchestrationV2ThreadProjection)
       : Effect.fail(new OrchestratorProjectionError({ threadId: id }));
-  });
-  const sendToThread = vi.fn((_: unknown) => {
-    switch (options.continuation ?? "queued") {
-      case "fails":
-        return Effect.fail(
-          new ThreadManagementService.ThreadManagementThreadArchivedError({
-            threadId,
-          }),
-        );
-      case "dies":
-        return Effect.die(new Error("send defect"));
-      default:
-        return Effect.succeed({
-          delivery: "queued",
-        } as ThreadManagementService.ThreadManagementSendResult);
-    }
   });
   const getById = vi.fn((id: ProjectId) =>
     options.projectReadFails
@@ -345,23 +348,6 @@ const makeHarness = (options: HarnessOptions = {}) => {
     }
   });
 
-  // Optional deterministic Path semantics: providing this BEFORE the general
-  // mocks means the service resolves Path here rather than from NodeServices,
-  // so absolute-path validation is testable independently of the host OS. The
-  // service only calls isAbsolute; the minimal per-platform semantics are
-  // inlined so the test does not depend on the host's path module.
-  const win32IsAbsolute = (value: string) => /^(?:[a-zA-Z]:[\\/]|[\\/])/.test(value);
-  const posixIsAbsolute = (value: string) => value.startsWith("/");
-  const serviceLayer =
-    options.pathSemantics === undefined
-      ? WorktreeMcpService.layer
-      : WorktreeMcpService.layer.pipe(
-          Layer.provide(
-            Layer.succeed(Path.Path, {
-              isAbsolute: options.pathSemantics === "win32" ? win32IsAbsolute : posixIsAbsolute,
-            } as unknown as Path.Path),
-          ),
-        );
   const createTaskFolder = vi.fn(
     (
       input: Parameters<TaskFolders.TaskFolders["Service"]["create"]>[0],
@@ -394,7 +380,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
           }),
         )
       : TaskFolders.layerTest;
-  const layer = serviceLayer.pipe(
+  const layer = WorktreeMcpService.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         taskFoldersLayer,
@@ -402,7 +388,6 @@ const makeHarness = (options: HarnessOptions = {}) => {
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           dispatch,
           getThreadRecords,
-          sendToThread,
         } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
         Layer.mock(ProjectService.ProjectService)({
           getById,
@@ -411,6 +396,12 @@ const makeHarness = (options: HarnessOptions = {}) => {
           newWorktreesStartFromOrigin: options.newWorktreesStartFromOrigin ?? false,
         }),
         Layer.mock(GitWorkflowService.GitWorkflowService)({
+          currentBranch: () =>
+            Effect.succeed(
+              options.currentBranch === undefined
+                ? (thread?.branch ?? null)
+                : options.currentBranch,
+            ),
           listRefs,
           listLocalBranchNames,
           localStatus,
@@ -437,7 +428,6 @@ const makeHarness = (options: HarnessOptions = {}) => {
     writeEvents,
     scope,
     dispatch,
-    sendToThread,
     fetchRemote,
     resolveRemoteTrackingCommit,
     createWorktree,
@@ -513,15 +503,15 @@ describe("t3_worktree_handoff", () => {
     });
   });
   it.effect.each(["fails", "dies"] as const)(
-    "retains setup and continuation %s in the receipt",
+    "retains a scheduled continuation when setup %s",
     (outcome) => {
-      const harness = makeHarness({ activeRun: true, setupScript: outcome, continuation: outcome });
+      const harness = makeHarness({ activeRun: true, setupScript: outcome });
       return Effect.gen(function* () {
         yield* runHandoff(harness, { branch: "feature/handoff", continuationPrompt: "Continue" });
         expect(harness.writeEvents.mock.calls[0]?.[0].events[0]?.payload).toMatchObject({
           worktreeHandoff: {
             setupScript: { status: "failed" },
-            continuation: { status: "failed" },
+            continuation: { status: "scheduled" },
           },
         });
       });
@@ -576,65 +566,73 @@ describe("t3_worktree_handoff", () => {
     });
   });
 
-  it.effect("skips the continuation when no continuationPrompt is given", () => {
-    const harness = makeHarness();
+  it.effect("resumes the caller by default in the binding command", () => {
+    const harness = makeHarness({ activeRun: true });
     return Effect.gen(function* () {
-      const result = yield* runHandoff(harness, { branch: "feature/no-continuation" });
-      expect(result.continuation).toEqual({ status: "skipped" });
-      expect(harness.sendToThread).not.toHaveBeenCalled();
+      const result = yield* runHandoff(harness, { branch: "feature/resume" });
+      expect(result.continuation).toEqual({ status: "scheduled", delivery: "queued" });
+      expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          type: "thread.metadata.update",
+          expectedActiveRunId: "calling-run",
+          continuation: expect.objectContaining({ resumeRunId: "calling-run" }),
+        }),
+      );
     });
   });
 
-  it.effect("queues the continuation prompt as the thread's next message", () => {
-    const harness = makeHarness();
+  it.effect("lets the caller pause after binding", () => {
+    const harness = makeHarness({ activeRun: true });
     return Effect.gen(function* () {
-      const result = yield* runHandoff(harness, {
-        branch: "feature/continue",
-        continuationPrompt: "Keep fixing the login bug in the new worktree.",
-      });
+      const result = yield* runHandoff(harness, { branch: "feature/pause", resume: false });
+      expect(result.continuation).toEqual({ status: "skipped" });
+      expect(harness.dispatch.mock.calls[0]?.[0]).not.toHaveProperty("continuation");
+      expectTypedFailure(
+        yield* Effect.exit(
+          runHandoff(harness, {
+            branch: "feature/ambiguous",
+            resume: false,
+            continuationPrompt: "Continue",
+          }),
+        ),
+        { code: "invalid_request" },
+      );
+    });
+  });
 
+  it.effect("queues explicit instructions with the binding before setup", () => {
+    const harness = makeHarness({ activeRun: true });
+    return Effect.gen(function* () {
+      const continuationPrompt = "Keep fixing the login bug in the new worktree.";
+      const result = yield* runHandoff(harness, { branch: "feature/continue", continuationPrompt });
       expect(result.continuation).toEqual({ status: "scheduled", delivery: "queued" });
-      expect(harness.sendToThread).toHaveBeenCalledWith(
+      expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
-          projectId,
+          type: "thread.metadata.update",
           threadId,
-          text: "Keep fixing the login bug in the new worktree.",
-          mode: "queue",
-          createdBy: "agent",
-          creationSource: "mcp",
+          continuation: expect.objectContaining({ text: continuationPrompt }),
         }),
       );
-      // The continuation must be durably queued before anything slower runs.
-      expect(harness.sendToThread.mock.invocationCallOrder[0]).toBeLessThan(
+      expect(harness.dispatch.mock.invocationCallOrder[0]).toBeLessThan(
         harness.runForThread.mock.invocationCallOrder[0]!,
       );
     });
   });
 
-  it.effect("reports a continuation failure without failing the handoff", () => {
-    const harness = makeHarness({ continuation: "fails" });
-    return Effect.gen(function* () {
-      const result = yield* runHandoff(harness, {
-        branch: "feature/continue-fails",
-        continuationPrompt: "Keep going.",
-      });
-      expect(result.continuation).toMatchObject({ status: "failed" });
-      expect(result.worktreePath).toBe("/worktrees/project/feature/continue-fails");
-      expect(harness.dispatch).toHaveBeenCalled();
-    });
-  });
-
-  it.effect("reports a continuation defect without failing the handoff", () => {
-    const harness = makeHarness({ continuation: "dies" });
-    return Effect.gen(function* () {
-      const result = yield* runHandoff(harness, {
-        branch: "feature/continue-dies",
-        continuationPrompt: "Keep going.",
-      });
-      expect(result.continuation).toEqual({ status: "failed", detail: "send defect" });
-      expect(result.setupScript).toMatchObject({ status: "started" });
-    });
-  });
+  it.effect.each([
+    { runtimeMode: "auto", interactionMode: "default", runs: true },
+    { runtimeMode: "approval-required", interactionMode: "default", runs: false },
+    { runtimeMode: "full-access", interactionMode: "plan", runs: false },
+  ] as const)(
+    "gates handoff setup by caller permissions: %o",
+    ({ runtimeMode, interactionMode, runs }) =>
+      Effect.gen(function* () {
+        const harness = makeHarness({ activeRun: true, thread: { runtimeMode, interactionMode } });
+        const result = yield* runHandoff(harness, { branch: "setup-gate", runSetupScript: true });
+        expect(result.setupScript.status).toBe(runs ? "started" : "skipped");
+        expect(harness.runForThread).toHaveBeenCalledTimes(runs ? 1 : 0);
+      }),
+  );
 
   it.effect("does not queue a continuation when the thread update fails", () => {
     const harness = makeHarness({ dispatchFails: true });
@@ -646,18 +644,17 @@ describe("t3_worktree_handoff", () => {
         }),
       );
       expectTypedFailure(exit, { _tag: "WorktreeMcpFailure", code: "operation_failed" });
-      expect(harness.sendToThread).not.toHaveBeenCalled();
+      expect(harness.runForThread).not.toHaveBeenCalled();
     });
   });
 
-  it.effect("starts from origin and honors explicit baseRef and path", () => {
+  it.effect("starts from origin and honors explicit baseRef in a managed checkout", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const result = yield* runHandoff(harness, {
         branch: "feature/from-origin",
         baseRef: "dev",
         startFromOrigin: true,
-        path: "/custom/worktree/location",
         runSetupScript: false,
       });
 
@@ -675,13 +672,13 @@ describe("t3_worktree_handoff", () => {
         refName: "abc123",
         newRefName: "feature/from-origin",
         baseRefName: "dev",
-        path: "/custom/worktree/location",
+        path: null,
       });
       // localStatus is always consulted now (repo pre-check), but its branch
       // must not override the explicit baseRef.
       expect(harness.localStatus).toHaveBeenCalled();
       expect(harness.runForThread).not.toHaveBeenCalled();
-      expect(result.worktreePath).toBe("/custom/worktree/location");
+      expect(result.worktreePath).toBe("/worktrees/project/feature/from-origin");
       expect(result.startedFromOrigin).toBe(true);
       expect(result.setupScript).toEqual({ status: "skipped" });
     });
@@ -954,7 +951,7 @@ describe("t3_worktree_handoff", () => {
       yield* Fiber.join(interruption);
 
       expect(harness.dispatch).toHaveBeenCalledTimes(1);
-      expect(harness.sendToThread).toHaveBeenCalledTimes(1);
+      expect(harness.dispatch.mock.calls[0]?.[0]).toHaveProperty("continuation");
       // The setup script must also survive the pending interrupt; otherwise
       // the continuation run starts in a worktree that was never set up.
       expect(harness.runForThread).toHaveBeenCalledTimes(1);
@@ -984,33 +981,6 @@ describe("t3_worktree_handoff", () => {
         refName: "feature/rollback-branch-fails",
         force: true,
       });
-    });
-  });
-
-  it.effect("accepts a Windows drive path under win32 path semantics", () => {
-    const harness = makeHarness({ pathSemantics: "win32" });
-    return Effect.gen(function* () {
-      const result = yield* runHandoff(harness, {
-        branch: "feature/windows-path",
-        path: "C:\\worktrees\\custom",
-      });
-      expect(result.worktreePath).toBe("C:\\worktrees\\custom");
-      expect(harness.createWorktree).toHaveBeenCalledWith(
-        expect.objectContaining({ path: "C:\\worktrees\\custom" }),
-      );
-    });
-  });
-
-  it.effect("rejects a Windows drive path under posix path semantics", () => {
-    const harness = makeHarness({ pathSemantics: "posix" });
-    return Effect.gen(function* () {
-      // The schema-level pattern admits drive paths cross-platform; the
-      // runtime check reflects the host the worktree would be created on.
-      const exit = yield* Effect.exit(
-        runHandoff(harness, { branch: "feature/windows-path", path: "C:\\worktrees\\custom" }),
-      );
-      expectTypedFailure(exit, { _tag: "WorktreeMcpFailure", code: "invalid_request" });
-      expect(harness.createWorktree).not.toHaveBeenCalled();
     });
   });
 
@@ -1082,16 +1052,16 @@ describe("t3_worktree_handoff", () => {
     });
   });
 
-  it.effect("rejects a relative path", () => {
-    const harness = makeHarness();
-    return Effect.gen(function* () {
-      const exit = yield* Effect.exit(
-        runHandoff(harness, { branch: "feature/relative-path", path: "worktrees/nested" }),
-      );
-      expectTypedFailure(exit, { _tag: "WorktreeMcpFailure", code: "invalid_request" });
+  it.effect("rejects custom locations passed by a legacy caller", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness();
+      const input = { branch: "feature/location", path: "/custom/worktree" };
+      expectTypedFailure(yield* Effect.exit(runHandoff(harness, input)), {
+        code: "invalid_request",
+      });
       expect(harness.createWorktree).not.toHaveBeenCalled();
-    });
-  });
+    }),
+  );
 
   it.effect("fails when baseRef is omitted and HEAD is detached", () => {
     const harness = makeHarness({ currentBranch: null });
@@ -1128,6 +1098,24 @@ describe("t3_worktree_handoff", () => {
 });
 
 describe("t3_worktree_status", () => {
+  it.effect("prefers the checked-out branch over stale thread metadata", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness({
+        currentBranch: "actual",
+        thread: { worktreePath: "/worktrees/project/existing", branch: "recorded" },
+      });
+      expect((yield* runStatus(harness)).branch).toBe("actual");
+    }),
+  );
+  it.effect("reports detached HEAD even if the thread recorded a branch", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness({
+        currentBranch: null,
+        thread: { worktreePath: "/worktrees/project/existing", branch: "recorded" },
+      });
+      expect((yield* runStatus(harness)).branch).toBeNull();
+    }),
+  );
   it.effect("reports an unattached thread", () => {
     const harness = makeHarness({ newWorktreesStartFromOrigin: true });
     return Effect.gen(function* () {
@@ -1188,21 +1176,12 @@ describe("t3_worktree_status", () => {
 describe("WorktreeMcpHandoffInput schema", () => {
   const decode = Schema.decodeUnknownEffect(WorktreeMcpHandoffInput);
 
-  it.effect("accepts POSIX, Windows drive, and UNC absolute paths", () =>
+  it.effect("does not advertise or decode a custom checkout location", () =>
     Effect.gen(function* () {
-      for (const path of ["/abs/posix", "C:\\abs\\drive", "C:/abs/drive", "\\\\host\\share"]) {
-        const decoded = yield* decode({ branch: "feature/x", path });
-        expect(decoded.path).toBe(path);
-      }
-    }),
-  );
-
-  it.effect("rejects relative paths", () =>
-    Effect.gen(function* () {
-      for (const path of ["worktrees/nested", "./nested", "../sibling"]) {
-        const exit = yield* Effect.exit(decode({ branch: "feature/x", path }));
-        expect(Exit.isFailure(exit), `path '${path}' should be rejected`).toBe(true);
-      }
+      expect(WorktreeMcpHandoffInput.fields).not.toHaveProperty("path");
+      expect(yield* decode({ branch: "feature/x", path: "/custom/worktree" })).not.toHaveProperty(
+        "path",
+      );
     }),
   );
 

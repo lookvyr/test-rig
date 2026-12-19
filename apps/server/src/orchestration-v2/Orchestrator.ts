@@ -577,6 +577,37 @@ function mayStartSubagentFollowup(
   return command.createdBy === "user" || command.creationSource === "mcp";
 }
 
+// A workspace change detaches the session, which can settle the calling run at once. Queuing its
+// follow-up in a later command would let a delegated task report its result before that exists.
+function metadataUpdateContinuation(
+  command: Extract<OrchestrationV2Command, { readonly type: "thread.metadata.update" }>,
+): Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }> | undefined {
+  const continuation = command.continuation;
+  if (continuation === undefined) return;
+  return {
+    type: "message.dispatch",
+    commandId: command.commandId,
+    threadId: command.threadId,
+    messageId: continuation.messageId,
+    attachments: [],
+    dispatchMode: { type: "queue_after_active" },
+    createdBy: "agent",
+    ...("text" in continuation
+      ? { text: continuation.text, creationSource: "mcp" as const }
+      : {
+          text: "Handoff succeeded. You're in the new worktree. If work remains, continue here. Otherwise, confirm the move and stop.",
+          creationSource: "server" as const,
+          senderThreadId: command.threadId,
+          notification: {
+            source: { kind: "system" as const },
+            outcome: "updated" as const,
+            summary: "Resumed thread",
+            sourceRunId: continuation.resumeRunId,
+          },
+        }),
+  };
+}
+
 function isBlockingRun(run: OrchestrationV2Run): boolean {
   return (
     run.status === "preparing" ||
@@ -11773,7 +11804,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.pin.reorder":
       case "thread.active.reorder":
       case "thread.mark-unread":
-      case "thread.metadata.update":
       case "thread.pull-request.link":
       case "thread.pull-request.unlink":
       case "thread.pull-request-link.sync":
@@ -11786,6 +11816,54 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "provider.switch":
         yield* dispatchThreadMutation(command, events, effects);
         break;
+      case "thread.metadata.update": {
+        let continuation = metadataUpdateContinuation(command);
+        if (command.expectedActiveRunId !== undefined || continuation !== undefined) {
+          const { thread, runs } = yield* loadProjectionForCommand(command, ["runs"], {
+            runStatuses: ["preparing", "starting", "running", "waiting"],
+          });
+          const active = runs.find(isBlockingRun);
+          if (
+            thread.archivedAt !== null ||
+            thread.deletedAt !== null ||
+            (command.expectedActiveRunId !== undefined &&
+              (active?.id ?? null) !== command.expectedActiveRunId) ||
+            (active !== undefined && (yield* stopReachedRun(command, command.threadId, active.id)))
+          )
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause:
+                "The calling run stopped or another run took over during the worktree handoff.",
+            });
+          if (continuation !== undefined) {
+            if (isProviderNativeSubagentThread(thread))
+              return yield* new OrchestratorSubagentThreadReadOnlyError({
+                commandId: command.commandId,
+                threadId: command.threadId,
+              });
+            if (command.continuation !== undefined && "resumeRunId" in command.continuation) {
+              if (
+                active?.status !== "running" ||
+                active.id !== command.continuation.resumeRunId ||
+                active.providerThreadId === null
+              )
+                return yield* new OrchestratorDispatchError({
+                  commandId: command.commandId,
+                  commandType: command.type,
+                  cause: "The original run can no longer resume after the worktree handoff.",
+                });
+              continuation = { ...continuation, modelSelection: active.modelSelection };
+            }
+          }
+        }
+        yield* dispatchThreadMutation(command, events, effects);
+        if (continuation !== undefined) {
+          cancelUnsettledEffects = yield* dispatchMessage(continuation, events, effects);
+          yield* recordSubagentFollowup(continuation, events).pipe(mapDispatchError(command));
+        }
+        break;
+      }
       case "thread.pull-request-watch.sync":
         yield* dispatchPullRequestWatchSync(command, events, effects);
         break;
@@ -12268,11 +12346,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (command.type === "thread.create" && command.initialGroupId !== undefined) {
         return yield* groupChanges.withPermit(dispatch);
       }
-      if (command.type !== "message.dispatch" || !mayStartSubagentFollowup(command))
+      const message =
+        command.type === "thread.metadata.update" ? metadataUpdateContinuation(command) : command;
+      if (message?.type !== "message.dispatch" || !mayStartSubagentFollowup(message))
         return yield* dispatch;
-      const parentThreadId = yield* appOwnedSubagentParentThreadId(command.threadId).pipe(
+      const parentThreadId = yield* appOwnedSubagentParentThreadId(message.threadId).pipe(
         Effect.mapError(
-          (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          (cause) => new OrchestratorProjectionError({ threadId: message.threadId, cause }),
         ),
       );
       if (parentThreadId === undefined) return yield* dispatch;

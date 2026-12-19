@@ -74,6 +74,11 @@ export function withCreationProvenance(
       const { reviewPullRequest: _reviewPullRequest, ...rest } = command;
       return { ...rest, ...provenance };
     }
+    case "thread.metadata.update": {
+      // Only the handoff tool may enqueue an agent continuation on a binding change.
+      const { continuation: _continuation, ...rest } = command;
+      return rest;
+    }
     case "message.dispatch":
     case "thread.fork":
     case "thread.merge_back":
