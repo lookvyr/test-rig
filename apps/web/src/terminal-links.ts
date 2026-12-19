@@ -44,7 +44,10 @@ const QUOTE = /^["'\x60]/u;
 const WEB_URL = /https?:\/\/[^\s"'\x60<>“”‘’]+/iu;
 const POSITION_AFTER_QUOTE = /["'\x60]((?::\d+){0,2})$/u;
 const URL_SCHEME = /^[a-z][a-z\d+.-]*:/iu;
-const PATH_PREFIX = /^(?:~?\/|[a-z]:[\\/]|[\p{L}\p{M}\p{N}._$+@-]+[\\/])/iu;
+// Plain compiler output needs no decoding, delimiter checks or URI handling.
+// This grammar excludes network roots, quotes and terminal punctuation.
+const PLAIN_PATH = /^(?:[a-zA-Z]:[\\/]|~?\/|[\w.-]+[\\/])(?:[\w.-]+[\\/])*[\w.-]+(?::\d+){0,2}$/u;
+const PATH_PREFIX = /^(?:~?\/|[a-z]:[\\/]|[\p{L}\p{M}\p{N}._$+@ -]+[\\/])/iu;
 // Only a complete frame makes spaces and apostrophes in an unquoted path
 // unambiguous. Avoid joining diagnostics separated by ": " or two locations.
 const NODE_LOCATION = String.raw`(?:(?:\/(?!\/)|[A-Za-z]:[\\/])(?:[^:]|:(?!\s|\/\/|\d+:\d+ ))+|file:\/\/\/(?:[A-Za-z]:)?[^:]+):\d+:\d+`;
@@ -200,9 +203,13 @@ export function extractTerminalLinks(line: string): TerminalLinkMatch[] {
   for (const token of line.matchAll(TOKEN)) {
     const raw = token[0];
     if (!raw.includes("/") && !raw.includes("\\")) continue;
+    if (PLAIN_PATH.test(raw) && !raw.endsWith(".")) {
+      links.push({ kind: "path", text: raw, start: token.index, end: token.index + raw.length });
+      continue;
+    }
     // A URL can be embedded in a diagnostic or assignment. Its path and
     // query string belong to the URL, never to a second inferred file link.
-    const url = WEB_URL.exec(raw);
+    const url = raw.includes("://") ? WEB_URL.exec(raw) : null;
     if (url) {
       const text = trimClosingDelimiters(url[0]);
       const start = token.index + url.index;
@@ -217,7 +224,11 @@ export function extractTerminalLinks(line: string): TerminalLinkMatch[] {
       ? raw.slice(1, -1 - position.length)
       : trimClosingDelimiters(raw.slice(prefix));
     const end = position ? token.index + raw.length : start + printed.length;
-    const value = quoted ? printed + position : printed.replaceAll("\\ ", " ");
+    const value = quoted
+      ? printed + position
+      : printed.includes("\\ ")
+        ? printed.replaceAll("\\ ", " ")
+        : printed;
     if (!PATH_PREFIX.test(value) && !/^file:\/\//iu.test(value)) continue;
     const text = localTerminalPath(value);
     if (!text || text === "/" || text.endsWith(":")) continue;

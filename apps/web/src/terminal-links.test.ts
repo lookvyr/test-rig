@@ -26,6 +26,8 @@ describe("extractTerminalLinks", () => {
     ["    at main (", "C:\\Users\\Jane Doe\\index.ts:2:9", ")"],
     ['see "', "C:\\Users\\Jane Doe\\index.ts:2:9", '".'],
     ["see '", "src/日本 語/main.ts:2:9", "'"],
+    ["see '", "my app/src/hello world.ts:2:9", "'"],
+    ["PATH=", "/home/project/bin", ""],
     ["see ", "żółć/main.ts:12", ": failed"],
     ["see ", "src\\cafe\u0301.ts:12", ": failed"],
     ["see [(", "src/docs/(guide).ts:12:7", ")]."],
@@ -38,6 +40,7 @@ describe("extractTerminalLinks", () => {
   it.each([
     ["src/one\\ two\\ three.ts:2:3", "src/one two three.ts:2:3"],
     ["/tmp/hello\\ world.ts", "/tmp/hello world.ts"],
+    ["my\\ app/src/main.ts:4:1", "my app/src/main.ts:4:1"],
     ["file:///tmp/my%20app/index.ts:2:9", "/tmp/my app/index.ts:2:9"],
     ["file://localhost/c%3A/my%20app/index.ts:2:9", "c:/my app/index.ts:2:9"],
   ])("keeps the printed range while decoding %s", (printed, text) => {
