@@ -353,6 +353,14 @@ export const ThreadToolkitHandlersLive = ThreadToolkit.toLayer({
         .pipe(Effect.mapError(dispatchFailure));
       return { sequence: result.sequence };
     }),
+  send_to_user: (input) =>
+    Effect.gen(function* () {
+      yield* readMutationCaller();
+      return {
+        sentMessage: input.message,
+        message: "Shown to the user. Continue without repeating it.",
+      };
+    }),
   t3_submit_output: (input) =>
     Effect.gen(function* () {
       const { scope, threads, caller } = yield* readMutationCaller();

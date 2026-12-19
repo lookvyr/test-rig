@@ -402,6 +402,9 @@ export function summarizeT3ToolCalls(
     case "html-preview":
       label = phrase("Previewed", "preview", "an HTML page");
       break;
+    case "send-to-user":
+      label = phrase("Sent", "send", quantity(selected.length, "message"));
+      break;
     case "html-render":
       label = phrase("Rendered", "render", "an HTML page");
       break;

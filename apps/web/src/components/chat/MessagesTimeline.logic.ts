@@ -81,7 +81,7 @@ function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (entry.kind === "message") {
     return entry.message.role === "assistant" ? (entry.message.runId ?? null) : null;
   }
-  if (entry.kind === "html-render") return entry.runId;
+  if (entry.kind === "html-render" || entry.kind === "sent-message") return entry.runId;
   if (entry.kind === "proposed-plan") {
     return entry.proposedPlan.runId;
   }
@@ -612,6 +612,12 @@ type MessagesTimelineRowContent =
       resourceSummary?: boolean;
     }
   | {
+      kind: "sent-message";
+      id: string;
+      createdAt: string;
+      text: string;
+    }
+  | {
       kind: "html-render";
       id: string;
       createdAt: string;
@@ -744,6 +750,7 @@ function deriveSupersededAttemptFolds(
       entry.attempt?.status !== "superseded" ||
       unfoldedRunIds.has(entry.attempt.runId) ||
       (entry.kind === "message" && entry.message.role === "user") ||
+      entry.kind === "sent-message" ||
       entry.kind === "html-render" ||
       timelineEntryIsPersistentResourceCard(entry) ||
       liveSubagentEntryIds.has(entry.id) ||
@@ -1943,6 +1950,16 @@ export function deriveMessagesTimelineRows(input: {
       continue;
     }
 
+    if (timelineEntry.kind === "sent-message") {
+      nextRows.push({
+        kind: "sent-message",
+        id: timelineEntry.id,
+        createdAt: timelineEntry.createdAt,
+        text: timelineEntry.text,
+      });
+      continue;
+    }
+
     if (timelineEntry.kind === "html-render") {
       nextRows.push({
         kind: "html-render",
@@ -2401,6 +2418,11 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.failed === bc.failed &&
         a.failure === bc.failure
       );
+    }
+
+    case "sent-message": {
+      const bs = b as typeof a;
+      return a.createdAt === bs.createdAt && a.text === bs.text;
     }
 
     case "html-render": {

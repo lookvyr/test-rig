@@ -11,6 +11,9 @@ import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 
 import * as Predicate from "effect/Predicate";
 
+export const SEND_TO_USER_TOOL_NAME = "send_to_user";
+export const SEND_TO_USER_MAX_LENGTH = 4_000;
+
 const MAX_PARSED_BYTES = 16_384;
 const MAX_METADATA_BYTES = 8_192;
 const MAX_ID_LENGTH = 256;
@@ -32,6 +35,7 @@ interface ResultEnvelope {
 }
 
 interface CompactToolOutput {
+  sentMessage?: string;
   htmlRender?: HtmlRenderReference;
   isError?: true;
   threadId?: string;
@@ -117,6 +121,12 @@ export function compactDynamicToolOutput(value: unknown): CompactToolOutput | un
   const output: CompactToolOutput = result.failed ? { isError: true } : {};
   const data = budget.exceeded ? undefined : result.data;
   if (data !== undefined) {
+    if (
+      typeof data.sentMessage === "string" &&
+      data.sentMessage.trim() !== "" &&
+      data.sentMessage.length <= SEND_TO_USER_MAX_LENGTH
+    )
+      output.sentMessage = data.sentMessage;
     const htmlRender = readHtmlRenderReference(data.htmlRender);
     if (htmlRender !== undefined) output.htmlRender = htmlRender;
     for (const key of ["threadId", "messageId", "taskId", "scheduledTaskId"] as const) {
@@ -165,6 +175,16 @@ export function compactDynamicToolOutput(value: unknown): CompactToolOutput | un
     delete output.status;
   }
   return Object.keys(output).length === 0 ? undefined : output;
+}
+
+/** Render only successful replies from Test Rig's own message tool. */
+export function sentMessageFromToolItem(item: {
+  readonly toolName: string | null | undefined;
+  readonly output?: unknown;
+}): string | undefined {
+  if (resolveT3McpToolId(item.toolName) !== SEND_TO_USER_TOOL_NAME) return undefined;
+  const output = compactDynamicToolOutput(item.output);
+  return output?.isError ? undefined : output?.sentMessage;
 }
 
 export function htmlRenderFromToolItem(item: {

@@ -445,3 +445,12 @@ it.effect("accepts a structured result only on the caller even if a target is su
     expect(yield* handle("t3_submit_output", supplied)).toEqual({ runId: caller.activeRunId });
   }),
 );
+
+it.effect("shows Markdown on the calling thread without sending a new turn", () =>
+  Effect.gen(function* () {
+    const { handle, commands } = yield* organizeFixture("self");
+    const message = "Draft\n\n> This is a full response.\n\n    npm test";
+    expect(yield* handle("send_to_user", { message })).toMatchObject({ sentMessage: message });
+    expect(commands).toHaveLength(0);
+  }),
+);

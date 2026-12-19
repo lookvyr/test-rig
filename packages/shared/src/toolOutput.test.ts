@@ -2,12 +2,29 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   compactDynamicToolOutput,
+  SEND_TO_USER_MAX_LENGTH,
+  sentMessageFromToolItem,
   MAX_TOOL_OUTPUT_IMAGES,
   toolOutputImages,
   toolOutputIndicatesFailure,
 } from "./toolOutput.ts";
 
 describe("compactDynamicToolOutput", () => {
+  it("keeps a complete mid-turn message and only presents successful built-in calls", () => {
+    const longest = "界".repeat(SEND_TO_USER_MAX_LENGTH);
+    const output = [
+      { type: "text", text: JSON.stringify({ sentMessage: longest, message: "Shown." }) },
+    ];
+    const toolName = "mcp__test_rig__send_to_user";
+    expect(sentMessageFromToolItem({ toolName, output })).toBe(longest);
+    expect(
+      sentMessageFromToolItem({ toolName, output: { sentMessage: "oops", isError: true } }),
+    ).toBeUndefined();
+    expect(
+      sentMessageFromToolItem({ toolName: "mcp__unrelated__send_to_user", output }),
+    ).toBeUndefined();
+    expect(compactDynamicToolOutput({ sentMessage: longest + "界" })).toBeUndefined();
+  });
   it("extracts IDs through the MCP result envelopes used by T3 summaries", () => {
     const metadata = { threadId: "thread-1", messageId: "message-1" };
     const json = JSON.stringify({ ...metadata, response: "Private response body" });
