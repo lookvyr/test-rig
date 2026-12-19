@@ -455,14 +455,20 @@ export function filterCommandPaletteGroups(input: {
   const searchesEverything = !input.isInSubmenu && !isActionsFilter;
   // On equal match classes, groups keep this order: threads, what people search
   // for most, right after commands.
+  // Project picker leaves name destinations. The command-only filter
+  // includes only nested thread commands such as Copy > Thread ID.
+  const nested = input.allOptions?.nestedItems ?? [];
+  const nestedCommands = isActionsFilter
+    ? nested.filter((item) => item.value.startsWith("thread-action:"))
+    : nested;
+  if (!input.isInSubmenu && nestedCommands.length > 0) {
+    searchableGroups.push({
+      value: "nested-search",
+      label: "Suggestions",
+      items: nestedCommands,
+    });
+  }
   if (searchesEverything) {
-    if (input.allOptions && input.allOptions.nestedItems.length > 0) {
-      searchableGroups.push({
-        value: "nested-search",
-        label: "Suggestions",
-        items: input.allOptions.nestedItems,
-      });
-    }
     if (input.threadSearchItems.length > 0) {
       searchableGroups.push({
         value: "threads-search",

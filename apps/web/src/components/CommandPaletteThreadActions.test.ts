@@ -53,6 +53,7 @@ describe("current thread commands", () => {
   it("supports the command-only filter and uses the shared keybinding command", () => {
     const { search } = fixture();
     expect(search(">pin thread")[0]).toMatchObject({ shortcutCommand: "thread.pin" });
+    expect(search(">copy thread id")[0]?.value).toBe("thread-action:copy-thread-id");
     expect(search("regenerate title")[0]).toMatchObject({
       shortcutCommand: "thread.regenerateTitle",
     });

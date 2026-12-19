@@ -46,8 +46,14 @@ class FakeElement {
     return this.dataset[name] ?? null;
   }
 
-  matches() {
-    return false;
+  matches(selector: string) {
+    return selector === "button:focus-visible" && this.tagName === "button";
+  }
+
+  querySelector(selector: string) {
+    if (selector === "button:not(:disabled)")
+      return this.querySelectorAll("button").find((button) => !button.disabled) ?? null;
+    return null;
   }
 
   click() {
@@ -298,6 +304,17 @@ describe("showContextMenuFallback", () => {
     expect(isContextMenuOpen()).toBe(false);
   });
 
+  it("focuses the first available action for keyboard openers and restores focus on Tab", async () => {
+    const doc = document as unknown as FakeDocument;
+    const trigger = doc.body.appendChild(doc.createElement("button"));
+    trigger.focus();
+    const result = showContextMenuFallback(nested);
+    expect(doc.activeElement).toBe(findButton("Pin"));
+    expect(press("Tab").defaultPrevented).toBe(false);
+    expect(doc.activeElement).toBe(trigger);
+    await expect(result).resolves.toBeNull();
+  });
+
   it("keeps a left-opening submenu during diagonal travel across an adjacent action", async () => {
     const doc = document as unknown as FakeDocument;
     const result = showContextMenuFallback(nested, { x: 1230, y: 50 });
@@ -326,6 +343,19 @@ describe("showContextMenuFallback", () => {
     findButton("Delete")?.dispatchEvent(new FakeDomEvent("mouseenter"));
     doc.dispatchEvent(new FakeDomEvent("mousemove", { clientX: 40, clientY: 40 }));
     expect(findButton("Branch")).toBeUndefined();
+    press("Escape");
+    await expect(result).resolves.toBeNull();
+  });
+
+  it("closes only the deepest submenu after a pointer to keyboard switch", async () => {
+    const result = showContextMenuFallback(nested);
+    const copy = findButton("Copy");
+    copy?.dispatchEvent(new FakeDomEvent("mouseenter"));
+    expect(findButton("Path")).toBeDefined();
+    press("Escape");
+    expect(findButton("Path")).toBeUndefined();
+    expect(document.activeElement).toBe(copy);
+    expect(isContextMenuOpen()).toBe(true);
     press("Escape");
     await expect(result).resolves.toBeNull();
   });

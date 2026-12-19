@@ -119,7 +119,7 @@ import {
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { isElectron } from "../env";
-import { readLocalApi } from "../localApi";
+import { hasOpenContextMenu, readLocalApi } from "../localApi";
 import { useDiffPanelStore } from "../diffPanelStore";
 import { ThreadPullRequestsPanel } from "./pull-requests/ThreadPullRequestsPanel";
 import {
@@ -229,7 +229,6 @@ import { NO_PROVIDER_MODEL_SELECTION } from "../providerInstances";
 import { getClientSettings, useClientSettings, useEnvironmentSettings } from "../hooks/useSettings";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useThreadActionMenu } from "../hooks/useThreadActionMenu";
-import { isContextMenuOpen } from "../contextMenuFallback";
 import { THREAD_ACTION_SHORTCUTS } from "./threadActionMenu.logic";
 import { resolveAppModelSelectionForInstance } from "../modelSelection";
 import { COMPACT_COMMAND_PATTERN } from "../lib/compactBeforeSend";
@@ -4805,10 +4804,10 @@ function ChatViewContent(props: ChatViewProps) {
 
   const openThreadMenu = useCallback(
     (position: { x: number; y: number }) => {
-      if (!isServerThread || !activeThreadRef) return;
-      void createThreadMenu({ threadRef: activeThreadRef, surface: "header" })?.show(position);
+      if (!isServerThread) return;
+      void createThreadMenu({ threadRef: routeThreadRef, surface: "header" })?.show(position);
     },
-    [activeThreadRef, createThreadMenu, isServerThread],
+    [routeThreadRef, createThreadMenu, isServerThread],
   );
   const findInThread = useCallback(() => {
     cancelTimelineLiveFollowForUserNavigation();
@@ -4821,7 +4820,7 @@ function ChatViewContent(props: ChatViewProps) {
   useEffect(() => {
     if (background) return;
     const handler = (event: globalThis.KeyboardEvent) => {
-      if (isContextMenuOpen()) return;
+      if (hasOpenContextMenu()) return;
       if (preventRepeatedTerminalCloseShortcut(event, keybindings)) {
         event.stopPropagation();
         return;

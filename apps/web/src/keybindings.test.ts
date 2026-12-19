@@ -1090,6 +1090,28 @@ describe("thread and panel default shortcuts", () => {
       }
     });
 
+    it(`resolves custom read and title bindings and their hints on ${platform}`, () => {
+      const modifier = platform === "MacIntel" ? { metaKey: true } : { ctrlKey: true };
+      for (const [key, command] of [
+        ["u", "thread.toggleRead"],
+        ["r", "thread.regenerateTitle"],
+      ] as const) {
+        const binding = modShortcut(key, { altKey: true });
+        const config = compile([
+          { shortcut: binding, command, whenAst: whenNot(whenIdentifier("terminalFocus")) },
+        ]);
+        const shortcut = event({ ...modifier, key, altKey: true });
+        assert.strictEqual(resolveShortcutCommand(shortcut, config, { platform }), command);
+        assert.strictEqual(
+          shortcutLabelForCommand(config, command, { platform }),
+          formatShortcutLabel(binding, platform),
+        );
+        assert.isNull(
+          resolveShortcutCommand(shortcut, config, { platform, context: { terminalFocus: true } }),
+        );
+      }
+    });
+
     it(`respects terminal focus on ${platform}`, () => {
       const modifier = platform === "MacIntel" ? { metaKey: true } : { ctrlKey: true };
       for (const [key, command] of [

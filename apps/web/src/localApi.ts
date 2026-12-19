@@ -1,9 +1,15 @@
 import type { ContextMenuItem, LocalApi } from "@t3tools/contracts";
 
-import { showContextMenuFallback } from "./contextMenuFallback";
+import { isContextMenuOpen, showContextMenuFallback } from "./contextMenuFallback";
 import { readBrowserClientSettings, writeBrowserClientSettings } from "./clientPersistenceStorage";
 
 let cachedApi: LocalApi | undefined;
+let nativeMenus = 0;
+
+/** Native menus live outside the DOM, so floating-layer checks cannot see them. */
+export function hasOpenContextMenu(): boolean {
+  return nativeMenus > 0 || isContextMenuOpen();
+}
 
 function createBrowserLocalApi(): LocalApi {
   return {
@@ -38,7 +44,12 @@ function createBrowserLocalApi(): LocalApi {
         position?: { x: number; y: number },
       ): Promise<T | null> => {
         if (window.desktopBridge) {
-          return window.desktopBridge.showContextMenu(items, position) as Promise<T | null>;
+          nativeMenus++;
+          try {
+            return (await window.desktopBridge.showContextMenu(items, position)) as T | null;
+          } finally {
+            nativeMenus--;
+          }
         }
         return showContextMenuFallback(items, position);
       },
