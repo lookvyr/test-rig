@@ -1440,8 +1440,6 @@ export const OrchestrationV2Notification = Schema.Struct({
   outcome: Schema.Literals(["completed", "failed", "cancelled", "updated", "unknown"]),
   summary: TrimmedNonEmptyString,
   detail: Schema.optional(Schema.String),
-  /** The run resumed after moving the thread to a worktree. */
-  sourceRunId: Schema.optional(RunId),
 });
 export type OrchestrationV2Notification = typeof OrchestrationV2Notification.Type;
 

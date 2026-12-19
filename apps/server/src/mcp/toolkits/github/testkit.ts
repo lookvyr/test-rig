@@ -42,7 +42,7 @@ import { McpInvocationContext } from "../../McpInvocationContext.ts";
 import { GitHubHandlersLive } from "./handlers.ts";
 import { GitHubToolkit } from "./tools.ts";
 
-const encodeFixture = Schema.encodeSync(Schema.UnknownFromJsonString);
+const encodeFixture = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 export const head = "a".repeat(40);
 export const projectId = ProjectId.make("github-project");
