@@ -1,9 +1,12 @@
 import {
+  legacyThreadPullRequestKey,
+  resolveThreadPullRequestChains,
+  threadPullRequestKeysEqual,
   threadPullRequestsOf,
+  visibleThreadPullRequests,
   threadPullRequestAutoLinkEnabled,
 } from "@t3tools/shared/threadPullRequests";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import {
   CommandId,
   type EventId,
@@ -113,6 +116,70 @@ export function threadHasQueuedTurnStart(
   ].every((value) => value === null || value < messageAtMs);
 }
 
+type SettlementPullRequestLink = NonNullable<
+  ProjectionStore.ProjectionSettlementCandidate["pullRequests"]
+>[number];
+
+/** When the linked pull request merged or closed, or -Infinity if it has not. */
+function linkTerminalAtMs(link: SettlementPullRequestLink): number {
+  const snapshot = link.snapshot;
+  const value = snapshot?.state === "merged" ? snapshot.mergedAt : snapshot?.closedAt;
+  const timestamp = Date.parse(value ?? "");
+  return Number.isNaN(timestamp) ? Number.NEGATIVE_INFINITY : timestamp;
+}
+
+/** Exclude links added after merge or close; they record completed work rather than outcomes this thread awaits. */
+function settlementPullRequestLinks(
+  links: ReadonlyArray<SettlementPullRequestLink>,
+): ReadonlyArray<SettlementPullRequestLink> {
+  return visibleThreadPullRequests(links).filter((link) => {
+    if (link.snapshot === null || link.snapshot.state === "open") return true;
+    const linkedAtMs = Date.parse(link.linkedAt);
+    return Number.isNaN(linkedAtMs) || linkTerminalAtMs(link) >= linkedAtMs;
+  });
+}
+
+// Agents also link PRs they handle from another checkout. A branch name alone
+// can match a different repository or a fork.
+function threadOwnsPullRequest(thread: ProjectionStore.ProjectionSettlementCandidate) {
+  const branch = thread.branchPullRequest && legacyThreadPullRequestKey(thread.branchPullRequest);
+  return (link: SettlementPullRequestLink) =>
+    link.source === "created" ||
+    link.source === "manual" ||
+    ("reviewTarget" in link && link.reviewTarget === true) ||
+    thread.pullRequestAssociation?.mode === "linked" ||
+    (branch != null && threadPullRequestKeysEqual(link, branch));
+}
+
+function latestOwnedPullRequest(
+  thread: ProjectionStore.ProjectionSettlementCandidate,
+  links: ReadonlyArray<SettlementPullRequestLink>,
+) {
+  const owns = threadOwnsPullRequest(thread);
+  if (!links.some(owns)) return null;
+  const candidates = links.every(owns)
+    ? links
+    : resolveThreadPullRequestChains(links).flatMap(({ layers }) =>
+        layers.some(owns) ? layers : [],
+      );
+  return candidates.reduce((current, candidate) =>
+    linkTerminalAtMs(candidate) > linkTerminalAtMs(current) ? candidate : current,
+  ).snapshot;
+}
+
+function needsPullRequestLookup(thread: ProjectionStore.ProjectionSettlementCandidate): boolean {
+  const links = visibleThreadPullRequests(thread.pullRequests ?? []);
+  // A dismissed link must not be rediscovered by a branch lookup.
+  if (thread.pullRequests?.some((link) => link.source === "stack-dismissed")) return false;
+  if (links.length === 0) return true;
+  // Never look up a legacy link again after the link-time check excluded it.
+  if (thread.linkedPullRequest != null) return false;
+  const owns = threadOwnsPullRequest(thread);
+  return links.every(
+    (link) => link.snapshot !== null && link.snapshot.state !== "open" && !owns(link),
+  );
+}
+
 function pullRequestSettles(
   thread: Pick<
     OrchestrationV2ThreadShell,
@@ -182,30 +249,21 @@ export function resolveAutoSettlementAt(input: {
 }): DateTime.Utc | null {
   const { thread } = input;
   let pullRequest = thread.pullRequestAssociation?.mode === "unlinked" ? null : input.pullRequest;
-  const links = visibleThreadPullRequests(
+  const links = settlementPullRequestLinks(
     thread.pullRequestAssociation == null
       ? (thread.pullRequests ?? [])
       : threadPullRequestsOf(thread),
   );
   if (links.some((link) => link.snapshot === null || link.snapshot.state === "open")) return null;
   if (links.length > 0) {
-    const terminalAt = (link: (typeof links)[number]) => {
-      const snapshot = link.snapshot;
-      const value = snapshot?.state === "merged" ? snapshot.mergedAt : snapshot?.closedAt;
-      const timestamp = Date.parse(value ?? "");
-      return Number.isNaN(timestamp) ? Number.NEGATIVE_INFINITY : timestamp;
-    };
-    const latest = links.reduce((current, candidate) =>
-      terminalAt(candidate) > terminalAt(current) ? candidate : current,
-    );
-    pullRequest =
-      latest.snapshot === null
-        ? null
-        : {
-            state: latest.snapshot.state,
-            mergedAt: latest.snapshot.mergedAt ?? null,
-            closedAt: latest.snapshot.closedAt ?? null,
-          };
+    const latest = latestOwnedPullRequest(thread, links);
+    if (latest !== null) {
+      pullRequest = {
+        state: latest.state,
+        mergedAt: latest.mergedAt ?? null,
+        closedAt: latest.closedAt ?? null,
+      };
+    }
   }
   if (!isAutoSettlementCandidate(thread, input.nowMs)) return null;
   const activityAtMs = latestMillis([
@@ -376,10 +434,7 @@ export const make = Effect.gen(function* () {
     ))
       .filter((thread) => thread !== null)
       .filter(threadPullRequestAutoLinkEnabled)
-      .filter(
-        (thread) =>
-          thread.pullRequestAssociation == null && (thread.pullRequests ?? []).length === 0,
-      );
+      .filter((thread) => thread.pullRequestAssociation == null && needsPullRequestLookup(thread));
     // Use the same cwd as the sidebar so both paths share GitManager's PR cache.
     const lookupCwdByThreadId = new Map<string, string>();
     yield* Effect.forEach(

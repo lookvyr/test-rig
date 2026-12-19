@@ -385,6 +385,40 @@ describe("resolveAutoSettlementAt", () => {
               closedAt: state === "closed" ? DateTime.formatIso(at(-1)) : null,
             },
     });
+    const merged = { ...link(1, "merged"), source: "agent" as const };
+    const review = { ...merged, reviewTarget: true as const };
+    const settle = (...pullRequests: ThreadPullRequestLink[]) =>
+      ThreadSettlementService.resolveAutoSettlementAt({
+        thread: shell({ latestUserMessageAt: at(-600_000), pullRequests, worktreePath: "/review" }),
+        pullRequest: null,
+        nowMs: NOW_MS,
+        autoSettleAfterDays: null,
+        autoSettleOnMerge: true,
+      });
+    expect(settle(merged)).toBeNull();
+    expect(settle(review)).toEqual(at(-600_000));
+    expect(settle(review, link(2, "open"))).toBeNull();
+    expect(settle({ ...review, linkedAt: DateTime.formatIso(at(0)) })).toBeNull();
+    // An unrelated recent merge cannot revive a stale personal PR as a settlement signal.
+    const owned = link(2, "merged");
+    expect(
+      settle(merged, {
+        ...owned,
+        snapshot: { ...owned.snapshot!, mergedAt: DateTime.formatIso(at(-1_200_000)) },
+      }),
+    ).toBeNull();
+    // A linked stack counts when the thread owns one layer.
+    expect(
+      settle(merged, {
+        ...owned,
+        snapshot: {
+          ...owned.snapshot!,
+          headBranch: "main",
+          baseBranch: "trunk",
+          mergedAt: DateTime.formatIso(at(-1_200_000)),
+        },
+      }),
+    ).toEqual(at(-600_000));
     for (const state of ["open", null, "closed", "merged"] as const) {
       const result = ThreadSettlementService.resolveAutoSettlementAt({
         thread: shell({
