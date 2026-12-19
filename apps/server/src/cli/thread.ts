@@ -164,10 +164,27 @@ export const resolveThreadModel = Effect.fn("cli.thread.resolveThreadModel")(fun
   const provider = requested
     ? providers.find((row) => row.instanceId === requested.instanceId && usable(row))
     : providers.find((row) => usable(row) && row.models.length > 0);
-  if (!provider)
+  if (!provider) {
+    const details = providers
+      .filter((row) => !requested || row.instanceId === requested.instanceId)
+      .map((row) => {
+        const reason = !row.enabled
+          ? "disabled"
+          : !row.installed
+            ? "executable unavailable"
+            : row.auth.status === "unauthenticated"
+              ? "sign-in required"
+              : row.status === "error"
+                ? "health check failed"
+                : !row.models.length
+                  ? "no models available"
+                  : "permission mode unavailable";
+        return `${row.instanceId} (${reason})`;
+      });
     return yield* threadError(
-      "Choose an available Codex or Claude Code instance that supports this thread's permission mode.",
+      `Choose an available Codex or Claude Code instance supporting ${runtimeMode}. ${details.join(", ") || "No matching instance is configured."}`,
     );
+  }
   const advertised = requested
     ? provider.models.find((model) => model.slug === requested.model)
     : (provider.models.find((model) => model.isDefault) ?? provider.models[0]);

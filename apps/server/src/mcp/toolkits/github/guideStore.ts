@@ -112,10 +112,15 @@ export const guideStoreLayer = Layer.effect(
               yield* save(key, { guide: previous.guide, run });
             }),
           ),
+          // A reader may have captured the previous Running file while the
+          // result was being saved. Keep the job visible until that reader
+          // releases the lock, or it can overwrite the result as a crash.
           Effect.ensuring(
-            Effect.sync(() => {
-              active.delete(key);
-            }),
+            lock.withPermit(
+              Effect.sync(() => {
+                active.delete(key);
+              }),
+            ),
           ),
         );
         yield* Effect.forkIn(Effect.interruptible(job), scope);
