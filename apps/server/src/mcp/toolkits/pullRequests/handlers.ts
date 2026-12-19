@@ -24,6 +24,7 @@ import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { provideDispatchModeLimit } from "../../../orchestration-v2/DispatchModeLimit.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import { PullRequestSyncReactor } from "../../../orchestration-v2/PullRequestSyncReactor.ts";
 import {
@@ -220,7 +221,7 @@ const make = Effect.gen(function* () {
         ? readWritableThread(threadId)
         : readThread(threadId);
       if (writing) yield* assertUnattendedCaller(caller, "Changes to another thread's PRs");
-      return { caller, thread: projection.thread };
+      return { caller, thread: projection.thread, guard: provideDispatchModeLimit(scope, caller) };
     }
     const thread = yield* engine
       .getThreadShell(scope.threadId)
@@ -229,7 +230,7 @@ const make = Effect.gen(function* () {
       return yield* new PullRequestThreadNotFoundError({ threadId: scope.threadId });
     }
     if (writing) yield* readMutationCaller();
-    return { caller: thread, thread };
+    return { caller: thread, thread, guard: provideDispatchModeLimit(scope, thread) };
   });
 
   const projectOf = (
@@ -269,7 +270,10 @@ const make = Effect.gen(function* () {
     input: PullRequestTargetInput,
     watching: boolean,
   ) {
-    const { thread, caller } = yield* requireThread(PullRequestWatchFailedError, input.threadId);
+    const { thread, caller, guard } = yield* requireThread(
+      PullRequestWatchFailedError,
+      input.threadId,
+    );
     const project = yield* projectOf(thread, PullRequestWatchFailedError);
     const target = yield* resolveTarget(input, project);
     const watchedLink = (shell: LinkedThread) =>
@@ -303,7 +307,7 @@ const make = Effect.gen(function* () {
         watching,
         ...(watching ? { link: { url: target.url, source: "agent" as const } } : {}),
       })
-      .pipe(Effect.catchCause(dispatchFailure(PullRequestWatchFailedError)));
+      .pipe(guard, Effect.catchCause(dispatchFailure(PullRequestWatchFailedError)));
     const { thread: after } = yield* requireThread(
       PullRequestWatchFailedError,
       input.threadId,
@@ -322,6 +326,7 @@ const make = Effect.gen(function* () {
   const link = Effect.fn("PullRequestsToolkit.link")(function* (
     thread: LinkedThread,
     target: ResolvedTarget,
+    guard: ReturnType<typeof provideDispatchModeLimit>,
   ) {
     const existing = visibleThreadPullRequests(threadPullRequestsOf(thread)).some((item) =>
       threadPullRequestKeysEqual(item, target),
@@ -337,7 +342,7 @@ const make = Effect.gen(function* () {
           ...target,
           source: "agent",
         })
-        .pipe(Effect.catchCause(dispatchFailure(PullRequestLinkFailedError)));
+        .pipe(guard, Effect.catchCause(dispatchFailure(PullRequestLinkFailedError)));
     }
     return { ...target, alreadyLinked: existing };
   });
@@ -345,6 +350,7 @@ const make = Effect.gen(function* () {
   const unlink = Effect.fn("PullRequestsToolkit.unlink")(function* (
     thread: LinkedThread,
     target: ResolvedTarget,
+    guard: ReturnType<typeof provideDispatchModeLimit>,
   ) {
     const { host, repository, number } = target;
     const wasLinked = visibleThreadPullRequests(threadPullRequestsOf(thread)).some((item) =>
@@ -360,7 +366,7 @@ const make = Effect.gen(function* () {
           repository,
           number,
         })
-        .pipe(Effect.catchCause(dispatchFailure(PullRequestUnlinkFailedError)));
+        .pipe(guard, Effect.catchCause(dispatchFailure(PullRequestUnlinkFailedError)));
     }
     return { host, repository, number, wasLinked };
   });
@@ -368,7 +374,10 @@ const make = Effect.gen(function* () {
   return PullRequestsToolkit.of({
     link_pull_request: (input) =>
       Effect.gen(function* () {
-        const { thread, caller } = yield* requireThread(PullRequestLinkFailedError, input.threadId);
+        const { thread, caller, guard } = yield* requireThread(
+          PullRequestLinkFailedError,
+          input.threadId,
+        );
         const project = yield* projectOf(thread, PullRequestLinkFailedError);
         const target = yield* resolveTarget(input, project);
         yield* requireGitHubEnabled;
@@ -379,11 +388,11 @@ const make = Effect.gen(function* () {
         ) {
           return yield* new PullRequestUrlInvalidError({});
         }
-        return yield* link(thread, target);
+        return yield* link(thread, target, guard);
       }),
     link_pull_requests: (input) =>
       Effect.gen(function* () {
-        const { thread } = yield* requireThread(PullRequestLinkFailedError, input.threadId);
+        const { thread, guard } = yield* requireThread(PullRequestLinkFailedError, input.threadId);
         const project = yield* projectOf(thread, PullRequestLinkFailedError);
         yield* requireGitHubEnabled;
         const linked = new Map<string, Group>();
@@ -401,7 +410,7 @@ const make = Effect.gen(function* () {
           const key = threadPullRequestKeyOf(target);
           if (seen.has(key)) continue;
           seen.add(key);
-          const result = yield* link(thread, target);
+          const result = yield* link(thread, target, guard);
           if (!result.alreadyLinked) linkedCount++;
           groupByRepository(
             result.alreadyLinked ? alreadyLinked : linked,
@@ -418,23 +427,33 @@ const make = Effect.gen(function* () {
       }),
     unlink_pull_request: (input) =>
       Effect.gen(function* () {
-        const { thread } = yield* requireThread(PullRequestUnlinkFailedError, input.threadId);
+        const { thread, guard } = yield* requireThread(
+          PullRequestUnlinkFailedError,
+          input.threadId,
+        );
         const project = yield* projectOf(thread, PullRequestUnlinkFailedError);
-        return yield* unlink(thread, yield* resolveTarget(input, project));
+        return yield* unlink(thread, yield* resolveTarget(input, project), guard);
       }),
     unlink_pull_requests: (input) =>
       Effect.gen(function* () {
-        const { thread } = yield* requireThread(PullRequestUnlinkFailedError, input.threadId);
+        const { thread, guard } = yield* requireThread(
+          PullRequestUnlinkFailedError,
+          input.threadId,
+        );
         const visible = visibleThreadPullRequests(threadPullRequestsOf(thread));
         const unlinked = new Map<string, Group & { state: PullRequestState }>();
         let unlinkedCount = 0;
         for (const item of visible) {
           const state = item.snapshot?.state;
           if (!state || !input.states.includes(state)) continue;
-          const { host, repository, number } = yield* unlink(thread, {
-            ...normalizeThreadPullRequestKey(item),
-            url: item.url,
-          });
+          const { host, repository, number } = yield* unlink(
+            thread,
+            {
+              ...normalizeThreadPullRequestKey(item),
+              url: item.url,
+            },
+            guard,
+          );
           groupByRepository(unlinked, { host, repository, state, numbers: [] }, number, state);
           unlinkedCount++;
         }
