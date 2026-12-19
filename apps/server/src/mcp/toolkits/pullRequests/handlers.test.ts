@@ -162,7 +162,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
   const dependencies = Layer.mergeAll(
     ServerSettings.layerTest({ sourceControlProviders: { github: !options.disabled } }),
     Layer.mock(ThreadManagementService)({
-      getThreadShell: () => Effect.succeed(shell),
+      getThreadShell: (id) => Effect.succeed(shell ? { ...shell, id } : null),
       getProjectThreadRecords: ({ threadId }) =>
         Effect.succeed({ thread: { ...shell, id: threadId } } as never),
     }),

@@ -38,7 +38,7 @@ it.effect(
           capabilities: new Set(["orchestration", "worktree"] as const),
         }),
         Layer.mock(ThreadManagementService)({
-          getThreadShell: () => Effect.succeed(v2ThreadShell),
+          getThreadShell: (id) => Effect.succeed({ ...v2ThreadShell, id }),
           getProjectThreadRecords: ({ threadId }) => {
             expect(threadId).toBe(target);
             return Effect.succeed({

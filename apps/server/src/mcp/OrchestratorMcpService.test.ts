@@ -392,7 +392,7 @@ describe("OrchestratorMcpService", () => {
         const taskId = NodeId.make("node:mcp-cancel-task");
         const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
         const parentProjection = {
-          thread: { id: parentThreadId },
+          thread: cancellationShell(parentThreadId),
           runs: [],
           contextTransfers: [],
           subagents: [
@@ -435,6 +435,7 @@ describe("OrchestratorMcpService", () => {
           Layer.mock(ProjectService.ProjectService)({}),
           NodeServices.layer,
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            ...cancellationTree,
             getThreadRecords: (threadId) =>
               Effect.succeed(threadId === parentThreadId ? parentProjection : childProjection),
             stopDelegatedTasks: () => Effect.void,
