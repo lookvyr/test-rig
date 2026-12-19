@@ -195,6 +195,54 @@ const addRolledBackRecoveryCandidate = Effect.fn("addRolledBackRecoveryCandidate
 it.effect.each([
   ["memory", ProjectionStore.layerMemory],
   ["SQL", TestLayer],
+] as const)(
+  "%s reads only the selected restart chain, including a second continuation",
+  ([, layer]) =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = yield* addRolledBackRecoveryCandidate("wait-restart");
+      const initial = yield* store.getThreadProjection(threadId);
+      const first = initial.runs[0]!;
+      const second = RunId.make("wait-second");
+      const third = RunId.make("wait-third");
+      for (const [ordinal, id, restartContinuationOfRunId] of [
+        [2, second, first.id],
+        [3, RunId.make("other"), first.id],
+        [4, third, second],
+      ] as const) {
+        yield* store.apply({
+          id: EventId.make("event:" + id),
+          type: "run.created",
+          threadId,
+          occurredAt: initial.updatedAt,
+          payload: {
+            ...first,
+            id,
+            ordinal,
+            restartContinuationOfRunId,
+            userMessageId: MessageId.make("msg:" + id),
+          },
+        });
+      }
+      const selected = yield* store.getThreadRecords(threadId, ["runs"], {
+        runIds: [first.id],
+        includeRestartContinuations: true,
+      });
+      assert.deepStrictEqual(
+        selected.runs.map((run) => run.id),
+        [first.id, second, third],
+      );
+      const exact = yield* store.getThreadRecords(threadId, ["runs"], { runIds: [first.id] });
+      assert.deepStrictEqual(
+        exact.runs.map((run) => run.id),
+        [first.id],
+      );
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([
+  ["memory", ProjectionStore.layerMemory],
+  ["SQL", TestLayer],
 ] as const)("%s shells flag only an active turn blocked solely on T3 thread waits", ([, layer]) =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;

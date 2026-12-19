@@ -389,6 +389,7 @@ it.effect.each([
       ({
         thread: { id: threadId, projectId, deletedAt: null },
         runs: status === "missing" ? [] : [{ id: runId, status }],
+        messages: [],
       }) as unknown as OrchestrationV2ThreadProjection;
     const testLayer = ThreadManagementService.layer.pipe(
       Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
@@ -396,6 +397,7 @@ it.effect.each([
       Layer.provide(
         Layer.mock(Orchestrator.OrchestratorV2)({
           getThreadEventSequence: () => Effect.succeed(0),
+          restartContinuationPending: () => Effect.succeed(false),
           // No run update arrives, so the timeout path runs while a final
           // projection read can still observe a terminal run.
           streamStoredEventsFrom: () =>
@@ -447,6 +449,102 @@ it.effect.each([
   }),
 );
 
+it.effect(
+  "wait follows Send now and restart continuations and ignores unrelated queue entries",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:wait");
+      const threadId = ThreadId.make("thread:wait");
+      const thread = { id: threadId, projectId, deletedAt: null };
+      const first = {
+        id: RunId.make("run:first"),
+        ordinal: 1,
+        status: "completed",
+        userMessageId: "a",
+        completedAt: DateTime.makeUnsafe(100),
+      };
+      const second = {
+        id: RunId.make("run:second"),
+        ordinal: 2,
+        status: "queued",
+        userMessageId: "b",
+      };
+      const removed = {
+        ...second,
+        status: "cancelled",
+        startedAt: null,
+        completedAt: DateTime.makeUnsafe(50),
+      };
+      const promoted = { id: "b", runId: first.id, role: "user" };
+      const third = {
+        ...first,
+        id: RunId.make("run:third"),
+        ordinal: 3,
+        restartContinuationOfRunId: second.id,
+      };
+      const control = { runs: [first, second] as unknown[], messages: [] as unknown[] };
+      const testLayer = ThreadManagementService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
+            workspaceTestLayer,
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              getThreadEventSequence: () => Effect.succeed(0),
+              restartContinuationPending: () => Effect.succeed(false),
+              streamStoredEventsFrom: () => Stream.empty,
+              getThreadRecords: () =>
+                Effect.succeed({
+                  thread,
+                  ...control,
+                  subagents: [],
+                  providerThreads: [],
+                } as unknown as OrchestrationV2ThreadProjection),
+            }),
+          ),
+        ),
+      );
+      const service = yield* ThreadManagementService.ThreadManagementService.pipe(
+        Effect.provide(testLayer),
+      );
+      const wait = (
+        runId?: RunId,
+        options: { untilDelegatedWorkSettled?: boolean; untilStarted?: boolean } = {},
+      ) =>
+        service.waitForThread({
+          projectId,
+          threadId,
+          timeoutMs: 10,
+          ...(runId ? { runId } : {}),
+          ...options,
+        });
+      control.runs = [first, { ...second, queueHeld: true }];
+      expect((yield* wait()).run?.id).toBe(first.id);
+      control.runs = [first, removed];
+      expect((yield* wait()).run?.id).toBe(first.id);
+      expect((yield* wait(second.id)).run?.status).toBe("cancelled");
+      control.messages = [promoted];
+      expect((yield* wait(second.id)).run?.id).toBe(first.id);
+      control.runs = [{ ...first, status: "running" }, removed];
+      expect(yield* wait(second.id, { untilStarted: true })).toMatchObject({
+        run: { id: first.id },
+        timedOut: false,
+      });
+      control.runs = [
+        { ...first, status: "cancelled" },
+        { ...removed, restartContinuationOfRunId: first.id },
+        third,
+      ];
+      control.messages = [];
+      expect(yield* wait(first.id)).toMatchObject({ run: { id: third.id }, timedOut: false });
+      control.runs = [first, second];
+      control.messages = [{ ...promoted, runId: second.id }];
+      expect(yield* wait(first.id, { untilDelegatedWorkSettled: true })).toMatchObject({
+        resultRun: { id: first.id },
+        timedOut: false,
+      });
+    }),
+);
+
 it.effect("waitForThread reads the run again only when the run updates", () =>
   Effect.gen(function* () {
     const projectId = ProjectId.make("project:thread-management:wait-event");
@@ -464,6 +562,7 @@ it.effect("waitForThread reads the run again only when the run updates", () =>
       Layer.provide(
         Layer.mock(Orchestrator.OrchestratorV2)({
           getThreadEventSequence: () => Effect.succeed(0),
+          restartContinuationPending: () => Effect.succeed(false),
           // Only the run.updated stream carries events in this test.
           streamStoredEventsFrom: (input) =>
             input?.eventType === "run.updated"
@@ -681,6 +780,7 @@ it.effect.each([
       Layer.provide(
         Layer.mock(Orchestrator.OrchestratorV2)({
           getThreadEventSequence: () => Effect.succeed(0),
+          restartContinuationPending: () => Effect.succeed(false),
           getThreadRecords: () =>
             Effect.succeed({
               thread: { id: threadId, projectId, deletedAt: null },

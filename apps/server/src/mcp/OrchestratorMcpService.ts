@@ -2928,22 +2928,28 @@ const make = Effect.gen(function* () {
     waitForThread: (scope, input) =>
       Effect.gen(function* () {
         const { parent, target } = yield* loadScopedThread(scope, input.threadId);
+        const timeoutMs = input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
+        if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_WAIT_TIMEOUT_MS) {
+          return yield* failure(
+            "invalid_request",
+            "For t3_thread_wait, timeoutMs must be between 1 and " + MAX_WAIT_TIMEOUT_MS + " ms.",
+          );
+        }
         const result = yield* threadManagement
           .waitForThread({
             projectId: target.thread.projectId,
             threadId: input.threadId,
             ...(input.runId === undefined ? {} : { runId: input.runId }),
-            timeoutMs: Math.min(
-              MAX_WAIT_TIMEOUT_MS,
-              Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
-            ),
+            timeoutMs,
             ...(input.untilDelegatedWorkSettled === true
               ? { untilDelegatedWorkSettled: true }
               : {}),
           })
           .pipe(Effect.mapError(threadManagementFailure));
         const status = result.run?.status ?? "idle";
-        const taskId = result.run?.delegatedTaskId;
+        const taskId =
+          result.run?.delegatedTaskId ??
+          (target.thread.forkedFrom?.type === "node" ? target.thread.forkedFrom.nodeId : undefined);
         // A task this thread delegated wakes it when it ends, so a timed-out wait need not repeat.
         // Read tasks and requests again: either can change while the wait runs.
         const ownedTask =
@@ -2951,19 +2957,22 @@ const make = Effect.gen(function* () {
           status !== "waiting" &&
           taskId !== undefined &&
           (yield* threadManagement
-            .getThreadRecords(parent.thread.id, ["subagents"])
+            .getThreadRecords(parent.thread.id, ["subagents"], { subagentIds: [taskId] })
             .pipe(Effect.mapError(threadManagementFailure))).subagents.some(
             (task) =>
               task.id === taskId &&
               task.origin === "app_owned" &&
               task.threadId === parent.thread.id &&
               task.childThreadId === input.threadId &&
-              task.completionDelivery?.state !== "disposed",
+              task.completionDelivery?.state !== "disposed" &&
+              (result.run?.delegatedTaskId !== undefined || task.result === null),
           );
         // A child waiting on a question or approval needs an answer, not a wake.
         const childRequests = ownedTask
           ? (yield* threadManagement
-              .getThreadRecords(input.threadId, ["runtimeRequests"])
+              .getThreadRecords(input.threadId, ["runtimeRequests"], {
+                runtimeRequestStatuses: ["pending"],
+              })
               .pipe(Effect.mapError(threadManagementFailure))).runtimeRequests
           : [];
         const wakesCaller =

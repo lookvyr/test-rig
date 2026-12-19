@@ -281,3 +281,17 @@ export function cancelledBeforeStart(
 export function isAwaitedWork(work: Work): boolean {
   return work.awaited === true || (work.kind !== "shell" && work.kind !== "monitor");
 }
+
+/** Follow a run across restarts, including multiple interruptions during recovery. */
+export function latestRestartContinuation(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  run: OrchestrationV2Run,
+): OrchestrationV2Run {
+  let current = run;
+  for (let hops = 0; hops < runs.length; hops++) {
+    const next = runs.find((candidate) => candidate.restartContinuationOfRunId === current.id);
+    if (next === undefined) break;
+    current = next;
+  }
+  return current;
+}

@@ -322,11 +322,14 @@ export interface ProjectionRuntimeResponseContext {
 
 export interface ProjectionRecordFilter {
   readonly messageRoles?: ReadonlyArray<OrchestrationV2ConversationMessage["role"]>;
+  readonly monitorNotificationsOnly?: boolean;
   readonly turnItemRunId?: RunId;
   readonly messageIds?: ReadonlyArray<MessageId>;
   readonly messageRunIds?: ReadonlyArray<RunId>;
   readonly turnItemRunIds?: ReadonlyArray<RunId | null>;
   readonly runIds?: ReadonlyArray<RunId>;
+  /** Follows the first restart continuation of each selected run at every hop. */
+  readonly includeRestartContinuations?: true;
   readonly runStatuses?: ReadonlyArray<OrchestrationV2Run["status"]>;
   /**
    * Keeps the thread's latest run even when `runStatuses` excludes it. A cancelled
@@ -2960,6 +2963,33 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         ),
       );
 
+    const runIdsMatch = (
+      threadId: ThreadId,
+      ids: ReadonlyArray<RunId>,
+      includeContinuations?: true,
+    ) => {
+      const knownIds = sql`SELECT value FROM json_each(${encodeIdList(ids)})`;
+      if (includeContinuations !== true) return sql`AND run_id IN (${knownIds})`;
+      // Full run reads are in ordinal order, so the first continuation wins if a run has two.
+      // The unary + removes the CTE column's TEXT affinity so SQLite seeks both index keys.
+      return sql`AND run_id IN (
+        WITH RECURSIVE run_chain(run_id) AS (
+          SELECT run_id FROM orchestration_v2_projection_runs
+          WHERE +thread_id = ${threadId} AND run_id IN (${knownIds})
+          UNION
+          SELECT (
+            SELECT continuation.run_id
+            FROM orchestration_v2_projection_runs AS continuation
+              INDEXED BY orchestration_v2_projection_runs_restart_continuation_idx
+            WHERE continuation.thread_id = ${threadId} AND json_valid(continuation.payload_json)
+              AND json_extract(continuation.payload_json, '$.restartContinuationOfRunId') = +run_chain.run_id
+            ORDER BY continuation.ordinal ASC LIMIT 1
+          ) FROM run_chain WHERE run_chain.run_id IS NOT NULL
+        )
+        SELECT run_id FROM run_chain WHERE run_id IS NOT NULL
+      )`;
+    };
+
     const readCanonicalProjection = (
       threadId: ThreadId,
       window?: {
@@ -3291,7 +3321,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             SELECT payload_json
             FROM orchestration_v2_projection_runs
             WHERE thread_id = ${threadId}
-              ${filter?.runIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.runIds)}))`}
+              ${filter?.runIds === undefined ? sql`` : runIdsMatch(threadId, filter.runIds, filter.includeRestartContinuations)}
               ${
                 filter?.runStatuses === undefined
                   ? sql``
@@ -3480,6 +3510,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 SELECT payload_json FROM orchestration_v2_projection_messages
                 WHERE thread_id = ${threadId}
                   ${filter?.messageIds === undefined ? sql`` : sql`AND message_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageIds)}))`}
+                  ${filter?.monitorNotificationsOnly === true ? sql`AND json_extract(payload_json, '$.notification.source.kind') = 'monitor'` : sql``}
                   ${filter?.messageRoles === undefined ? sql`` : sql`AND role IN (SELECT value FROM json_each(${encodeIdList(filter.messageRoles)}))`}
                   ${filter?.messageRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageRunIds)}))`}
                 ORDER BY created_at ASC, message_id ASC
@@ -6918,6 +6949,17 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
           const projection = (yield* Ref.get(replayState)).projections.get(threadId);
           if (projection === undefined)
             return yield* new ProjectionStoreThreadNotFoundError({ threadId });
+          const runIds = filter?.runIds && new Set(filter.runIds);
+          if (runIds && filter.includeRestartContinuations) {
+            const followed = new Set<RunId>();
+            for (const run of projection.runs) {
+              const parent = run.restartContinuationOfRunId;
+              if (parent && runIds.has(parent) && !followed.has(parent)) {
+                followed.add(parent);
+                runIds.add(run.id);
+              }
+            }
+          }
           // Mirrors the SQL read: a cancelled run that never started is not the latest.
           const latestStartedRunId = projection.runs
             .filter((run) => run.status !== "cancelled" || run.startedAt !== null)
@@ -6942,11 +6984,13 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
                 (filter?.messageRunIds === undefined ||
                   (row.runId !== null && filter.messageRunIds.includes(row.runId))) &&
                 (filter?.messageIds === undefined || filter.messageIds.includes(row.id)) &&
-                (filter?.messageRoles === undefined || filter.messageRoles.includes(row.role)),
+                (filter?.messageRoles === undefined || filter.messageRoles.includes(row.role)) &&
+                (filter?.monitorNotificationsOnly !== true ||
+                  row.notification?.source.kind === "monitor"),
             ),
             runs: projection.runs.filter(
               (row) =>
-                (filter?.runIds === undefined || filter.runIds.includes(row.id)) &&
+                (runIds === undefined || runIds.has(row.id)) &&
                 (filter?.runStatuses === undefined ||
                   filter.runStatuses.includes(row.status) ||
                   (filter.includeLatestRun === true && row.id === latestStartedRunId)),

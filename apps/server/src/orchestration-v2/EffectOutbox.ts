@@ -188,6 +188,8 @@ export interface EffectOutboxV2Shape {
   readonly hasPendingWorkspaceEffects: (
     threadIds: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<boolean, EffectOutboxError>;
+  /** Wake subscribers on completion, failure or cancellation, including effects that emitted no event. */
+  readonly awaitSettled: (effectId: string) => Effect.Effect<void, EffectOutboxError>;
   readonly awaitAvailable: Effect.Effect<void>;
   readonly notifyAvailable: (count?: number) => Effect.Effect<void>;
   /** Persist rows only. Notify workers after the surrounding transaction commits. */
@@ -289,6 +291,13 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
     // for distinct threads without allowing notifications to grow unbounded.
     const available = yield* Queue.dropping<void>(64);
     const cancellationSignals = new Map<string, Deferred.Deferred<void>>();
+    const settledSignals = new Map<string, Set<Deferred.Deferred<void>>>();
+    const signalSettled = (effectId: string) =>
+      Effect.forEach(
+        settledSignals.get(effectId) ?? [],
+        (signal) => Deferred.succeed(signal, undefined),
+        { discard: true },
+      );
     const notifyAvailable = (count = 1) =>
       Queue.offerAll(
         available,
@@ -420,6 +429,26 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 (cause) => new EffectOutboxError({ operation: "workspace-pending", cause }),
               ),
             ),
+      awaitSettled: Effect.fn("EffectOutbox.awaitSettled")(function* (effectId) {
+        // Register before reading the durable state so a concurrent settle always wakes the reader.
+        const signal = yield* Deferred.make<void>();
+        const signals = settledSignals.get(effectId) ?? new Set<Deferred.Deferred<void>>();
+        signals.add(signal);
+        settledSignals.set(effectId, signals);
+        yield* service.get(effectId).pipe(
+          Effect.flatMap((row) =>
+            Option.exists(row, ({ status }) => status === "pending" || status === "running")
+              ? Deferred.await(signal)
+              : Effect.void,
+          ),
+          Effect.ensuring(
+            Effect.sync(() => {
+              signals.delete(signal);
+              if (signals.size === 0) settledSignals.delete(effectId);
+            }),
+          ),
+        );
+      }),
       awaitAvailable: Queue.take(available),
       notifyAvailable,
       listByCommandId: (commandId) =>
@@ -470,6 +499,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             },
             { discard: true },
           );
+          yield* Effect.forEach(effectIds, signalSettled, { discard: true });
           // Cancellation can unblock other pending work on the same thread.
           // This method is deliberately post-commit, so it is also the safe
           // place to wake claimers after the durable status change.
@@ -508,6 +538,9 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             AND effect_type IN ${sql.in(REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS)}
           RETURNING effect_id
         `;
+        yield* Effect.forEach(cancelledRows, (row) => signalSettled(row.effect_id), {
+          discard: true,
+        });
         if (requeuedRows.length > 0) yield* notifyAvailable(requeuedRows.length);
         return { requeued: requeuedRows.length, cancelled: cancelledRows.length };
       }).pipe(
@@ -592,6 +625,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           `;
           if (rows.length === 1) {
             cancellationSignals.delete(effectId);
+            yield* signalSettled(effectId);
             yield* notifyAvailable();
           }
           return rows.length === 1;
@@ -650,6 +684,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           `;
           if (rows.length === 1) {
             cancellationSignals.delete(effectId);
+            yield* signalSettled(effectId);
             yield* notifyAvailable();
           }
           return rows.length === 1;

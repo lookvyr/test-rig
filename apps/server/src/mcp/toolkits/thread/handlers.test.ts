@@ -20,6 +20,7 @@ import * as ProviderAdapters from "../../../orchestration-v2/ProviderAdapterRegi
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import type { Tool } from "effect/unstable/ai";
 
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -136,7 +137,10 @@ function organizeFixture(
       Effect.provide(ThreadToolkitHandlersLive.pipe(Layer.provide(dependencies))),
     );
 
-    const handle = <Name extends keyof typeof ThreadToolkit.tools>(name: Name, params: unknown) =>
+    const handle = <Name extends keyof typeof ThreadToolkit.tools>(
+      name: Name,
+      params: Tool.ParametersEncoded<(typeof ThreadToolkit.tools)[Name]>,
+    ) =>
       toolkit.handle(name, params).pipe(
         Stream.unwrap,
         Stream.runCollect,
@@ -251,7 +255,10 @@ it.effect(
     Effect.gen(function* () {
       const { handle, caller, targetId } = yield* organizeFixture("other");
       for (const projectId of [undefined, ProjectId.make("project:elsewhere")]) {
-        const result = yield* handle("t3_thread_search", { query: "found", projectId });
+        const result = yield* handle("t3_thread_search", {
+          query: "found",
+          ...(projectId ? { projectId } : {}),
+        });
         expect(result).toMatchObject({
           currentThreadId: caller.id,
           matches: [

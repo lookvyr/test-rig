@@ -1042,6 +1042,7 @@ function kindUnionWithFallback<
 }
 
 const PendingBackgroundTaskFields = {
+  runId: Schema.optional(RunId),
   taskId: TrimmedNonEmptyString,
   /** The command line that started this work, when the provider reported one. */
   command: Schema.optional(Schema.String),
@@ -1383,6 +1384,7 @@ export type OrchestrationV2NotificationSource = typeof OrchestrationV2Notificati
 // Provider delivery, wake policy, and agent-facing instructions belong to the backend.
 export const OrchestrationV2Notification = Schema.Struct({
   source: OrchestrationV2NotificationSource,
+  sourceRunId: Schema.optional(RunId),
   // Item status describes this timeline record; outcome describes the reported work.
   outcome: Schema.Literals(["completed", "failed", "cancelled", "updated", "unknown"]),
   summary: TrimmedNonEmptyString,
