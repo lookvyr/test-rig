@@ -53,7 +53,7 @@ it("encodes scoped thread keys without delimiter collisions", () => {
   expect(first).not.toBe(second);
 });
 
-it("merges successful environments and silently ignores failures", () => {
+it("preserves hits from successful environments when another fails", () => {
   const result: OrchestrationV2SearchThreadsResult = {
     matches: [
       {
@@ -82,6 +82,7 @@ it("merges successful environments and silently ignores failures", () => {
   expect(state).toEqual({
     matches: [{ ...result.matches[0], environmentId: envA }],
     isLoading: false,
+    isPartial: true,
     rows: [],
   });
   expect(threadSearchMatchKey(state.matches[0]!)).toBe('["env-a","thread-a"]');
@@ -104,7 +105,10 @@ it("asks environments that omit older settled threads for their rows, with the c
   const registry = AtomRegistry.make();
   const scope = {
     titlesOnly: true,
-    projectIds: [ProjectId.make("project-a")],
+    projectIdsByEnvironment: {
+      [envA]: [ProjectId.make("project-a")],
+      [envB]: [ProjectId.make("project-b")],
+    },
     environmentLabels: { [envA]: "Laptop" },
   };
 
@@ -120,7 +124,7 @@ it("asks environments that omit older settled threads for their rows, with the c
       {
         query: "ui",
         olderSettledBefore: "2026-10-01T00:00:00.000Z",
-        projectIds: scope.projectIds,
+        projectIds: scope.projectIdsByEnvironment[envA],
         environmentLabel: "Laptop",
         titlesOnly: true,
       },
@@ -129,6 +133,26 @@ it("asks environments that omit older settled threads for their rows, with the c
   inputs.length = 0;
   registry.get(search.results(makeThreadSearchKey([envB], "needle")));
   expect(inputs).toEqual([[envB, { query: "needle" }]]);
+
+  inputs.length = 0;
+  registry.get(
+    search.results(
+      makeThreadSearchKey([envA, envB, EnvironmentId.make("unselected")], "needle", {
+        projectIdsByEnvironment: scope.projectIdsByEnvironment,
+      }),
+    ),
+  );
+  expect(inputs).toEqual([
+    [
+      envA,
+      {
+        query: "needle",
+        olderSettledBefore: "2026-10-01T00:00:00.000Z",
+        projectIds: scope.projectIdsByEnvironment[envA],
+      },
+    ],
+    [envB, { query: "needle", projectIds: scope.projectIdsByEnvironment[envB] }],
+  ]);
 
   registry.dispose();
 });

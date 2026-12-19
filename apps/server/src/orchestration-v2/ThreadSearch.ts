@@ -37,6 +37,7 @@ export class ThreadSearchError extends Schema.TaggedError<ThreadSearchError>()(
 const SearchRequest = Schema.Struct({
   match: Schema.NullOr(Schema.String),
   substrings: Schema.fromJsonString(Schema.Array(Schema.String)),
+  projectIds: Schema.NullOr(Schema.fromJsonString(Schema.Array(ProjectId))),
 });
 const SearchRow = Schema.Struct({
   threadId: ThreadId,
@@ -72,7 +73,8 @@ export class ThreadSearch extends Context.Service<
       readonly messageThreadIds: ReadonlyArray<ThreadId>;
     }) => Effect.Effect<ReadonlyArray<ThreadId>, ThreadSearchError>;
     readonly search: (
-      input: OrchestrationSearchThreadsInput,
+      input: OrchestrationSearchThreadsInput &
+        Pick<OrchestrationV2SearchThreadsInput, "projectIds">,
     ) => Effect.Effect<OrchestrationSearchThreadsResult, ThreadSearchError>;
   }
 >()("t3/orchestration-v2/ThreadSearch") {}
@@ -123,7 +125,7 @@ export const make = Effect.gen(function* () {
   const searchRows = SqlSchema.findAll({
     Request: SearchRequest,
     Result: SearchRow,
-    execute: ({ match, substrings }) => sql`
+    execute: ({ match, substrings, projectIds }) => sql`
       SELECT messages.thread_id AS "threadId", threads.project_id AS "projectId",
         messages.message_id AS "messageId", messages.role AS source,
         json_extract(messages.payload_json, '$.text') AS "matchText",
@@ -140,6 +142,7 @@ export const make = Effect.gen(function* () {
       INNER JOIN orchestration_v2_projection_threads AS threads ON threads.thread_id = messages.thread_id
       INNER JOIN projection_projects AS projects ON projects.project_id = threads.project_id
       WHERE threads.deleted_at IS NULL AND threads.archived_at IS NULL AND projects.deleted_at IS NULL
+        AND (${projectIds} IS NULL OR threads.project_id IN (SELECT value FROM json_each(${projectIds})))
         AND json_extract(threads.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
         AND json_extract(threads.payload_json, '$.lineage.sideChat') IS NOT 1
         AND ${indexedMessageCondition(sql)}
@@ -168,6 +171,7 @@ export const make = Effect.gen(function* () {
       if (long.length === 0) return { matches: [] };
       const indexed = hasIndex && long.every((token) => Array.from(token).length >= 3);
       const rows = yield* searchRows({
+        projectIds: input.projectIds ?? null,
         substrings: indexed ? tokens.filter((token) => !long.includes(token)) : tokens,
         match: indexed
           ? long.map((token) => `"${token.replaceAll('"', '""')}"`).join(" AND ")
@@ -261,7 +265,9 @@ export const make = Effect.gen(function* () {
     const older = new Set(rows.map((row) => row.id));
     return [
       ...titleIds,
-      ...[...new Set(messageThreadIds)].filter((id) => !shown.has(id) && older.has(id)).slice(0, 5),
+      // Message search already limits the response to 50. Mount every returned hit so a
+      // message in the omitted tail can be opened just like one in the live shell.
+      ...[...new Set(messageThreadIds)].filter((id) => !shown.has(id) && older.has(id)),
     ];
   });
   return ThreadSearch.of({ search, searchOlderSettled });
@@ -278,7 +284,7 @@ export const searchThreadsWithOlderSettledRows = Effect.fn(
 )(function* <E1, E2, E3, E4, E5>(input: {
   readonly request: OrchestrationV2SearchThreadsInput;
   readonly search: (
-    input: OrchestrationSearchThreadsInput,
+    input: Parameters<ThreadSearch["Service"]["search"]>[0],
   ) => Effect.Effect<OrchestrationSearchThreadsResult, E1>;
   readonly searchOlderSettled: (
     input: Parameters<ThreadSearch["Service"]["searchOlderSettled"]>[0],
@@ -289,8 +295,7 @@ export const searchThreadsWithOlderSettledRows = Effect.fn(
   ) => Effect.Effect<Effect.Effect<OrchestrationV2ThreadShellSnapshot, E4>, E3>;
   readonly latestSequence: Effect.Effect<number, E5>;
 }) {
-  const { olderSettledBefore, projectIds, environmentLabel, titlesOnly, ...request } =
-    input.request;
+  const { olderSettledBefore, environmentLabel, titlesOnly, ...request } = input.request;
   const messages: OrchestrationV2SearchThreadsResult =
     titlesOnly === true ? { matches: [] } : yield* input.search(request);
   if (olderSettledBefore === undefined) return messages;
@@ -298,7 +303,7 @@ export const searchThreadsWithOlderSettledRows = Effect.fn(
   const threadIds = yield* input.searchOlderSettled({
     query: request.query,
     before: olderSettledBefore,
-    projectIds,
+    projectIds: request.projectIds,
     environmentLabel,
     messageThreadIds: messages.matches.map((match) => match.threadId),
   });

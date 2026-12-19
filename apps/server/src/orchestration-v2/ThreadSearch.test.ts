@@ -469,6 +469,58 @@ it.layer(TestLayer)("ThreadSearch.searchOlderSettled", (it) => {
 });
 
 it.layer(TestLayer)("ThreadSearch.searchThreadsWithOlderSettledRows", (it) => {
+  it.effect("scopes messages before ranking and returns all matching older shells", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const sql = yield* SqlClient.SqlClient;
+      const selected = [ProjectId.make("project:sand"), ProjectId.make("project:sea")];
+      const other = ProjectId.make("project:valley");
+      yield* Effect.forEach([...selected, other], createProject, { discard: true });
+      const ids = Array.from({ length: 8 }, (_, index) => ThreadId.make(`thread:beach-${index}`));
+      const outside = ThreadId.make("thread:elsewhere");
+      yield* Effect.forEach(
+        [
+          ...ids.flatMap((id, index) => [
+            thread(id, selected[index % selected.length]!, { settledAt: at(1) }),
+            message(id, `beach-${index}`, "assistant", "sandpiper", { minute: index + 1 }),
+          ]),
+          thread(outside, other),
+          message(outside, "valley", "user", "sandpiper", { minute: 20 }),
+        ],
+        projections.apply,
+        { discard: true },
+      );
+
+      const results = yield* ThreadSearch.searchThreadsWithOlderSettledRows({
+        request: {
+          query: "sandpiper",
+          projectIds: selected,
+          olderSettledBefore: DateTime.formatIso(at(30)),
+          limit: 8,
+        },
+        search: search.search,
+        searchOlderSettled: search.searchOlderSettled,
+        sql,
+        readThreads: (threadIds) =>
+          projections.readShellSnapshot({ location: "active", threadIds }),
+        latestSequence: Effect.succeed(7),
+      });
+      assert.deepEqual(
+        results.matches.map((match) => match.threadId),
+        ids.toReversed(),
+      );
+      assert.equal(results.matches[7]?.messageId, MessageId.make("beach-0"));
+      assert.sameMembers(results.threads?.map((row) => row.id) ?? [], ids);
+      assert.deepEqual((yield* search.search({ query: "sandpiper", projectIds: [] })).matches, []);
+      const live = yield* search.search({ query: "sandpiper", projectIds: [other], limit: 1 });
+      assert.deepEqual(
+        live.matches.map((match) => match.threadId),
+        [outside],
+      );
+    }),
+  );
+
   it.effect("adds older settled rows to message hits, or alone for titles only", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
