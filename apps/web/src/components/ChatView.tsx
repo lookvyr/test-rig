@@ -6720,7 +6720,7 @@ function ChatViewContent(props: ChatViewProps) {
                 onSearchHistory={setThreadSearchHistory}
                 onFindOpenChange={setThreadFindOpen}
                 showingSearchHistory={searchHistory !== null}
-                key={activeThread.id}
+                key={activeThread.environmentId}
                 worktreeSetup={searchHistory ? null : worktreeSetup}
                 onCancelWorktreeSetup={onCancelWorktreeSetup}
                 onWorktreeSetupWorkLocally={onWorktreeSetupWorkLocally}

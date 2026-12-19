@@ -614,6 +614,10 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   footer,
 }: MessagesTimelineProps) {
   const [searchMessageId, setSearchMessageId] = useState<MessageId | null>(null);
+  const [findActive, setFindActive] = useState(false);
+  const [disclosureToggleSettling, setDisclosureToggleSettling] = useState(false);
+  const [fullscreenRowId, setFullscreenRowId] = useState<string | null>(null);
+  const [minimapCurrentIndex, setMinimapCurrentIndex] = useState<number | null>(null);
   const listIdentityKey = displayThreadKey ?? routeThreadKey;
   const rememberedPosition = useMemo(
     () => readTimelinePosition(listIdentityKey),
@@ -643,6 +647,11 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   let paintedExpandedAttemptIds = expandedAttemptIds;
   if (listIdentityRef.current !== listIdentityKey) {
     listIdentityRef.current = listIdentityKey;
+    setSearchMessageId(null);
+    setFindActive(false);
+    setDisclosureToggleSettling(false);
+    setFullscreenRowId(null);
+    setMinimapCurrentIndex(null);
     setPositionedThreadKey(null);
     previousLatestRunRef.current = latestRun;
     setSettlingListIdentity(listIdentityKey);
@@ -669,20 +678,23 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   );
   const [minimapStripMap] = useState(() => new Map<string, HTMLSpanElement>());
   const anchoredEndSpaceSizeRef = useRef(0);
-  const [disclosureToggleSettling, setDisclosureToggleSettling] = useState(false);
-  const disclosureAnchorKeyRef = useRef<string | null>(null);
+  const disclosureAnchorRef = useRef<{ threadKey: string; rowKey: string } | null>(null);
   const disclosureSettleFrameRef = useRef<number | null>(null);
   const disclosureSettleSecondFrameRef = useRef<number | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     return () => {
+      if (disclosureAnchorRef.current?.threadKey !== listIdentityKey) return;
+      disclosureAnchorRef.current = null;
       if (disclosureSettleFrameRef.current !== null) {
         cancelAnimationFrame(disclosureSettleFrameRef.current);
+        disclosureSettleFrameRef.current = null;
       }
       if (disclosureSettleSecondFrameRef.current !== null) {
         cancelAnimationFrame(disclosureSettleSecondFrameRef.current);
+        disclosureSettleSecondFrameRef.current = null;
       }
     };
-  }, []);
+  }, [listIdentityKey]);
 
   useEffect(() => {
     if (settlingListIdentity === null || isLoading) return;
@@ -701,7 +713,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
 
   const suspendEndScrollMaintenanceForDisclosure = useCallback(
     (anchorKey: string, collapsed = false) => {
-      disclosureAnchorKeyRef.current = anchorKey;
+      disclosureAnchorRef.current = { threadKey: listIdentityKey, rowKey: anchorKey };
       setDisclosureToggleSettling(true);
       if (disclosureSettleFrameRef.current !== null) {
         cancelAnimationFrame(disclosureSettleFrameRef.current);
@@ -711,7 +723,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       }
       disclosureSettleFrameRef.current = requestAnimationFrame(() => {
         disclosureSettleSecondFrameRef.current = requestAnimationFrame(() => {
-          disclosureAnchorKeyRef.current = null;
+          disclosureAnchorRef.current = null;
           setDisclosureToggleSettling(false);
           disclosureSettleFrameRef.current = null;
           disclosureSettleSecondFrameRef.current = null;
@@ -730,13 +742,16 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         });
       });
     },
-    [listRef, onToolOutputCollapsedAtEnd, contentInsetEndAdjustment],
+    [listIdentityKey, listRef, onToolOutputCollapsedAtEnd, contentInsetEndAdjustment],
   );
 
-  const shouldRestoreVisibleContentPosition = useCallback((row: MessagesTimelineRow) => {
-    const disclosureAnchorKey = disclosureAnchorKeyRef.current;
-    return disclosureAnchorKey === null || row.id === disclosureAnchorKey;
-  }, []);
+  const shouldRestoreVisibleContentPosition = useCallback(
+    (row: MessagesTimelineRow) => {
+      const anchor = disclosureAnchorRef.current;
+      return anchor?.threadKey !== listIdentityKey || row.id === anchor.rowKey;
+    },
+    [listIdentityKey],
+  );
 
   const onToggleTurnFold = useCallback(
     (runId: RunId) => {
@@ -813,7 +828,6 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     });
   }, [latestRun]);
 
-  const [findActive, setFindActive] = useState(false);
   const handleFindOpenChange = useCallback(
     (open: boolean) => {
       setFindActive(open);
@@ -1071,7 +1085,6 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     onManualNavigation,
   });
   const [minimapHasPersistentGutter, setMinimapHasPersistentGutter] = useState(false);
-  const [fullscreenRowId, setFullscreenRowId] = useState<string | null>(null);
   const onHtmlFullscreenChange = useCallback((rowId: string, fullscreen: boolean) => {
     setFullscreenRowId((current) => (fullscreen ? rowId : current === rowId ? null : current));
   }, []);
@@ -1085,7 +1098,6 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         };
   }, [citationAlwaysRender, restoringAlwaysRender, fullscreenRowId]);
   const [minimapHitStripWidth, setMinimapHitStripWidth] = useState(0);
-  const [minimapCurrentIndex, setMinimapCurrentIndex] = useState<number | null>(null);
   const handleAnchorReady = useCallback(
     (info: { anchorIndex: number | undefined }) => {
       if (anchorMessageId !== null && info.anchorIndex !== undefined) {
@@ -1469,20 +1481,19 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     [listRef, registerTimeline, onScrollElementChange],
   );
 
-  // Stable renderItem — no closure deps. Row components read shared state
-  // from TimelineRowCtx, which propagates through LegendList's memo.
+  // Forks can share row ids. Reuse the viewport but never a row's local state.
   const renderItem = useCallback(
     ({ item }: { item: MessagesTimelineRow }) => (
-      <div className="messages-timeline-row-frame">
+      <div key={listIdentityKey} className="messages-timeline-row-frame">
         <div className="chat-content-lane overflow-x-clip" data-timeline-root="true">
           <TimelineRowContent row={item} />
         </div>
       </div>
     ),
-    [],
+    [listIdentityKey],
   );
 
-  // Loading and empty panes have no list, so the footer sits just above the composer instead.
+  // Loading and empty panes keep the footer just above the composer.
   const paneFooter = footer ? (
     <div
       className="absolute inset-x-0 bottom-0"
@@ -1492,23 +1503,19 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     </div>
   ) : null;
 
-  if (isLoading) {
-    return (
-      <div className="relative h-full min-h-0 bg-background" data-timeline-loading="true">
-        {paneFooter}
-      </div>
-    );
-  }
-
-  if (
+  const empty =
     findRequest === 0 &&
     rows.length === 0 &&
     unmatchedPendingApprovals.length === 0 &&
     !isWorking &&
     parentThreadLink === null &&
-    historyControls === undefined
-  ) {
-    if (hideEmptyPlaceholder) {
+    historyControls === undefined;
+  // Keep a measured viewport across switches within one environment. Drop all
+  // rows immediately. Never mount partial history behind the loading surface.
+  const measureWhileLoading =
+    isLoading && hideEmptyPlaceholder && empty && timelineViewportElement !== null;
+  if ((isLoading || empty) && !measureWhileLoading) {
+    if (isLoading || hideEmptyPlaceholder) {
       // Occupy the pane with the theme surface so a thread switch cannot
       // punch a hole through to the window chrome (white in light mode).
       return (
@@ -1532,11 +1539,13 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       <TimelineRowActivityCtx value={activityState}>
         <div
           ref={setTimelineViewportElement}
-          className="relative h-full min-h-0"
+          className={cn("relative h-full min-h-0", measureWhileLoading && "bg-background")}
           data-assistant-citation-viewport="true"
+          data-timeline-loading={measureWhileLoading ? "true" : undefined}
         >
-          {citationThreadRef && onSearchHistory && (
+          {!measureWhileLoading && citationThreadRef && onSearchHistory && (
             <ThreadFind
+              key={listIdentityKey}
               markdownCwd={markdownCwd}
               onSearchHistory={onSearchHistory}
               request={findRequest}
@@ -1550,8 +1559,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
               onOpenChange={handleFindOpenChange}
             />
           )}
-          {onCiteAssistantText && citationThreadRef ? (
+          {!measureWhileLoading && onCiteAssistantText && citationThreadRef ? (
             <AssistantSelectionToolbar
+              key={listIdentityKey}
               viewport={timelineViewportElement}
               threadRef={citationThreadRef}
               onCite={onCiteAssistantText}
@@ -1560,6 +1570,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           <LegendList<MessagesTimelineRow>
             ref={setTimelineList}
             data={rows}
+            dataKey={listIdentityKey}
             extraData={`${listIdentityKey}:${rows.length}`}
             keyExtractor={keyExtractor}
             getItemType={getItemType}
@@ -1595,12 +1606,15 @@ export const MessagesTimeline = memo(function MessagesTimeline({
             onMetricsChange={reportTimelineLayout}
             className={cn(
               "messages-timeline-scroll scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]",
+              measureWhileLoading && "invisible",
               topFadeEnabled && "topbar-scroll-fade",
             )}
             ListHeaderComponent={listHeader}
-            ListFooterComponent={timelineListFooter}
+            ListFooterComponent={measureWhileLoading ? null : timelineListFooter}
           />
+          {measureWhileLoading && paneFooter}
           <TimelineMinimap
+            key={listIdentityKey}
             items={minimapItems}
             hasPersistentGutter={minimapHasPersistentGutter}
             hitStripWidth={minimapHitStripWidth}
