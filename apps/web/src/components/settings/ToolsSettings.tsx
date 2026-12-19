@@ -52,6 +52,7 @@ import {
   resolveRemoteOperateAccess,
 } from "./ProviderSettingsPanel.logic";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
+import { CodexToolApprovals } from "./CodexToolApprovals";
 import { McpServerEditor } from "./McpServerEditor";
 import { SkillLibraryEditor } from "./SkillLibraryEditor";
 import { NativeSkills } from "./NativeSkills";
@@ -867,6 +868,23 @@ function EnvironmentTools({
           })}
           {servers.length === 0 ? empty("servers") : null}
         </SettingsSection>
+        {filterProvider !== "claudeAgent" && (
+          <CodexToolApprovals
+            approvals={settings?.codexMcpToolApprovals ?? []}
+            projects={projects}
+            providers={providers}
+            projectFilter={search.project}
+            query={query}
+            disabled={!canEdit}
+            onRevoke={async (approvals) => {
+              const result = await updateSettings({
+                environmentId,
+                input: { patch: { revokeCodexMcpToolApprovals: approvals } },
+              });
+              if (result._tag !== "Success") throw squashAtomCommandFailure(result);
+            }}
+          />
+        )}
         <SettingsSection
           id="skill-library"
           title="Skills"

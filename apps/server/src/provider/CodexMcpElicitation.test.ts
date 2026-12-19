@@ -1,9 +1,14 @@
 import * as NodeAssert from "node:assert/strict";
+import { ProjectId, ProviderInstanceId } from "@t3tools/contracts";
 
 import { describe, it } from "vite-plus/test";
 import type * as EffectCodexSchema from "effect-codex-app-server/schema";
 
-import { describeMcpElicitation, toMcpElicitationResponse } from "./CodexMcpElicitation.ts";
+import {
+  describeMcpElicitation,
+  projectToolApproval,
+  toMcpElicitationResponse,
+} from "./CodexMcpElicitation.ts";
 
 describe("Codex MCP elicitation approvals", () => {
   const request = {
@@ -31,6 +36,39 @@ describe("Codex MCP elicitation approvals", () => {
       required: ["approval"],
     },
   } satisfies EffectCodexSchema.McpServerElicitationRequestParams;
+
+  it("requires a known built-in tool, explicit persistence metadata and an empty form", () => {
+    const identity = {
+      projectId: ProjectId.make("p"),
+      instanceId: ProviderInstanceId.make("codex"),
+    };
+    const approval = {
+      ...request,
+      serverName: "test_rig",
+      requestedSchema: { type: "object", properties: {} },
+      _meta: {
+        codex_approval_kind: "mcp_tool_call",
+        tool_name: "t3_thread_send",
+        persist: ["always"],
+      },
+    };
+    NodeAssert.deepEqual(projectToolApproval(approval, identity), {
+      ...identity,
+      server: "test_rig",
+      tool: "t3_thread_send",
+    });
+    for (const change of [
+      { serverName: "external" },
+      { _meta: { ...approval._meta, tool_name: "unknown_tool" } },
+      { _meta: { ...approval._meta, tool_name: "mcp__test_rig__t3_thread_send" } },
+      { _meta: { ...approval._meta, persist: ["session"] } },
+      { _meta: { ...approval._meta, codex_approval_kind: "question" } },
+      { requestedSchema: request.requestedSchema },
+      { requestedSchema: { type: "object", properties: {}, required: ["answer"] } },
+    ]) {
+      NodeAssert.equal(projectToolApproval({ ...approval, ...change }, identity), undefined);
+    }
+  });
 
   it("preserves the app name and advertised persistence choices", () => {
     NodeAssert.deepStrictEqual(describeMcpElicitation(request), {

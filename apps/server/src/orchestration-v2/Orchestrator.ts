@@ -1,5 +1,6 @@
 import { outputRequestProblem } from "./runOutput.ts";
 import { canShareGroup, groupWakeTime, newGroupFor, validGroupIcon } from "./threadGroups.ts";
+import { CanRememberProjectApproval } from "./CommandPolicy.ts";
 import { checkDispatchModeLimit, DispatchModeRefusal } from "./DispatchModeLimit.ts";
 import { hasPendingBackgroundSubagent } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Semaphore from "effect/Semaphore";
@@ -8244,6 +8245,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
 
+      if (
+        command.decision === "acceptAlways" &&
+        context.item?.type === "approval_request" &&
+        context.item.options?.some(
+          (option) => option.decision === "acceptAlways" && option.scope === "project",
+        ) &&
+        !(yield* CanRememberProjectApproval)
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Only a user can remember a project tool approval.",
+        });
+      }
       const now = yield* DateTime.now;
       const resolvedRequest = {
         ...runtimeRequest,

@@ -1,3 +1,4 @@
+import { CanRememberProjectApproval } from "./CommandPolicy.ts";
 import { loadShellSnapshotParts, loadOlderSettledThreadsPage } from "./ShellStream.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as FileSystem from "effect/FileSystem";
@@ -122,7 +123,11 @@ export const makeHandlers = Effect.fn("orchestrationV2.makeRpcHandlers")(functio
                 createdBy: "user",
                 creationSource: "creationSource" in command ? command.creationSource : "web",
               }),
-            ).pipe(Effect.provide(context)),
+            ).pipe(
+              Effect.provide(context),
+              // The authenticated dispatch and settings RPCs both require orchestration:operate.
+              Effect.provideService(CanRememberProjectApproval, true),
+            ),
           )
           .pipe(
             Effect.map((result) => ({ sequence: result.sequence })),

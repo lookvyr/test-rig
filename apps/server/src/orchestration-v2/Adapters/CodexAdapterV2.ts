@@ -1,4 +1,6 @@
 import { terminalOutputPlainText } from "@t3tools/shared/terminalOutput";
+import { codexMcpToolApprovalKey } from "@t3tools/contracts";
+import type { ServerSettingsService } from "../../serverSettings.ts";
 import { revertCodexThread } from "../../provider/CodexThreadRevert.ts";
 import { historyResponseItems } from "../ContextHandoffBudget.ts";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
@@ -94,6 +96,7 @@ import {
 import { buildWorkspaceInstructions } from "../../provider/RuntimeInstructions.ts";
 import {
   describeMcpElicitation,
+  projectToolApproval,
   toMcpElicitationResponse,
 } from "../../provider/CodexMcpElicitation.ts";
 import {
@@ -1619,7 +1622,7 @@ export type CodexAdapterV2DriverEnv =
 
 export const createCodexAdapterV2 = (
   { instanceId, environment, enabled, config }: ProviderAdapterDriverCreateInput<CodexSettings>,
-  hooks: Pick<CodexAdapterV2Options, "onUsageLimits"> = {},
+  hooks: Pick<CodexAdapterV2Options, "onUsageLimits" | "serverSettings"> = {},
 ) =>
   Effect.gen(function* () {
     const clientFactory = yield* CodexAppServerClientFactory;
@@ -1697,6 +1700,10 @@ const layer: Layer.Layer<
 );
 
 export interface CodexAdapterV2Options {
+  readonly serverSettings?: Pick<
+    ServerSettingsService["Service"],
+    "getSettings" | "updateSettings"
+  >;
   readonly instanceId: ProviderInstanceId;
   readonly settings: CodexSettings;
   readonly environment: NodeJS.ProcessEnv;
@@ -5144,14 +5151,47 @@ export function makeCodexAdapterV2(adapterOptions: CodexAdapterV2Options): Provi
                 requestContext.requestId,
               ])}`;
               const described = describeMcpElicitation(payload);
+              const settings = adapterOptions.serverSettings;
+              const session = McpProviderSession.readMcpProviderSession(context.input.threadId);
+              const projectId = context.input.appThread.projectId;
+              const instanceId = adapterOptions.instanceId;
+              const grant =
+                settings !== undefined &&
+                session !== undefined &&
+                session.projectId === projectId &&
+                session.providerInstanceId === instanceId &&
+                context.providerThread.nativeThreadRef?.nativeId === payload.threadId
+                  ? projectToolApproval(payload, { projectId, instanceId })
+                  : undefined;
+              if (grant !== undefined && settings !== undefined) {
+                const key = codexMcpToolApprovalKey(grant);
+                // Read on every request. Revocation applies to already-open Codex sessions.
+                const remembered = yield* settings.getSettings.pipe(
+                  Effect.map((current) =>
+                    current.codexMcpToolApprovals.some(
+                      (entry) => codexMcpToolApprovalKey(entry) === key,
+                    ),
+                  ),
+                  Effect.orElseSucceed(() => false),
+                );
+                if (remembered) return toMcpElicitationResponse(payload, "accept");
+              }
+              const builtIn = payload.serverName === "test_rig";
               const artifacts = yield* buildApprovalRequestArtifacts({
                 context,
                 nativeItemId: nativeRequestId,
                 nativeRequestId,
                 requestKind: "mcp-elicitation",
                 prompt: payload.message,
-                appName: described.appName,
-                options: described.options,
+                appName: grant === undefined ? described.appName : `Test Rig · ${grant.tool}`,
+                options: described.options.flatMap(
+                  (option): ReadonlyArray<ProviderApprovalOption> =>
+                    !builtIn || option.decision !== "acceptAlways"
+                      ? [option]
+                      : grant === undefined
+                        ? []
+                        : [{ ...option, scope: "project", label: "Always allow in this project" }],
+                ),
               });
               const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
               const published = yield* Deferred.make<void>();
@@ -5222,6 +5262,49 @@ export function makeCodexAdapterV2(adapterOptions: CodexAdapterV2Options): Provi
                   }),
                 ),
               );
+              if (resolved === "acceptAlways" && builtIn) {
+                if (grant === undefined || settings === undefined) {
+                  return toMcpElicitationResponse(payload, "decline");
+                }
+                yield* settings.updateSettings({ rememberCodexMcpToolApproval: grant }).pipe(
+                  Effect.catch(() =>
+                    Effect.gen(function* () {
+                      const nativeItemId = `mcp-approval-save-failed:${artifacts.request.id}`;
+                      const { ordinal, startedAt } = yield* resolveItemPosition(
+                        context,
+                        nativeItemId,
+                      );
+                      yield* emitProviderEvent({
+                        type: "turn_item.updated",
+                        driver: CODEX_PROVIDER,
+                        turnItem: {
+                          id: idAllocator.derive.turnItemFromProviderItem({
+                            driver: CODEX_PROVIDER,
+                            nativeItemId,
+                          }),
+                          threadId: context.projectionThreadId,
+                          runId: context.projectionRunId,
+                          nodeId: context.providerNodeId,
+                          providerThreadId: context.providerThread.id,
+                          providerTurnId: context.providerTurnId,
+                          nativeItemRef: codexNativeItemRef(nativeItemId),
+                          parentItemId: null,
+                          ordinal,
+                          type: "system_notice",
+                          status: "completed",
+                          title: "Tool approval not saved",
+                          message: `Approved ${grant.tool} for this call only. Test Rig could not save the project approval and will ask again next time.`,
+                          startedAt,
+                          completedAt: startedAt,
+                          updatedAt: startedAt,
+                        },
+                      });
+                    }),
+                  ),
+                );
+                // Codex must never persist a broader grant in its own configuration.
+                return toMcpElicitationResponse(payload, "accept");
+              }
               return toMcpElicitationResponse(payload, resolved);
             }).pipe(Effect.orDie),
         );

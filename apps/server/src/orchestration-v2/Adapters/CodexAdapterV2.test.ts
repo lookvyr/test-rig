@@ -1,3 +1,4 @@
+import * as ServerSettings from "../../serverSettings.ts";
 import * as NodeOS from "node:os";
 
 import { historyResponseItems } from "../ContextHandoffBudget.ts";
@@ -1974,7 +1975,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             ),
           ),
       };
+      const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
       const adapter = CodexAdapterV2.makeCodexAdapterV2({
+        ...(serverSettings._tag === "Some" ? { serverSettings: serverSettings.value } : {}),
         instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
         settings: DEFAULT_CODEX_SETTINGS,
         environment: {},
@@ -3343,6 +3346,134 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           .pipe(Effect.flip);
         assert.equal(error._tag, "ProviderAdapterRuntimeRequestResponseError");
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
+  );
+
+  it.effect("remembers only the approved Test Rig tool and revokes it in the same Codex turn", () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const scenario = "project-mcp-approval";
+      const threadId = ThreadId.make(`thread-${scenario}`);
+      const nativeThreadId = "native-project-thread";
+      const nativeTurnId = "native-project-turn";
+      const projectId = ProjectId.make(`project-${threadId}`);
+      const instanceId = CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID;
+      const prompt = "Ask for a tool approval.";
+      McpProviderSession.setMcpProviderSession({
+        environmentId: EnvironmentId.make("codex-test"),
+        threadId,
+        projectId,
+        providerSessionId: "mcp-session-codex",
+        providerInstanceId: instanceId,
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer test-only",
+        browserToolsAvailable: false,
+      });
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => McpProviderSession.clearMcpProviderSession(threadId)),
+      );
+      const turnStart = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        nativeThreadId,
+        codexInput: [{ type: "text", text: prompt }],
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        hasT3Mcp: true,
+        browserToolsAvailable: false,
+      });
+      const ask = (id: string, tool: string): CodexReplay.CodexAppServerReplayEntry[] => [
+        {
+          type: "emit_inbound",
+          frame: {
+            id,
+            method: "mcpServer/elicitation/request",
+            params: {
+              mode: "form",
+              threadId: nativeThreadId,
+              turnId: nativeTurnId,
+              serverName: "test_rig",
+              message: `Allow ${tool}?`,
+              requestedSchema: { type: "object", properties: {} },
+              _meta: { codex_approval_kind: "mcp_tool_call", tool_name: tool, persist: ["always"] },
+            },
+          },
+        },
+        {
+          type: "expect_outbound",
+          // No provider-wide persist metadata, including for the remembered call.
+          frame: { id, result: { action: "accept", content: {} } },
+        },
+      ];
+      const transcript = makeCodexReplayTranscript({
+        scenario,
+        entries: [
+          ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }).map((entry) =>
+            entry.type === "expect_outbound" && entry.label === "turn/start"
+              ? { ...entry, frame: { id: 3, method: "turn/start", params: turnStart } }
+              : entry,
+          ),
+          ...ask("first", "t3_thread_send"),
+          ...ask("repeat", "t3_thread_send"),
+          ...ask("other", "delegate_task"),
+          ...ask("after-revocation", "t3_thread_send"),
+          {
+            type: "emit_inbound",
+            frame: {
+              method: "turn/completed",
+              params: {
+                threadId: nativeThreadId,
+                turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+              },
+            },
+          },
+        ],
+      });
+      const harness = yield* makeCodexReplayHarness(transcript);
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("project-mcp-attempt"),
+          text: prompt,
+        }),
+      );
+      const requests = () =>
+        harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "approval_request"
+            ? [event.turnItem]
+            : [],
+        );
+      for (const [index, tool] of ["t3_thread_send", "delegate_task", "t3_thread_send"].entries()) {
+        yield* awaitUntil(() => requests().length > index, `tool approval ${index}`);
+        const item = requests()[index]!;
+        assert.equal(item.appName, `Test Rig · ${tool}`);
+        assert.deepInclude(
+          item.options?.find((entry) => entry.decision === "acceptAlways"),
+          {
+            label: "Always allow in this project",
+            scope: "project",
+          },
+        );
+        if (index === 1) {
+          const grants = (yield* settings.getSettings).codexMcpToolApprovals;
+          assert.deepEqual(grants, [
+            { projectId, instanceId, server: "test_rig", tool: "t3_thread_send" },
+          ]);
+          yield* settings.updateSettings({ revokeCodexMcpToolApprovals: grants });
+        }
+        yield* harness.runtime.respondToRuntimeRequest({
+          requestId: item.requestId,
+          decision: index === 0 ? "acceptAlways" : "accept",
+        });
+      }
+      yield* harness.firstTerminal;
+      assert.lengthOf(requests(), 3);
+      assert.isEmpty((yield* settings.getSettings).codexMcpToolApprovals);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(IdAllocator.layer, NodeServices.layer, ServerSettings.layerTest()),
+      ),
+    ),
   );
 
   it.effect.each(["accept", "acceptAlways"] as const)(

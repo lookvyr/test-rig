@@ -162,14 +162,17 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
         environment: processEnv,
         ...(eventLoggers.native ? { nativeEventLogger: eventLoggers.native } : {}),
       });
-      const orchestrationAdapter = yield* createCodexAdapterV2({
-        instanceId,
-        displayName,
-        accentColor,
-        environment,
-        enabled,
-        config,
-      }).pipe(
+      const orchestrationAdapter = yield* createCodexAdapterV2(
+        {
+          instanceId,
+          displayName,
+          accentColor,
+          environment,
+          enabled,
+          config,
+        },
+        { serverSettings: yield* ServerSettingsService },
+      ).pipe(
         Effect.provide(
           Layer.merge(codexAppServerClientFactoryFromSettingsLayer, IdAllocator.layer),
         ),

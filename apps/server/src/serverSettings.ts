@@ -22,7 +22,6 @@ import {
   ProviderInstanceId,
   ServerSettings,
   ServerSettingsError,
-  type ServerSettingsPatch,
 } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
@@ -48,6 +47,7 @@ import { type DeepPartial, deepMerge } from "@t3tools/shared/Struct";
 import { fromJsonStringPretty, fromLenientJson } from "@t3tools/shared/schemaJson";
 import {
   applyServerSettingsPatch,
+  type ServerSettingsUpdate,
   isModelSelectionProviderEnabled,
   migrateLegacyWorktreeCleanup,
 } from "@t3tools/shared/serverSettings";
@@ -133,7 +133,7 @@ export class ServerSettingsService extends Context.Service<
 
     /** Patch settings and persist. Returns the new full settings object. */
     readonly updateSettings: (
-      patch: ServerSettingsPatch,
+      patch: ServerSettingsUpdate,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     /** Stream of settings change events. */

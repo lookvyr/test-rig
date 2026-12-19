@@ -17,6 +17,12 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+/** The user-facing command RPC is authorized to change settings. Provider tools are not. */
+export const CanRememberProjectApproval = Context.Reference<boolean>(
+  "t3/orchestration-v2/CanRememberProjectApproval",
+  { defaultValue: () => false },
+);
+
 export const MessageDispatchDecisionV2 = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("start_run"),

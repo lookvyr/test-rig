@@ -1,4 +1,9 @@
-import type { ProviderApprovalDecision, ProviderApprovalOption } from "@t3tools/contracts";
+import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+import type {
+  ProviderApprovalDecision,
+  ProviderApprovalOption,
+  CodexMcpToolApproval,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import type * as EffectCodexSchema from "effect-codex-app-server/schema";
 
@@ -30,6 +35,13 @@ const McpElicitationMetadata = Schema.Struct({
     ),
   ),
 });
+const isCodexMcpToolApprovalMetadata = Schema.is(
+  Schema.Struct({
+    codex_approval_kind: Schema.Literal("mcp_tool_call"),
+    tool_name: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/)),
+    persist: Schema.Array(Schema.String),
+  }),
+);
 const McpElicitationFormField = Schema.Struct({
   type: Schema.optionalKey(NullableMcpElicitationString),
   title: Schema.optionalKey(NullableMcpElicitationString),
@@ -103,6 +115,34 @@ function isMcpElicitationPersistenceField(
     mcpElicitationPersistenceDecision(field.title ?? "") !== null ||
     mcpElicitationPersistenceDecision(field.description ?? "") !== null
   );
+}
+
+/**
+ * Only native approval envelopes with no fields to fill in identify a reusable
+ * permission. A server's question, free text or display label is never enough.
+ */
+export function projectToolApproval(
+  payload: EffectCodexSchema.McpServerElicitationRequestParams,
+  identity: Pick<CodexMcpToolApproval, "projectId" | "instanceId">,
+): CodexMcpToolApproval | undefined {
+  const metadata = payload._meta;
+  const form = mcpElicitationFormFields(payload);
+  if (
+    payload.serverName !== "test_rig" ||
+    !isCodexMcpToolApprovalMetadata(metadata) ||
+    !metadata.persist.includes("always") ||
+    resolveT3McpToolId(metadata.tool_name) !== metadata.tool_name ||
+    form === undefined ||
+    Object.keys(form.properties ?? {}).length !== 0 ||
+    (form.required?.length ?? 0) !== 0
+  )
+    return undefined;
+  return {
+    projectId: identity.projectId,
+    instanceId: identity.instanceId,
+    server: payload.serverName,
+    tool: metadata.tool_name,
+  };
 }
 
 /** Returns the app and approval choices advertised by an MCP elicitation. */

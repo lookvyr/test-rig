@@ -1,3 +1,4 @@
+import { CanRememberProjectApproval } from "./CommandPolicy.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -53,6 +54,111 @@ const testLayer = Layer.mergeAll(
     ProviderAdapterRegistry.makeLayer([adapter]),
     { databaseLayer: database, runEffectWorker: false },
   ),
+);
+
+it.effect("only the authenticated user dispatch can remember a project tool approval", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const threadId = ThreadId.make("thread:project-approval");
+    const sessionId = ProviderSessionId.make("session:project-approval");
+    const requestId = RuntimeRequestId.make("project-approval");
+    const nodeId = NodeId.make("node:project-approval");
+    const now = yield* DateTime.now;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-project-approval"),
+      threadId,
+      projectId: ProjectId.make("project:approval"),
+      title: "Project approval",
+      modelSelection,
+      runtimeMode: "auto",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* projections.apply({
+      id: EventId.make("session:project-approval"),
+      type: "provider-session.attached",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: sessionId,
+        driver: adapter.driver,
+        providerInstanceId: instanceId,
+        status: "ready",
+        cwd: "/repo",
+        model: modelSelection.model,
+        capabilities: CodexProviderCapabilitiesV2,
+        createdAt: now,
+        updatedAt: now,
+        lastError: null,
+      },
+    });
+    yield* projections.apply({
+      id: EventId.make("approval:item"),
+      type: "turn-item.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: TurnItemId.make("item:approval"),
+        threadId,
+        runId: null,
+        nodeId,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "waiting",
+        title: null,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+        type: "approval_request",
+        requestId,
+        requestKind: "mcp-elicitation",
+        options: [
+          { decision: "acceptAlways", label: "Always allow in this project", scope: "project" },
+        ],
+      },
+    });
+    yield* projections.apply({
+      id: EventId.make("approval:request"),
+      type: "runtime-request.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: requestId,
+        nodeId,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "mcp-elicitation",
+        status: "pending",
+        responseCapability: { type: "live", providerSessionId: sessionId },
+        createdAt: now,
+        resolvedAt: null,
+      },
+    });
+    const command = {
+      type: "runtime-request.respond",
+      commandId: CommandId.make("unauthorized:approve"),
+      threadId,
+      requestId,
+      decision: "acceptAlways",
+    } as const;
+    const denied = yield* orchestrator.dispatch(command).pipe(Effect.flip);
+    assert.match(String(denied.cause), /Only a user/);
+    assert.deepEqual(yield* outbox.listByCommandId(command.commandId), []);
+    const userCommandId = CommandId.make("user:approve");
+    yield* orchestrator
+      .dispatch({ ...command, commandId: userCommandId })
+      .pipe(Effect.provideService(CanRememberProjectApproval, true));
+    assert.lengthOf(yield* outbox.listByCommandId(userCommandId), 1);
+  }).pipe(Effect.provide(testLayer)),
 );
 
 it.effect(

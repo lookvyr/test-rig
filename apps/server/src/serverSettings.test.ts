@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DEFAULT_SERVER_SETTINGS,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ServerSettings,
@@ -374,6 +375,48 @@ const makeFailingSecretStoreLayer = (cause: ServerSecretStore.SecretStoreError) 
   );
 
 it.layer(NodeServices.layer)("server settings", (it) => {
+  it.effect("stores per-project Codex grants atomically and lets clients revoke only", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const grant = {
+        projectId: ProjectId.make("project:first"),
+        instanceId: ProviderInstanceId.make("codex"),
+        server: "test_rig",
+        tool: "t3_thread_send",
+      } as const;
+      const other = { ...grant, projectId: ProjectId.make("project:other") };
+      const otherInstance = { ...grant, instanceId: ProviderInstanceId.make("codex-work") };
+      const otherTool = { ...grant, tool: "delegate_task" };
+      assert.deepEqual(
+        yield* decodeSettingsPatch({
+          codexMcpToolApprovals: [grant],
+          rememberCodexMcpToolApproval: grant,
+        }),
+        {},
+      );
+      yield* Effect.forEach(
+        [grant, other, otherInstance, otherTool, grant],
+        (entry) => service.updateSettings({ rememberCodexMcpToolApproval: entry }),
+        { concurrency: "unbounded", discard: true },
+      );
+      assert.sameDeepMembers(
+        [...(yield* service.getSettings).codexMcpToolApprovals],
+        [grant, other, otherInstance, otherTool],
+      );
+      const revoke = yield* decodeSettingsPatch({
+        revokeCodexMcpToolApprovals: [grant, otherTool],
+      });
+      const revoked = yield* service.updateSettings(revoke);
+      assert.sameDeepMembers([...revoked.codexMcpToolApprovals], [other, otherInstance]);
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const persisted = yield* decodeSavedServerSettings(
+        yield* fs.readFileString(config.settingsPath),
+      );
+      assert.sameDeepMembers([...persisted.codexMcpToolApprovals], [other, otherInstance]);
+    }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
+
   it.effect("pauses settlement and cleanup without overwriting malformed settings", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

@@ -937,7 +937,21 @@ export const StorageCleanupSettings = Schema.Struct({
 });
 export type StorageCleanupSettings = typeof StorageCleanupSettings.Type;
 
+/** A person's approval of one built-in Codex tool in one physical project. */
+export const CodexMcpToolApproval = Schema.Struct({
+  projectId: ProjectId,
+  instanceId: ProviderInstanceId,
+  server: Schema.Literal("test_rig"),
+  tool: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/)),
+});
+export type CodexMcpToolApproval = typeof CodexMcpToolApproval.Type;
+export const codexMcpToolApprovalKey = (approval: CodexMcpToolApproval): string =>
+  JSON.stringify([approval.projectId, approval.instanceId, approval.server, approval.tool]);
+
 export const ServerSettings = Schema.Struct({
+  codexMcpToolApprovals: Schema.Array(CodexMcpToolApproval).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   mcpServers: McpServers.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   worktreeCleanup: WorktreeCleanup.pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   storageCleanup: StorageCleanupSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
@@ -1159,6 +1173,8 @@ const ClaudeSettingsPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  // A client may revoke existing grants. Creating one requires an actual approval response.
+  revokeCodexMcpToolApprovals: Schema.optionalKey(Schema.Array(CodexMcpToolApproval)),
   mcpServers: Schema.optionalKey(Schema.Record(McpServerName, Schema.NullOr(McpServerConfig))),
   worktreeCleanup: Schema.optionalKey(
     Schema.NullOr(

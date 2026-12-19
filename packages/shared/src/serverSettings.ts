@@ -1,4 +1,6 @@
 import {
+  codexMcpToolApprovalKey,
+  type CodexMcpToolApproval,
   isProviderDriverKind,
   isProviderAvailable,
   type ModelSelection,
@@ -185,11 +187,17 @@ function translateLegacyProjectOverridePatch(
   } as ServerSettingsPatch;
 }
 
+/** The internal grant operation is deliberately absent from the settings RPC schema. */
+export type ServerSettingsUpdate = ServerSettingsPatch & {
+  readonly rememberCodexMcpToolApproval?: CodexMcpToolApproval;
+};
+
 export function applyServerSettingsPatch(
   current: ServerSettings,
-  rawPatch: ServerSettingsPatch,
+  rawPatch: ServerSettingsUpdate,
 ): ServerSettings {
-  const patch = translateLegacyProjectOverridePatch(current, rawPatch);
+  const { rememberCodexMcpToolApproval, ...clientPatch } = rawPatch;
+  const patch = translateLegacyProjectOverridePatch(current, clientPatch);
   const selectionPatch = patch.textGenerationModelSelection;
   const {
     automaticGitFetchInterval,
@@ -198,6 +206,7 @@ export function applyServerSettingsPatch(
     backgroundActivity,
     worktreeCleanup: worktreeCleanupPatch,
     mcpServers: mcpServersPatch,
+    revokeCodexMcpToolApprovals,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
     projectSettingsOverrides: projectSettingsOverridesPatch,
     // Already translated into `projectSettingsOverrides` above; the legacy
@@ -242,9 +251,25 @@ export function applyServerSettingsPatch(
             },
           }
         : undefined;
+  // Apply operations under the settings writer's lock. A stale settings page
+  // revoking one tool must never erase another approval granted concurrently.
+  let codexMcpToolApprovals = current.codexMcpToolApprovals;
+  if (rememberCodexMcpToolApproval !== undefined) {
+    const key = codexMcpToolApprovalKey(rememberCodexMcpToolApproval);
+    if (!codexMcpToolApprovals.some((grant) => codexMcpToolApprovalKey(grant) === key)) {
+      codexMcpToolApprovals = [...codexMcpToolApprovals, rememberCodexMcpToolApproval];
+    }
+  }
+  if (revokeCodexMcpToolApprovals !== undefined) {
+    const revoked = new Set(revokeCodexMcpToolApprovals.map(codexMcpToolApprovalKey));
+    codexMcpToolApprovals = codexMcpToolApprovals.filter(
+      (grant) => !revoked.has(codexMcpToolApprovalKey(grant)),
+    );
+  }
   const next = deepMerge(current, patchForMerge);
   const nextWithReplacementsBase = {
     ...next,
+    codexMcpToolApprovals,
     ...(worktreeCleanupPatch === undefined
       ? {}
       : {
