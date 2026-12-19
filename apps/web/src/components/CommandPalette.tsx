@@ -176,6 +176,10 @@ import type { ChatComposerHandle } from "./chat/ChatComposer";
 import { getProjectOrderKey, selectProjectGroupingSettings } from "../logicalProject";
 import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore";
 import {
+  resolveScopedNewThreadProjectRef,
+  useSidebarProjectScope,
+} from "../hooks/useSidebarProjectScope";
+import {
   buildSidebarProjectPickerEntries,
   buildSidebarProjectSnapshots,
 } from "../sidebarProjectGrouping";
@@ -714,6 +718,7 @@ function OpenCommandPaletteDialog(props: {
       ),
     [clientSettings.sidebarProjectSortOrder, threads, unsortedProjectGroups],
   );
+  const { scopedProjectGroup, scopedProjectGroups } = useSidebarProjectScope(projectGroups);
   const contextualProjectRef = useMemo(
     () =>
       resolveThreadActionProjectRef({
@@ -1530,10 +1535,11 @@ function OpenCommandPaletteDialog(props: {
 
   if (projectThreadItems.length > 0) {
     const activeProjectTitle =
+      scopedProjectGroup?.displayName ??
       projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
       (currentProjectId ? (projectTitleById.get(currentProjectId) ?? null) : null);
 
-    if (activeProjectTitle) {
+    if (activeProjectTitle && scopedProjectGroups.length <= 1) {
       actionItems.push({
         kind: "action",
         value: "action:new-thread",
@@ -1547,6 +1553,10 @@ function OpenCommandPaletteDialog(props: {
         shortcutCommand: "chat.new",
         run: async () => {
           await startNewThreadFromContext({
+            scopedProjectRef: resolveScopedNewThreadProjectRef(
+              scopedProjectGroup,
+              activeThread ?? activeDraftThread,
+            ),
             activeDraftThread,
             activeThread: activeThread ?? undefined,
             defaultProjectRef,

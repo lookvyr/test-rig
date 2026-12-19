@@ -20,6 +20,7 @@ interface NewThreadHandler {
 }
 
 export interface ChatThreadActionContext {
+  readonly scopedProjectRef?: ScopedProjectRef | null;
   readonly activeDraftThread: ThreadContextLike | null;
   readonly activeThread: ThreadContextLike | undefined;
   readonly defaultProjectRef: ScopedProjectRef | null;
@@ -36,6 +37,7 @@ export function resolveNewDraftStartFromOrigin(input: {
 export function resolveThreadActionProjectRef(
   context: ChatThreadActionContext,
 ): ScopedProjectRef | null {
+  if (context.scopedProjectRef) return context.scopedProjectRef;
   if (context.activeThread) {
     return scopeProjectRef(context.activeThread.environmentId, context.activeThread.projectId);
   }

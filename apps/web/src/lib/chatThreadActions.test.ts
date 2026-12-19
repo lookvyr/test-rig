@@ -23,6 +23,19 @@ function createContext(overrides: Partial<ChatThreadActionContext> = {}): ChatTh
 }
 
 describe("chatThreadActions", () => {
+  it("honors a single sidebar scope even while viewing a different draft", async () => {
+    const handleNewThread = vi.fn(async () => {});
+    const scopedProjectRef = scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID);
+    await startNewThreadFromContext(
+      createContext({
+        scopedProjectRef,
+        activeDraftThread: { environmentId: ENVIRONMENT_ID, projectId: FALLBACK_PROJECT_ID },
+        handleNewThread,
+      }),
+    );
+    expect(handleNewThread).toHaveBeenCalledExactlyOnceWith(scopedProjectRef);
+  });
+
   it("only applies the start-from-origin default to new worktree drafts", () => {
     expect(
       resolveNewDraftStartFromOrigin({

@@ -1,6 +1,9 @@
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import type { OlderSettledScope } from "@t3tools/client-runtime/state/threads";
-import { ProjectId } from "@t3tools/contracts";
+import {
+  resolveScopedNewThreadProjectRef,
+  useSidebarProjectScope,
+} from "../hooks/useSidebarProjectScope";
 import {
   useOlderSettledShelf,
   useOlderSettledShelfGrowth,
@@ -193,7 +196,7 @@ import {
   DialogTitle,
 } from "./ui/dialog";
 import { Input } from "./ui/input";
-import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "./ui/menu";
+import { Menu, MenuPopup, MenuCheckboxItem, MenuTrigger } from "./ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { SidebarContent, SidebarGroup, SidebarMenuButton, useSidebar } from "./ui/sidebar";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
@@ -1671,32 +1674,16 @@ export default function SidebarV2() {
   // fresh clock whenever it recomputes.
   const [snoozeWakeTick, bumpSnoozeWakeTick] = useState(0);
 
-  // Project scope: one menu above the list. Scoping filters the list without
-  // making the header width depend on the number or length of project names.
-  const [projectScopeKey, setProjectScopeKey] = useState<string | null>(null);
-  const scopedProjectGroup = useMemo(
-    () =>
-      projectScopeKey === null
-        ? null
-        : (projectGroups.find((project) => project.projectKey === projectScopeKey) ?? null),
-    [projectGroups, projectScopeKey],
-  );
-  const scopedProjectKeys = useMemo(
-    () =>
-      scopedProjectGroup === null
-        ? null
-        : new Set(
-            scopedProjectGroup.memberProjectRefs.map(
-              (projectRef) => `${projectRef.environmentId}:${projectRef.projectId}`,
-            ),
-          ),
-    [scopedProjectGroup],
-  );
-  useEffect(() => {
-    if (projectScopeKey !== null && scopedProjectGroup === null) {
-      setProjectScopeKey(null);
-    }
-  }, [projectScopeKey, scopedProjectGroup]);
+  const {
+    projectScopeKeys,
+    projectScopeKey,
+    setProjectScopeKeys,
+    scopedProjectKeys,
+    scopedProjectGroup,
+    scopedProjectGroups,
+    projectIdsByEnvironment,
+  } = useSidebarProjectScope(projectGroups);
+  const scopeLabel = scopedProjectGroups.map((project) => project.displayName).join(", ");
   // Scope flips drop the selection: rows selected under the old scope may be
   // hidden now, and bulk actions must never count or touch invisible rows.
   useEffect(() => {
@@ -1968,9 +1955,7 @@ export default function SidebarV2() {
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
   useThreadSearch([...serverConfigs.keys()], threadSearchQuery, {
     titlesOnly: true,
-    ...(scopedProjectGroup === null
-      ? {}
-      : { projectIds: scopedProjectGroup.memberProjectRefs.map((ref) => ref.projectId) }),
+    ...(projectIdsByEnvironment === undefined ? {} : { projectIdsByEnvironment }),
   });
   const searchableThreads = useMemo(
     () => [
@@ -2024,7 +2009,7 @@ export default function SidebarV2() {
   // filter context changes so a scope/search flip never inherits a deep
   // page state.
   const [settledVisibleCount, setSettledVisibleCount] = useState(SETTLED_TAIL_INITIAL_COUNT);
-  const settledResetKey = projectScopeKey ?? "all";
+  const settledResetKey = projectScopeKey;
   const lastSettledResetKeyRef = useRef(settledResetKey);
   if (lastSettledResetKeyRef.current !== settledResetKey) {
     lastSettledResetKeyRef.current = settledResetKey;
@@ -2041,12 +2026,9 @@ export default function SidebarV2() {
   );
   const olderSettledShelf = useOlderSettledShelf({
     scopes: [...serverConfigs.keys()].flatMap<OlderSettledScope>((environmentId) => {
-      if (scopedProjectKeys === null) return [{ environmentId, projectIds: null }];
-      const prefix = `${environmentId}:`;
-      const projectIds = [...scopedProjectKeys].flatMap((key) =>
-        key.startsWith(prefix) ? [ProjectId.make(key.slice(prefix.length))] : [],
-      );
-      return projectIds.length === 0 ? [] : [{ environmentId, projectIds }];
+      if (!projectIdsByEnvironment) return [{ environmentId, projectIds: null }];
+      const projectIds = projectIdsByEnvironment[environmentId];
+      return projectIds?.length ? [{ environmentId, projectIds }] : [];
     }),
     expanded: settledShelfExpanded,
     visibleCount: settledVisibleCount,
@@ -3110,15 +3092,14 @@ export default function SidebarV2() {
     autoAnimate(node, { duration: 150, easing: "ease-out" });
   }, []);
 
-  // New thread defaults to the project you're in (active thread's project,
-  // falling back to the top project) — same resolution the command palette
-  // uses. The command palette already offers a "New thread in..." submenu
-  // for multi-project setups.
   const handleNewThreadClick = useCallback(() => {
-    // One project: nothing to pick, create immediately.
-    if (projectGroups.length <= 1) {
-      if (isMobile) setOpenMobile(false);
+    if (isMobile) setOpenMobile(false);
+    if (scopedProjectGroup || projectGroups.length <= 1) {
       void startNewThreadFromContext({
+        scopedProjectRef: resolveScopedNewThreadProjectRef(
+          scopedProjectGroup,
+          newThreadContext.activeThread ?? newThreadContext.activeDraftThread,
+        ),
         activeDraftThread: newThreadContext.activeDraftThread,
         activeThread: newThreadContext.activeThread ?? undefined,
         defaultProjectRef: newThreadContext.defaultProjectRef,
@@ -3126,13 +3107,11 @@ export default function SidebarV2() {
       });
       return;
     }
-    if (isMobile) setOpenMobile(false);
     openCommandPalette({ open: "new-thread-in" });
-  }, [isMobile, newThreadContext, projectGroups.length, setOpenMobile]);
+  }, [isMobile, newThreadContext, projectGroups.length, scopedProjectGroup, setOpenMobile]);
 
-  // The button mirrors chat.new: in multi-project setups both route through
-  // the command palette's "New thread in..." picker, and in single-project
-  // setups both create immediately. chat.newLocal always creates directly, so
+  // The button mirrors chat.new, skipping the picker for a single project.
+  // chat.newLocal always creates directly, so
   // it is only a correct label when chat.new is unbound.
   const newThreadShortcutLabel =
     shortcutLabelForCommand(keybindings, "chat.new") ??
@@ -3211,10 +3190,10 @@ export default function SidebarV2() {
                                 <SidebarMenuButton
                                   size="icon"
                                   type="button"
-                                  isActive={scopedProjectGroup !== null}
+                                  isActive={scopedProjectKeys !== null}
                                   aria-label={
-                                    scopedProjectGroup
-                                      ? `Filter threads by project: ${scopedProjectGroup.displayName}`
+                                    scopedProjectKeys
+                                      ? `Filter threads by project: ${scopeLabel}`
                                       : "Filter threads by project"
                                   }
                                   className={SIDEBAR_HEADER_ICON_BUTTON_CLASS}
@@ -3229,65 +3208,68 @@ export default function SidebarV2() {
                               cwd={scopedProjectGroup.workspaceRoot}
                               className="size-4 shrink-0"
                             />
+                          ) : scopedProjectKeys ? (
+                            <span className="text-xs font-semibold tabular-nums">
+                              {projectScopeKeys.length}
+                            </span>
                           ) : (
                             <ListFilterIcon />
                           )}
                           <SidebarHeaderTouchTarget />
                         </TooltipTrigger>
                         <TooltipPopup side="top">
-                          {scopedProjectGroup
-                            ? `Filtered to ${scopedProjectGroup.displayName}`
-                            : "Filter by project"}
+                          {scopedProjectKeys ? `Filtered to ${scopeLabel}` : "Filter by project"}
                         </TooltipPopup>
                       </Tooltip>
                       <MenuPopup align="start" className="w-[min(18rem,var(--available-width))]">
-                        <MenuRadioGroup
-                          value={projectScopeKey ?? "all"}
-                          onValueChange={(value) =>
-                            setProjectScopeKey(value === "all" ? null : (value as string))
-                          }
+                        <MenuCheckboxItem
+                          checked={scopedProjectKeys === null}
+                          onCheckedChange={() => setProjectScopeKeys([])}
+                          closeOnClick
+                          className="h-8 min-h-8 px-1 py-0 text-sm font-medium [&>span:last-child]:flex [&>span:last-child]:min-w-0 [&>span:last-child]:items-center [&>span:last-child]:gap-2"
                         >
-                          <MenuRadioItem
-                            value="all"
-                            closeOnClick
-                            className="h-8 min-h-8 px-1 py-0 text-sm font-medium [&>span:last-child]:flex [&>span:last-child]:min-w-0 [&>span:last-child]:items-center [&>span:last-child]:gap-2"
-                          >
-                            <FolderIcon className="size-4 shrink-0" />
-                            <span className="min-w-0 truncate text-sm">All projects</span>
-                          </MenuRadioItem>
-                          {projectGroups.map((project) => {
-                            const scopeKey = project.projectKey;
-                            return (
-                              <MenuRadioItem
-                                key={scopeKey}
-                                value={scopeKey}
-                                closeOnClick
-                                className="h-8 min-h-8 px-1 py-0 text-sm font-medium [&>span:last-child]:flex [&>span:last-child]:min-w-0 [&>span:last-child]:items-center [&>span:last-child]:gap-2"
+                          <FolderIcon className="size-4 shrink-0" />
+                          <span className="min-w-0 truncate text-sm">All projects</span>
+                        </MenuCheckboxItem>
+                        {projectGroups.map((project) => {
+                          const scopeKey = project.projectKey;
+                          return (
+                            <MenuCheckboxItem
+                              key={scopeKey}
+                              checked={projectScopeKeys.includes(scopeKey)}
+                              onCheckedChange={(checked) =>
+                                setProjectScopeKeys(
+                                  checked
+                                    ? [...projectScopeKeys, scopeKey]
+                                    : projectScopeKeys.filter((key) => key !== scopeKey),
+                                )
+                              }
+                              closeOnClick={false}
+                              className="h-8 min-h-8 px-1 py-0 text-sm font-medium [&>span:last-child]:flex [&>span:last-child]:min-w-0 [&>span:last-child]:items-center [&>span:last-child]:gap-2"
+                            >
+                              <ProjectFavicon
+                                environmentId={project.environmentId}
+                                cwd={project.workspaceRoot}
+                                className="size-4 shrink-0"
+                              />
+                              <span className="min-w-0 truncate text-sm">
+                                {project.displayName}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={`Project actions for ${project.displayName}`}
+                                title={`Project actions for ${project.displayName}`}
+                                className="ml-auto inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-icon-muted outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                                onPointerDown={(event) => event.stopPropagation()}
+                                onClick={(event) => {
+                                  void handleProjectActions(event, project);
+                                }}
                               >
-                                <ProjectFavicon
-                                  environmentId={project.environmentId}
-                                  cwd={project.workspaceRoot}
-                                  className="size-4 shrink-0"
-                                />
-                                <span className="min-w-0 truncate text-sm">
-                                  {project.displayName}
-                                </span>
-                                <button
-                                  type="button"
-                                  aria-label={`Project actions for ${project.displayName}`}
-                                  title={`Project actions for ${project.displayName}`}
-                                  className="ml-auto inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-icon-muted outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                                  onPointerDown={(event) => event.stopPropagation()}
-                                  onClick={(event) => {
-                                    void handleProjectActions(event, project);
-                                  }}
-                                >
-                                  <EllipsisIcon className="size-3.5" />
-                                </button>
-                              </MenuRadioItem>
-                            );
-                          })}
-                        </MenuRadioGroup>
+                                <EllipsisIcon className="size-3.5" />
+                              </button>
+                            </MenuCheckboxItem>
+                          );
+                        })}
                       </MenuPopup>
                     </Menu>
                     <Tooltip>
@@ -3614,8 +3596,21 @@ export default function SidebarV2() {
                     Add project
                   </button>
                 </>
-              ) : scopedProjectGroup ? (
-                `No threads in ${scopedProjectGroup.displayName} yet`
+              ) : scopedProjectKeys ? (
+                <>
+                  <span>
+                    {scopedProjectGroup
+                      ? `No threads in ${scopeLabel} yet`
+                      : "No threads in these projects yet"}
+                  </span>
+                  <button
+                    type="button"
+                    className="text-sidebar-foreground hover:underline"
+                    onClick={() => setProjectScopeKeys([])}
+                  >
+                    Show all projects
+                  </button>
+                </>
               ) : (
                 "No threads yet"
               )}
