@@ -152,7 +152,7 @@ export function isAutoSettlementCandidate(
   return !isSnoozed(thread, nowMs);
 }
 
-/** Snooze expires early when completed work or a new request needs attention. */
+/** Only a fresh failure or a pending request overrides a snooze. */
 export function isSnoozed(
   thread: Pick<
     ProjectionStore.ProjectionSettlementCandidate,
@@ -167,8 +167,7 @@ export function isSnoozed(
   const completedAfterSnooze =
     snoozedAt !== null && completedAt !== null && completedAt > snoozedAt;
   const wokeOnError = thread.status === "failed" && (snoozedAt === null || completedAfterSnooze);
-  const wokeOnCompletion = thread.status === "completed" && completedAfterSnooze;
-  return !wokeOnError && !wokeOnCompletion;
+  return !wokeOnError;
 }
 
 export function resolveAutoSettlementAt(input: {

@@ -354,6 +354,19 @@ export class OrchestratorV2 extends Context.Service<OrchestratorV2, Orchestrator
   "t3/orchestration-v2/Orchestrator/OrchestratorV2",
 ) {}
 
+function isBackgroundContinuation(
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    "notification" | "delegatedCompletion" | "scheduledTaskId"
+  >,
+): boolean {
+  return (
+    message.notification !== undefined ||
+    message.delegatedCompletion !== undefined ||
+    message.scheduledTaskId !== undefined
+  );
+}
+
 function nextRunOrdinal(projection: Pick<OrchestrationV2ThreadProjection, "runs">): number {
   return projection.runs.length + 1;
 }
@@ -3067,15 +3080,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : (yield* loadProjectionForCommand(command, ["messages"], {
               messageIds: queuedRuns.map((run) => run.userMessageId),
             })).messages;
-      // Automatic wakes are hidden from the user queue and must not block snooze.
-      // Snooze only changes visibility, so keep those deliveries intact.
+      // Background work can keep running while the thread is snoozed.
       const automaticMessageIds = new Set(
-        queuedMessages
-          .filter(
-            (message) =>
-              message.notification !== undefined || message.delegatedCompletion !== undefined,
-          )
-          .map((message) => message.id),
+        queuedMessages.filter(isBackgroundContinuation).map((message) => message.id),
       );
       if (queuedRuns.some((run) => !automaticMessageIds.has(run.userMessageId))) {
         return yield* new OrchestratorDispatchError({
@@ -5033,7 +5040,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
         projection = yield* getProjectionWithPendingEvents(command.threadId, events);
       }
-      if (projection.thread.snoozedUntil != null) {
+      // A background continuation belongs to the work the user already snoozed.
+      if (projection.thread.snoozedUntil != null && !isBackgroundContinuation(command)) {
         const now = yield* DateTime.now;
         const thread: OrchestrationV2AppThread = {
           ...projection.thread,

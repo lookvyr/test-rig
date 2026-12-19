@@ -17,6 +17,7 @@ describe("resolveSnoozePresets", () => {
       "at:today:18:00",
       "at:tomorrow:09:00",
       "at:monday:09:00",
+      "indefinite",
     ]);
     const evening = presets.find((preset) => preset.id === "at:today:18:00");
     expect(new Date(evening!.snoozedUntil).getHours()).toBe(18);
@@ -46,10 +47,17 @@ describe("resolveSnoozePresets", () => {
   it("lists options soonest first and drops the evening preset once evening has passed", () => {
     expect(
       resolveSnoozePresets(localDate(2026, 4, 8, 17, 30), "locale").map((preset) => preset.id),
-    ).toEqual(["at:today:18:00", "after:60", "after:180", "at:tomorrow:09:00", "at:monday:09:00"]);
+    ).toEqual([
+      "at:today:18:00",
+      "after:60",
+      "after:180",
+      "at:tomorrow:09:00",
+      "at:monday:09:00",
+      "indefinite",
+    ]);
     expect(
       resolveSnoozePresets(localDate(2026, 4, 8, 21), "locale").map((preset) => preset.id),
-    ).toEqual(["after:60", "after:180", "at:tomorrow:09:00", "at:monday:09:00"]);
+    ).toEqual(["after:60", "after:180", "at:tomorrow:09:00", "at:monday:09:00", "indefinite"]);
   });
 
   it("puts next week a full week out when today is Monday", () => {
@@ -86,6 +94,13 @@ describe("pickSnoozePreset", () => {
 
 describe("snoozeWakeDescription", () => {
   const now = localDate(2026, 4, 8, 10);
+
+  it("avoids a far-future date when confirming indefinite snooze", () => {
+    const now = localDate(2026, 4, 8, 10);
+    const preset = pickSnoozePreset(resolveSnoozePresets(now, "locale"), "indefinite")!;
+    expect(preset.whenLabel).toBe("");
+    expect(snoozeWakeDescription(preset.snoozedUntil, now, "locale")).toBe("you wake it");
+  });
 
   it("uses bare time today, 'tomorrow' next day, weekday within the week", () => {
     expect(

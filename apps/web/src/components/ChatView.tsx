@@ -70,6 +70,7 @@ import {
 } from "@t3tools/client-runtime/connection";
 import {
   effectiveSnoozed,
+  isIndefiniteSnooze,
   snoozeWakeLabel,
   threadWokeAt,
 } from "@t3tools/client-runtime/state/thread-settled";
@@ -4297,8 +4298,9 @@ function ChatViewContent(props: ChatViewProps) {
       ? threadWokeAt(activeThreadShell, { now: snoozeNow })
       : null;
   useEffect(() => {
-    if (!activeThreadSnoozed) return;
-    const wakeAtMs = Date.parse(activeThreadShell?.snoozedUntil ?? "");
+    const until = activeThreadShell?.snoozedUntil;
+    if (!activeThreadSnoozed || !until || isIndefiniteSnooze(until)) return;
+    const wakeAtMs = Date.parse(until);
     if (!Number.isFinite(wakeAtMs)) return;
     const id = window.setTimeout(
       () => bumpSnoozeWakeTick((tick) => tick + 1),
@@ -4590,6 +4592,8 @@ function ChatViewContent(props: ChatViewProps) {
       icon={<AlarmClockIcon />}
       announcement="This thread is snoozed"
       label={(() => {
+        if (activeThreadShell?.snoozedUntil && isIndefiniteSnooze(activeThreadShell.snoozedUntil))
+          return "Snoozed indefinitely";
         const wake = activeThreadShell?.snoozedUntil
           ? snoozeWakeLabel(activeThreadShell.snoozedUntil, { now: `${nowMinute}:00.000Z` })
           : null;

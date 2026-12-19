@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   canSnooze,
+  isIndefiniteSnooze,
   effectiveSnoozed,
   resolveSnoozePresets,
   snoozeWakeLabel,
@@ -120,13 +121,13 @@ describe("effectiveSnoozed", () => {
     ).toBe(true);
   });
 
-  it("wakes early when a run completes after the snooze was set", () => {
+  it("stays snoozed when a run completes after the snooze was set", () => {
     expect(
       effectiveSnoozed(
         makeShell({ snoozedUntil: FUTURE_WAKE, turnCompletedAt: "2026-04-10T10:30:00.000Z" }),
         { now: NOW },
       ),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("ignores runs that completed before the snooze — the user saw that result", () => {
@@ -219,13 +220,13 @@ describe("threadWokeAt", () => {
     expect(threadWokeAt(makeShell({ snoozedUntil: PAST_WAKE }), { now: NOW })).toBe(PAST_WAKE);
   });
 
-  it("reports the completion time for an early run-completed wake", () => {
+  it("does not report a wake for a completed run", () => {
     expect(
       threadWokeAt(
         makeShell({ snoozedUntil: FUTURE_WAKE, turnCompletedAt: "2026-04-10T10:30:00.000Z" }),
         { now: NOW },
       ),
-    ).toBe("2026-04-10T10:30:00.000Z");
+    ).toBeNull();
   });
 
   it("falls back to session activity for blocked/failed early wakes", () => {
@@ -237,13 +238,10 @@ describe("threadWokeAt", () => {
   });
 
   it("keeps the early wake authoritative after the scheduled time passes", () => {
-    // Woke early at 10:30 via run-completed; the scheduled wake (PAST_WAKE
-    // 10:00 relative to a later now) has ALSO passed. Reporting the
-    // scheduled time would resurface a Woke pill the user already cleared
-    // by visiting between the early wake and now.
+    const shell = makeShell({ snoozedUntil: PAST_WAKE, pending: "approval" });
     expect(
       threadWokeAt(
-        makeShell({ snoozedUntil: PAST_WAKE, turnCompletedAt: "2026-04-10T09:30:00.000Z" }),
+        { ...shell, runtime: { status: "running", updatedAt: "2026-04-10T09:30:00.000Z" } },
         { now: NOW },
       ),
     ).toBe("2026-04-10T09:30:00.000Z");
@@ -268,6 +266,18 @@ describe("snoozeWakeLabel", () => {
 });
 
 describe("resolveSnoozePresets", () => {
+  it("keeps an indefinite choice with no timed presets and never displays its date", () => {
+    const presets = resolveSnoozePresets(new Date(NOW), { presets: [] });
+    expect(presets).toHaveLength(1);
+    const until = presets[0]!.snoozedUntil;
+    expect(isIndefiniteSnooze(until)).toBe(true);
+    expect(snoozeWakeLabel(until, { now: NOW })).toBe("∞");
+    expect(isIndefiniteSnooze(FUTURE_WAKE)).toBe(false);
+    expect(
+      effectiveSnoozed(makeShell({ snoozedUntil: until, turnCompletedAt: NOW }), { now: NOW }),
+    ).toBe(true);
+  });
+
   it("offers the default choices", () => {
     const presets = resolveSnoozePresets(localDate(2026, 4, 8, 10));
     expect(presets.map((preset) => [preset.id, preset.label])).toEqual([
@@ -276,6 +286,7 @@ describe("resolveSnoozePresets", () => {
       ["at:today:18:00", "This evening"],
       ["at:tomorrow:09:00", "Tomorrow"],
       ["at:monday:09:00", "Next week"],
+      ["indefinite", "Indefinitely"],
     ]);
     expect(
       new Date(
@@ -290,6 +301,7 @@ describe("resolveSnoozePresets", () => {
       "after:180",
       "at:tomorrow:09:00",
       "at:monday:09:00",
+      "indefinite",
     ]);
   });
 
@@ -319,6 +331,7 @@ describe("resolveSnoozePresets", () => {
       ["Tomorrow", true],
       ["In 2 days", true],
       ["Friday", true],
+      ["Indefinitely", false],
     ]);
     // A duration that wakes on another day names it.
     expect(presets[2]!.whenLabel).toMatch(/^Tue /);

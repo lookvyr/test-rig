@@ -1,5 +1,6 @@
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
+  isIndefiniteSnooze,
   resolveSnoozePresets as resolveSharedSnoozePresets,
   snoozeWakeLabel,
   type SnoozePreset,
@@ -10,7 +11,7 @@ import { primaryServerSettingsAtom } from "../state/server";
 import { formatShortTimestamp, parseTimestampDate } from "../timestampFormat";
 import { toastManager } from "./ui/toast";
 
-export { snoozeWakeLabel, type SnoozePreset };
+export { isIndefiniteSnooze, snoozeWakeLabel, type SnoozePreset };
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
@@ -58,6 +59,7 @@ export function snoozeWakeDescription(
   now: Date,
   timestampFormat: TimestampFormat,
 ): string {
+  if (isIndefiniteSnooze(snoozedUntil)) return "you wake it";
   const wake = parseTimestampDate(snoozedUntil);
   if (wake === null) return "";
   const time = timeOfDayLabel(wake, timestampFormat);

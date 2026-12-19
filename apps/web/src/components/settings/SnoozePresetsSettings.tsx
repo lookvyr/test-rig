@@ -196,9 +196,10 @@ function SnoozePresetList(props: {
           </div>
         );
       })}
-      {props.presets.length === 0 ? (
-        <p className="text-xs text-muted-foreground">Menus offer only Custom…</p>
-      ) : null}
+      <p className="text-xs text-muted-foreground">
+        Menus always include Indefinitely and Custom… Approvals, questions and new errors can wake a
+        thread early.
+      </p>
       <div>
         <Button
           variant="ghost-muted"

@@ -132,7 +132,7 @@ it.effect(
         const list = yield* service.listThreads(scope, {});
         assert.deepEqual(
           list.threads.map((thread) => thread.snoozed),
-          [true, false, false, false, true, true, false],
+          [true, false, true, false, true, true, false],
         );
         for (const item of list.threads) {
           const read = yield* service.readThread(scope, { threadId: item.threadId });
@@ -147,11 +147,11 @@ it.effect(
           assert.equal(item.openPullRequestCount, 1);
         }
         const page = yield* service.listThreads(scope, { snoozed: true, limit: 1, cursor: 1 });
-        assert.equal(page.total, 3);
+        assert.equal(page.total, 4);
         assert.equal(page.nextCursor, 2);
-        assert.equal(page.threads[0]?.threadId, "seen-failure");
+        assert.equal(page.threads[0]?.threadId, "completed");
         const awake = yield* service.listThreads(scope, { snoozed: false });
-        assert.equal(awake.total, 4);
+        assert.equal(awake.total, 3);
       }).pipe(Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provide(dependencies))));
     }),
 );

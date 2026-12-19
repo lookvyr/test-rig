@@ -128,21 +128,22 @@ confirmation**.
 Worktree cleanup never settles a thread; it only considers threads already
 settled or archived.
 
-**Snooze** hides a thread until the chosen time. Choose **Custom…** for a date
-and time or a duration. **Wake thread** brings it back early. Snoozing alone
-does not send a message. Custom snooze is also available for selected sidebar
-threads.
+Choose **Snooze → Indefinitely** to hide a thread without setting a timer.
+The ∞ symbol marks it in Snoozed. Choose **Custom…** for a date and time
+or a duration. Both choices work for a selection of threads. **Wake thread**
+or sending a message brings a thread back. A pin survives snoozing.
 
 To change the choices in the snooze menu, open **Settings → Threads → Snooze
 options**, or choose **Edit snooze options** in the Custom snooze dialog. Each
 option is a duration, such as 3 hours, or a time on a day, such as 9:00 PM
 tomorrow. A weekday means the next one after today. Menus list the options
 soonest first and hide a today option after its time passes. You can keep up to
-eight options; with none, the menu offers only **Custom…**.
+eight timed options. **Indefinitely** and **Custom…** are always available.
 
-Snoozing keeps PR watches and automatic updates active. Pending automatic
-notifications and subagent completion reports do not prevent snoozing; a queued
-message from you still does. Snoozing and waking preserve those deliveries.
+Snoozing keeps watches and scheduled work running. Routine completions,
+notifications and subagent results arrive quietly. A new failure, approval or
+question can bring the thread back early. Send or discard queued messages
+from you before snoozing.
 
 **Archive thread** removes a stopped thread from the usual list while keeping
 its history. Open **Settings → Archive** to unarchive it. Archive is separate

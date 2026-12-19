@@ -172,6 +172,7 @@ import {
   pickSnoozePreset,
   resolveSnoozePresets,
   snoozeWakeDescription,
+  isIndefiniteSnooze,
   snoozeWakeLabel,
 } from "./Sidebar.snooze";
 import { ProjectFavicon } from "./ProjectFavicon";
@@ -2005,10 +2006,9 @@ export default function SidebarV2() {
   // moment a snooze expires instead of on the next minute tick. Sorted
   // soonest-first, so entry 0 is the boundary.
   useEffect(() => {
-    const nextWakeAtMs =
-      snoozedThreads.length > 0 && snoozedThreads[0]?.snoozedUntil != null
-        ? Date.parse(snoozedThreads[0].snoozedUntil)
-        : Number.NaN;
+    const until = snoozedThreads[0]?.snoozedUntil;
+    if (!until || isIndefiniteSnooze(until)) return;
+    const nextWakeAtMs = Date.parse(until);
     if (Number.isNaN(nextWakeAtMs)) return;
     // setTimeout delays are signed 32-bit: anything larger overflows and
     // fires immediately, turning a far-future wake (event-condition snoozes

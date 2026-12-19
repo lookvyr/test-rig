@@ -164,8 +164,9 @@ to discuss a question and converge on a recommendation, the parent can continue
 with the same delegated participants without asking permission for each reply.
 
 Agents can read effective snooze state and all linked pull requests through
-conversation list and read tools. Snoozed conversations wake when the timer
-expires, new work completes or fails, or a question needs attention.
+conversation list and read tools. An agent can snooze a conversation indefinitely
+by omitting the wake time. A timer, a message from you, a new failure, an
+approval or a question can wake it. Completed work stays quiet.
 
 ## Claude workflows
 

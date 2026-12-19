@@ -1,3 +1,4 @@
+import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import { runFinalizationDependenciesTestLayer } from "./RunFinalizationService.testkit.ts";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
 import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchestrationV2Timeline";
@@ -8,6 +9,7 @@ import { vi } from "vite-plus/test";
 import {
   type ApplicationStoredEvent,
   CheckpointId,
+  ScheduledTaskId,
   CheckpointRef,
   CommandId,
   ContextTransferId,
@@ -6258,14 +6260,14 @@ it.layer(Layer.fresh(SharedApplicationDataPlaneTestLayer))("compact PR events", 
 });
 
 it.layer(TestLayer)("snooze queued runs", (it) => {
-  it.effect.each(["notification", "delegated-completion", "user"] as const)(
+  it.effect.each(["notification", "delegated-completion", "scheduled", "user"] as const)(
     "only user messages block snooze with a held %s run",
     (kind) =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const eventSink = yield* EventSink.EventSinkV2;
         const threadId = ThreadId.make(`snooze-queued:${kind}`);
-        const snoozedUntil = "2099-07-25T09:00:00.000Z";
+        const snoozedUntil = INDEFINITE_SNOOZE_UNTIL;
         yield* seedProject({
           projectId: ProjectId.make("snooze-queued-project"),
           title: "Snooze queued work",
@@ -6300,6 +6302,17 @@ it.layer(TestLayer)("snooze queued runs", (it) => {
           creationSource: "web",
         });
         const activeRun = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        yield* orchestrator.dispatch({
+          type: "thread.pin",
+          commandId: CommandId.make("pin:" + threadId),
+          threadId,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.snooze",
+          commandId: CommandId.make("park:" + threadId),
+          threadId,
+          snoozedUntil,
+        });
         const now = yield* DateTime.now;
         if (kind === "delegated-completion") {
           yield* eventSink.write({
@@ -6337,6 +6350,7 @@ it.layer(TestLayer)("snooze queued runs", (it) => {
           dispatchMode: { type: "queue_after_active" },
           createdBy: kind === "user" ? "user" : "agent",
           creationSource: kind === "user" ? "web" : "server",
+          ...(kind === "scheduled" ? { scheduledTaskId: ScheduledTaskId.make("daily-check") } : {}),
           ...(kind === "notification"
             ? {
                 notification: {
@@ -6357,6 +6371,12 @@ it.layer(TestLayer)("snooze queued runs", (it) => {
         });
         // Recovery holds the queue while the thread's active run ends.
         const beforeRecovery = yield* orchestrator.getThreadProjection(threadId);
+        assert.isNotNull(beforeRecovery.thread.pinnedAt);
+        if (kind === "user") {
+          assert.isNull(beforeRecovery.thread.snoozedUntil);
+        } else {
+          assert.equal(DateTime.formatIso(beforeRecovery.thread.snoozedUntil!), snoozedUntil);
+        }
         yield* eventSink.commitCommand({
           commandId: CommandId.make(`recovery:${threadId}`),
           threadId,
@@ -6393,6 +6413,14 @@ it.layer(TestLayer)("snooze queued runs", (it) => {
           const snoozed = yield* orchestrator.getThreadProjection(threadId);
           assert.equal(DateTime.formatIso(snoozed.thread.snoozedUntil!), snoozedUntil);
           assert.deepEqual(snoozed.runs, beforeSnooze.runs);
+          if (kind === "scheduled") {
+            const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+            yield* maintenance.compactEventStore;
+            assert.isTrue((yield* maintenance.rebuild).valid);
+            const rebuilt = yield* orchestrator.getThreadProjection(threadId);
+            assert.equal(DateTime.formatIso(rebuilt.thread.snoozedUntil!), snoozedUntil);
+            assert.isNotNull(rebuilt.thread.pinnedAt);
+          }
           yield* orchestrator.dispatch({
             type: "thread.unsnooze",
             commandId: CommandId.make(`unsnooze:${threadId}`),
