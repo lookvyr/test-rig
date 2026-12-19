@@ -13,6 +13,7 @@ import {
   ProviderInstanceId,
   ThreadId,
   type PreviewAutomationSnapshot,
+  type PreviewAutomationSnapshotMetadata,
   type PreviewAutomationStatus,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -108,6 +109,12 @@ function makeSession(
       if (method === "Page.getNavigationHistory") return { currentIndex: 0, entries: [{}] };
       if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { pageX: 0, pageY: 0 } };
       if (method === "Page.captureScreenshot") {
+        if ((input as { quality?: number }).quality === 10) {
+          // 2560 x 1600 before the agent's size cap.
+          return {
+            data: Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 7, 8, 6, 64, 10, 0]).toString("base64"),
+          };
+        }
         // A snapshot sizes its screenshot from the PNG header; viewers get JPEG frames as-is.
         return { data: (input as { format: string }).format === "png" ? PNG_HEADER : "ZnJhbWU=" };
       }
@@ -902,7 +909,14 @@ it.live("each snapshot reports only diagnostics that arrived since the last one"
           .invoke<PreviewAutomationSnapshot>({ scope, tabId, operation: "snapshot", input: {} })
           .pipe(Effect.map(({ networkEntries }) => networkEntries.map(({ url }) => url)));
       contexts[0]!.page.emit("response", response("/missing", 404));
-      expect(yield* snapshotUrls()).toEqual(["http://localhost:5173/missing"]);
+      const text = yield* broker.invoke<PreviewAutomationSnapshotMetadata>({
+        scope,
+        tabId,
+        operation: "snapshot",
+        input: { pixelsRequired: false },
+      });
+      expect(text.networkEntries.map(({ url }) => url)).toEqual(["http://localhost:5173/missing"]);
+      expect(text.screenshot).toEqual({ width: 1280, height: 800 });
       expect(yield* snapshotUrls()).toEqual([]);
       contexts[0]!.page.emit("response", response("/broken", 500));
       // A save-only capture returns no diagnostics, so it must not consume them or read the tree.

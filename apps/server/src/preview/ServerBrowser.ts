@@ -2238,8 +2238,12 @@ const make = Effect.gen(function* () {
         const consoleEntries = unreported(tab.consoleEntries);
         const networkEntries = unreported(tab.networkEntries);
         const actionTimeline = unreported(tab.actionTimeline);
+        const capture =
+          snapshotInput?.pixelsRequired === false && !snapshotInput.fullScreenshot
+            ? ServerBrowserPage.snapshotMetadata
+            : ServerBrowserPage.snapshot;
         const snapshot = await withScreencastsPaused(tab, () =>
-          ServerBrowserPage.snapshot({
+          capture({
             ...tab,
             consoleEntries,
             networkEntries,

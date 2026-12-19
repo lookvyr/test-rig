@@ -181,6 +181,7 @@ it.effect("registers annotated tools and preserves authenticated request context
         readonly tabId?: string | undefined;
         readonly input: unknown;
       }> = [];
+      let snapshotHost: "current" | "legacy" | "missingPixels" = "current";
       const events = yield* broker.connect({
         clientId: "mcp-test-client",
         environmentId,
@@ -205,12 +206,18 @@ it.effect("registers annotated tools and preserves authenticated request context
                   consoleEntries: [],
                   networkEntries: [],
                   actionTimeline: [],
-                  screenshot: {
-                    mimeType: "image/png",
-                    data: Buffer.from("png").toString("base64"),
-                    width: 10,
-                    height: 5,
-                  },
+                  screenshot:
+                    snapshotHost === "missingPixels" ||
+                    (snapshotHost === "current" &&
+                      (event.request.input as { pixelsRequired?: boolean }).pixelsRequired ===
+                        false)
+                      ? { width: 10, height: 5 }
+                      : {
+                          mimeType: "image/png",
+                          data: Buffer.from("png").toString("base64"),
+                          width: 10,
+                          height: 5,
+                        },
                 }
               : event.request.operation === "evaluate"
                 ? evaluationValues[(event.request.input as { expression: string }).expression]
@@ -341,7 +348,24 @@ it.effect("registers annotated tools and preserves authenticated request context
         routedRequests
           .filter(({ operation }) => operation === "snapshot")
           .map(({ input }) => input),
-      ).toEqual([{}, {}, { fullScreenshot: true, screenshotOnly: true }]);
+      ).toEqual([{ pixelsRequired: false }, {}, { fullScreenshot: true, screenshotOnly: true }]);
+      snapshotHost = "legacy";
+      const legacy = yield* server
+        .callTool({ name: "preview_snapshot", arguments: {} })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(legacy.structuredContent).toEqual(snapshot.structuredContent);
+      snapshotHost = "missingPixels";
+      const missing = yield* server
+        .callTool({ name: "preview_snapshot", arguments: { includeImage: true } })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(missing.isError).toBe(true);
+      snapshotHost = "current";
 
       const evaluateTool = server.tools.find(({ tool }) => tool.name === "preview_evaluate");
       expect(evaluateTool?.tool.outputSchema).toMatchObject({ type: "object" });

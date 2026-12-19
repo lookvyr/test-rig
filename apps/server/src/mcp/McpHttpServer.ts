@@ -37,7 +37,11 @@ import * as Stream from "effect/Stream";
 import type * as Types from "effect/Types";
 import { McpProtocol, McpSchema, McpServer, Tool } from "effect/unstable/ai";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
-import type { PreviewAutomationSnapshot } from "@t3tools/contracts";
+import {
+  OrchestratorMcpFailure,
+  type PreviewAutomationSnapshot,
+  type PreviewAutomationSnapshotMetadata,
+} from "@t3tools/contracts";
 
 import packageJson from "../../package.json" with { type: "json" };
 import type * as ServerConfig from "../config.ts";
@@ -199,17 +203,29 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
           Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
           Effect.flatMap(({ encodedResult }) =>
             Effect.gen(function* () {
-              const snapshot = encodedResult as PreviewAutomationSnapshot;
+              const snapshot = encodedResult as
+                | PreviewAutomationSnapshot
+                | PreviewAutomationSnapshotMetadata;
+              const includeImage = payload?.includeImage === true;
+              const png = "data" in snapshot.screenshot ? snapshot.screenshot : undefined;
+              if (
+                (payload?.save === true || includeImage) &&
+                (!png?.data || png.mimeType !== "image/png")
+              ) {
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: "Preview snapshot did not contain requested PNG pixels.",
+                });
+              }
               const decode = (data: string) => new Uint8Array(Buffer.from(data, "base64"));
               const screenshotPath =
-                payload?.save === true
+                payload?.save === true && png
                   ? yield* saveScreenshot(
                       snapshot.url,
-                      decode((snapshot.fullScreenshot ?? snapshot.screenshot).data),
+                      decode((snapshot.fullScreenshot ?? png).data),
                     )
                   : undefined;
               // Images cost ~1.5K tokens and providers replay them on later requests; send them only when asked.
-              const includeImage = payload?.includeImage === true;
               if (screenshotPath !== undefined && !includeImage) {
                 const saved = savedScreenshotMetadata(snapshot.url, screenshotPath);
                 return new McpSchema.CallToolResult({
@@ -220,7 +236,7 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
               }
               const metadata = snapshotMetadata(snapshot, screenshotPath);
               const text = { type: "text" as const, text: encodeJsonText(metadata) };
-              if (!includeImage) {
+              if (!includeImage || !png) {
                 return new McpSchema.CallToolResult({
                   isError: false,
                   structuredContent: metadata,
@@ -234,8 +250,8 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
                   text,
                   {
                     type: "image" as const,
-                    data: decode(snapshot.screenshot.data),
-                    mimeType: snapshot.screenshot.mimeType,
+                    data: decode(png.data),
+                    mimeType: png.mimeType,
                   },
                 ],
               });
