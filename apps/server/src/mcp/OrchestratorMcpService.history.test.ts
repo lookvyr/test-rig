@@ -117,6 +117,7 @@ it.effect("retrieves whole omitted handoff items through paged MCP history", () 
       Layer.mock(ProjectService.ProjectService)({}),
       NodeServices.layer,
       Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getRunCount: (id) => store.getRunCount(id).pipe(Effect.orDie),
         getThreadRecords: (id, fields, filter) =>
           store.getThreadRecords(id, fields, filter).pipe(Effect.orDie),
         getProjectThreadRecords: ({ threadId }, fields, filter) =>
@@ -133,6 +134,13 @@ it.effect("retrieves whole omitted handoff items through paged MCP history", () 
     );
     yield* Effect.gen(function* () {
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const first = yield* service.readThread(scope, { threadId, view: "activity" });
+      assert.lengthOf(first.items, 10);
+      assert.equal(first.items.at(-1)?.itemId, items.at(-1)?.id);
+      const prompt = yield* service.readThread(scope, { threadId, itemId: items[17]!.id });
+      assert.equal(prompt.items[0]?.text?.length, 500);
+      assert.equal(prompt.items[0]?.nextTextOffset, 500);
+      assert.include(prompt.note ?? "", "nextTextOffset");
       const seen: Array<TurnItemId> = [];
       let afterPosition = -1;
       for (;;) {

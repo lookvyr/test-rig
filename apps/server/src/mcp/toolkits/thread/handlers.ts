@@ -307,7 +307,7 @@ export const ThreadToolkitHandlersLive = ThreadToolkit.toLayer({
         });
       }
       if (
-        provider.supportedRuntimeModes?.length &&
+        provider.supportedRuntimeModes !== undefined &&
         !provider.supportedRuntimeModes.includes(thread.runtimeMode)
       ) {
         return yield* new OrchestratorMcpFailure({

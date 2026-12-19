@@ -41,6 +41,7 @@ import { ThreadTitleRegeneration } from "./threadTitle.ts";
 import {
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
+  OrchestrationV2FileOperation,
   OrchestrationV2RunStatus,
   OrchestrationV2TurnItemStatus,
   ThreadGroup,
@@ -376,6 +377,8 @@ export const OrchestratorMcpThreadPullRequest = Schema.Struct({
   url: TrimmedNonEmptyString,
   source: ThreadPullRequestLinkSource,
   state: Schema.NullOr(PullRequestState),
+  watching: Schema.Boolean,
+  watchStartedAt: Schema.NullOr(IsoDateTime),
 });
 export type OrchestratorMcpThreadPullRequest = typeof OrchestratorMcpThreadPullRequest.Type;
 
@@ -416,10 +419,13 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   snoozed: Schema.Boolean,
   snoozedUntil: Schema.NullOr(IsoDateTime),
   pinned: Schema.optional(Schema.Boolean),
+  waitingForInput: Schema.optional(Schema.Boolean),
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestratorMcpThreadBackgroundTask)),
   parentThreadId: Schema.NullOr(ThreadId),
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
+  /** Provider-managed subagent. Send instructions to its parent instead. */
+  readOnly: Schema.optional(Schema.Literal(true)),
   itemCount: NonNegativeInt,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -444,9 +450,12 @@ export const OrchestratorMcpThreadReadInput = Schema.Struct({
   afterPosition: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(-1))),
   beforePosition: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)).annotate({ description: "Max 100." }),
-  runLimit: Schema.optional(clampedPositiveInt(50)).annotate({ description: "Max 50." }),
+  runLimit: Schema.optional(clampedPositiveInt(50)).annotate({
+    description: "One recent run on the first page by default. Max 50.",
+  }),
   maxCharsPerItem: Schema.optional(clampedPositiveInt(20_000)).annotate({
-    description: "Max 20000.",
+    description:
+      "Defaults to 500, max 20000. Continue cut-off text with itemId and nextTextOffset.",
   }),
 });
 export type OrchestratorMcpThreadReadInput = typeof OrchestratorMcpThreadReadInput.Type;
@@ -476,9 +485,12 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   worktreePath: Schema.NullOr(Schema.String),
   parentThreadId: Schema.NullOr(ThreadId),
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
+  /** Provider-managed subagent. Send instructions to its parent instead. */
+  readOnly: Schema.optional(Schema.Literal(true)),
   runCount: NonNegativeInt,
   itemCount: NonNegativeInt,
   pendingRequestCount: NonNegativeInt,
+  pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   archived: Schema.Boolean,
   settled: Schema.Boolean,
   settledAt: Schema.NullOr(IsoDateTime),
@@ -510,14 +522,23 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   visibility: Schema.Literals(["local", "inherited", "synthetic"]),
   sourceThreadId: ThreadId,
   itemId: TurnItemId,
+  subagentId: Schema.optional(NodeId),
   runId: Schema.NullOr(RunId),
   messageId: Schema.NullOr(MessageId),
   createdBy: Schema.NullOr(OrchestrationV2Actor),
   creationSource: Schema.NullOr(OrchestrationV2CreationSource),
+  senderThreadId: Schema.optional(ThreadId),
   type: Schema.String,
+  fileOperation: Schema.optional(OrchestrationV2FileOperation),
   status: OrchestrationV2TurnItemStatus,
   title: Schema.NullOr(Schema.String),
+  /** A provider description appears on the first text page only. */
+  commandDescription: Schema.optional(Schema.String),
+  commandDescriptionTruncated: Schema.optional(Schema.Literal(true)),
   text: Schema.NullOr(Schema.String),
+  /** Redacted command fragments covered by this text page, without the prompt or separator. */
+  commandInput: Schema.optional(Schema.String),
+  commandOutput: Schema.optional(Schema.String),
   textTruncated: Schema.Boolean,
   nextTextOffset: Schema.optional(Schema.NullOr(NonNegativeInt)),
   updatedAt: IsoDateTime,
@@ -532,6 +553,7 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
   hasMore: Schema.Boolean,
   /** null when nothing is older than the page. */
   earlierPosition: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  note: Schema.optional(Schema.String),
 });
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 

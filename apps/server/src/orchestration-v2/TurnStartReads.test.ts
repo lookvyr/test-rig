@@ -240,6 +240,37 @@ it.effect.each(["sqlite", "memory"] as const)(
       );
       assert.equal(yield* store.getNextTurnItemOrdinal(threadId), storage === "sqlite" ? 3 : 2);
       assert.equal(yield* store.getMessageCount(threadId), storage === "sqlite" ? 2 : 1);
+      assert.equal(yield* store.getRunCount(threadId), 2);
+      const recent = yield* store.getThreadRecords(threadId, ["runs"], {
+        latestRunLimit: 1,
+        runStatuses: ["running"],
+      });
+      assert.deepEqual(
+        recent.runs.map((run) => run.id),
+        [runId],
+      );
+      const active = yield* store.getThreadRecords(threadId, ["runs"], {
+        latestRunLimit: 0,
+        runStatuses: ["queued"],
+      });
+      assert.deepEqual(
+        active.runs.map((run) => run.id),
+        [runId],
+      );
+      const sent = yield* store.getThreadRecords(threadId, ["messages", "runs", "turnItems"], {
+        messageIds: [messageId],
+        runForMessageId: messageId,
+        firstUserMessageItemForMessageId: messageId,
+      });
+      assert.deepEqual(
+        sent.runs.map((run) => run.id),
+        [runId],
+      );
+      assert.deepEqual(
+        sent.messages.map((message) => message.id),
+        [messageId],
+      );
+      assert.deepEqual(sent.turnItems, []);
       assert.deepEqual(
         (yield* store.getThreadRecords(threadId, ["messages"], {
           messageRunIds: [runId],

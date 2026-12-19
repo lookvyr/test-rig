@@ -36,6 +36,16 @@ it.effect(
         url: "https://github.com/example/repo/pull/1",
         source: "agent",
         linkedAt: DateTime.formatIso(now),
+        watch: {
+          startedAt: DateTime.formatIso(now),
+          headSha: null,
+          failedChecks: [],
+          passed: false,
+          remarksThrough: DateTime.formatIso(now),
+          remarkIds: [],
+          conflicting: false,
+          wakes: 0,
+        },
         snapshot: null,
         stack: null,
       };
@@ -115,6 +125,7 @@ it.effect(
         Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getRunCount: () => Effect.succeed(projection.runs.length),
           getThreadRecords: () => Effect.succeed(projection),
           getProjectThreadRecords: ({ threadId }) =>
             Effect.succeed({ ...projection, thread: { ...projection.thread, id: threadId } }),
@@ -135,6 +146,7 @@ it.effect(
           [true, false, true, false, true, true, false],
         );
         for (const item of list.threads) {
+          assert.equal(item.waitingForInput, item.threadId === "question");
           const read = yield* service.readThread(scope, { threadId: item.threadId });
           assert.equal(read.thread.snoozed, item.snoozed);
           assert.equal(read.thread.snoozedUntil, item.snoozedUntil);
@@ -143,6 +155,8 @@ it.effect(
             item.pullRequests?.map(({ number, state }) => ({ number, state })),
             [{ number: 1, state: null }],
           );
+          assert.equal(item.pullRequests?.[0]?.watching, true);
+          assert.equal(item.pullRequests?.[0]?.watchStartedAt, DateTime.formatIso(now));
           assert.equal(item.pullRequestCount, 2);
           assert.equal(item.openPullRequestCount, 1);
         }

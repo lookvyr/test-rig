@@ -9,6 +9,8 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
+  RuntimeRequestId,
+  ScheduledTaskId,
   ThreadId,
   type ModelSelection,
   type OrchestrationV2DomainEvent,
@@ -784,6 +786,89 @@ it.effect("starts a steer that missed the turn on the saved next-turn selection"
       }).pipe(Effect.provide(layer));
     }),
   ),
+);
+
+it.effect(
+  "blocks MCP steering into a live question and queues unattended sends without interrupting the turn",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { layer, started, steered, startFirstTurn } =
+          yield* nextTurnSelectionHarness("blocked-question");
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const threadId = yield* startFirstTurn;
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          const first = started[0]!;
+          const requestId = RuntimeRequestId.make("request:shipping");
+          const now = yield* DateTime.now;
+          yield* (yield* EventSink.EventSinkV2).write({
+            events: [
+              {
+                id: EventId.make("event:shipping"),
+                type: "runtime-request.updated",
+                threadId,
+                runId: first.runId,
+                occurredAt: now,
+                payload: {
+                  id: requestId,
+                  nodeId: NodeId.make("question:shipping"),
+                  providerTurnId: projection.providerTurns[0]!.id,
+                  nativeRequestRef: null,
+                  kind: "user_input",
+                  status: "pending",
+                  responseCapability: {
+                    type: "live",
+                    providerSessionId: projection.providerSessions[0]!.id,
+                  },
+                  createdAt: now,
+                  resolvedAt: null,
+                },
+              },
+            ],
+          });
+          const send = {
+            type: "message.dispatch",
+            threadId,
+            text: "Continue",
+            attachments: [],
+            createdBy: "agent",
+            modelSelection: runSelection,
+            dispatchMode: { type: "steer_active", targetRunId: first.runId },
+            deliveryIntent: "auto",
+          } as const;
+          const blocked = yield* orchestrator
+            .dispatch({
+              ...send,
+              commandId: CommandId.make("agent"),
+              messageId: MessageId.make("agent"),
+              creationSource: "mcp",
+            })
+            .pipe(Effect.flip);
+          assert.equal(blocked._tag, "OrchestratorSteerBlockedByQuestionError");
+          assert.include(blocked.message, requestId);
+          assert.include(blocked.message, "t3_pending_request");
+          yield* orchestrator.dispatch({
+            ...send,
+            commandId: CommandId.make("scheduled"),
+            messageId: MessageId.make("scheduled"),
+            creationSource: "server",
+            scheduledTaskId: ScheduledTaskId.make("nightly"),
+          });
+          yield* worker.drain();
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.deepEqual(steered, []);
+          assert.lengthOf(started, 1);
+          assert.equal(after.runtimeRequests[0]?.status, "pending");
+          assert.equal(
+            after.runs.find((run) => run.userMessageId === "scheduled")?.status,
+            "queued",
+          );
+          assert.isFalse(after.messages.some((message) => message.id === "agent"));
+        }).pipe(Effect.provide(layer));
+      }),
+    ),
 );
 
 it.effect("steers a delegated task question notice into the running parent turn", () =>

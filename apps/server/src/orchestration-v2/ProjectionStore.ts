@@ -329,6 +329,12 @@ export interface ProjectionRecordFilter {
   readonly messageRunIds?: ReadonlyArray<RunId>;
   readonly turnItemRunIds?: ReadonlyArray<RunId | null>;
   readonly runIds?: ReadonlyArray<RunId>;
+  /** Include the newest N runs and any rows matching runStatuses. */
+  readonly latestRunLimit?: number;
+  readonly runForMessageId?: MessageId;
+  readonly firstUserMessageItemForMessageId?: MessageId;
+  readonly providerTurnAttemptIds?: ReadonlyArray<RunAttemptId>;
+  readonly providerTurnStatuses?: ReadonlyArray<OrchestrationV2ProviderTurn["status"]>;
   /** Follows the first restart continuation of each selected run at every hop. */
   readonly includeRestartContinuations?: true;
   readonly runStatuses?: ReadonlyArray<OrchestrationV2Run["status"]>;
@@ -483,6 +489,7 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     options: ProjectionTimelinePageOptions,
   ) => Effect.Effect<ProjectionTimelinePage, ProjectionStoreV2Error>;
+  readonly getRunCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
   readonly getMessageCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
   readonly getNextTurnItemOrdinal: (
     threadId: ThreadId,
@@ -3162,12 +3169,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 SELECT payload_json
                 FROM orchestration_v2_projection_turn_items
                 WHERE thread_id = ${threadId}
+                  ${
+                    filter?.firstUserMessageItemForMessageId === undefined
+                      ? sql``
+                      : sql`AND type = 'user_message'
+                    AND run_id = (
+                      SELECT run_id FROM orchestration_v2_projection_messages
+                      WHERE +thread_id = ${threadId} AND message_id = ${filter.firstUserMessageItemForMessageId}
+                    )
+                    AND json_extract(payload_json, '$.messageId') = ${filter.firstUserMessageItemForMessageId}`
+                  }
                   ${filter?.turnItemIds === undefined ? sql`` : sql`AND turn_item_id IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemIds)}))`}
                   ${filter?.turnItemTypes === undefined ? sql`` : sql`AND type IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemTypes)}))`}
                   ${filter?.turnItemStatuses === undefined ? sql`` : sql`AND status IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemStatuses)}))`}
                   ${filter?.turnItemRunId === undefined ? sql`` : sql`AND run_id = ${filter.turnItemRunId}`}
                   ${filter?.turnItemRunIds === undefined ? sql`` : sql`AND (run_id IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemRunIds.filter((id): id is RunId => id !== null))})) OR (${filter.turnItemRunIds.includes(null) ? 1 : 0} = 1 AND run_id IS NULL))`}
                 ORDER BY ordinal ASC, turn_item_id ASC
+                ${filter?.firstUserMessageItemForMessageId === undefined ? sql`` : sql`LIMIT 1`}
               `
               : yield* sql<PayloadRow>`
                 WITH eligible AS NOT MATERIALIZED (
@@ -3463,9 +3481,34 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             WHERE thread_id = ${threadId}
               ${filter?.runIds === undefined ? sql`` : runIdsMatch(threadId, filter.runIds, filter.includeRestartContinuations)}
               ${
-                filter?.runStatuses === undefined
+                filter?.runForMessageId === undefined
                   ? sql``
-                  : sql`AND (status IN (SELECT value FROM json_each(${encodeIdList(filter.runStatuses)}))
+                  : sql`AND run_id = (
+                  SELECT run_id FROM orchestration_v2_projection_messages
+                  WHERE +thread_id = ${threadId} AND message_id = ${filter.runForMessageId}
+                )`
+              }
+              ${
+                filter?.latestRunLimit !== undefined
+                  ? sql`AND run_id IN (
+                      SELECT run_id FROM (
+                        SELECT run_id FROM orchestration_v2_projection_runs
+                        WHERE thread_id = ${threadId}
+                        ORDER BY ordinal DESC
+                        LIMIT ${filter.latestRunLimit}
+                      )
+                      ${
+                        filter.runStatuses === undefined
+                          ? sql``
+                          : sql`UNION
+                      SELECT run_id FROM orchestration_v2_projection_runs
+                      WHERE thread_id = ${threadId}
+                        AND status IN (SELECT value FROM json_each(${encodeIdList(filter.runStatuses)}))`
+                      }
+                    )`
+                  : filter?.runStatuses === undefined
+                    ? sql``
+                    : sql`AND (status IN (SELECT value FROM json_each(${encodeIdList(filter.runStatuses)}))
                     OR (${filter.includeLatestRun === true ? 1 : 0} = 1 AND run_id = (
                       SELECT run_id FROM orchestration_v2_projection_runs
                       WHERE thread_id = ${threadId}
@@ -3607,6 +3650,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             SELECT payload_json
             FROM orchestration_v2_projection_provider_turns
             WHERE thread_id = ${threadId}
+              ${filter?.providerTurnAttemptIds === undefined ? sql`` : sql`AND run_attempt_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerTurnAttemptIds)}))`}
+              ${filter?.providerTurnStatuses === undefined ? sql`` : sql`AND status IN (SELECT value FROM json_each(${encodeIdList(filter.providerTurnStatuses)}))`}
               ${filter?.providerTurnThreadIds === undefined ? sql`` : sql`AND provider_thread_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerTurnThreadIds)}))`}
               ${
                 filter?.latestProviderTurnUsageOnly === true
@@ -5272,6 +5317,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         )
         .pipe(Effect.mapError(controlReadError(threadId)));
 
+    const getRunCount: ProjectionStoreV2Shape["getRunCount"] = (threadId) =>
+      sql<{
+        count: number;
+      }>`SELECT COUNT(*) AS count FROM orchestration_v2_projection_runs WHERE thread_id = ${threadId}`.pipe(
+        Effect.map((rows) => rows[0]?.count ?? 0),
+        Effect.mapError(controlReadError(threadId)),
+      );
     const getMessageCount: ProjectionStoreV2Shape["getMessageCount"] = (threadId) =>
       sql<{
         count: number;
@@ -6760,6 +6812,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       canStartQueuedRun,
       getPendingNativeUserInputs,
       hasUnpairedRunInterruptRequest,
+      getRunCount,
       getMessageCount,
       getNextTurnItemOrdinal,
       getTurnItem,
@@ -7149,6 +7202,10 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
             !projection.turnItems.some((item) => item.id === resultId)
           );
         }),
+      getRunCount: (threadId) =>
+        Ref.get(replayState).pipe(
+          Effect.map((state) => state.projections.get(threadId)?.runs.length ?? 0),
+        ),
       getMessageCount: (threadId) =>
         Ref.get(replayState).pipe(
           Effect.map((state) => state.projections.get(threadId)?.messages.length ?? 0),
@@ -7209,12 +7266,40 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
                 latest === undefined || run.ordinal > latest.ordinal ? run : latest,
               undefined,
             )?.id;
-          const providerTurns =
-            filter?.providerTurnThreadIds === undefined
-              ? projection.providerTurns
-              : projection.providerTurns.filter((row) =>
-                  filter.providerTurnThreadIds!.includes(row.providerThreadId),
+          const providerTurns = projection.providerTurns.filter(
+            (row) =>
+              (filter?.providerTurnThreadIds === undefined ||
+                filter.providerTurnThreadIds.includes(row.providerThreadId)) &&
+              (filter?.providerTurnAttemptIds === undefined ||
+                (row.runAttemptId !== null &&
+                  filter.providerTurnAttemptIds.includes(row.runAttemptId))) &&
+              (filter?.providerTurnStatuses === undefined ||
+                filter.providerTurnStatuses.includes(row.status)),
+          );
+          const latestRunIds =
+            filter?.latestRunLimit === undefined
+              ? undefined
+              : new Set(
+                  projection.runs
+                    .toSorted((a, b) => b.ordinal - a.ordinal)
+                    .slice(0, filter.latestRunLimit)
+                    .map((run) => run.id),
                 );
+          const messageRunId =
+            filter?.runForMessageId === undefined
+              ? undefined
+              : projection.messages.find((message) => message.id === filter.runForMessageId)?.runId;
+          const firstMessageItemId =
+            filter?.firstUserMessageItemForMessageId === undefined
+              ? undefined
+              : projection.turnItems.find(
+                  (item) =>
+                    item.type === "user_message" &&
+                    item.messageId === filter.firstUserMessageItemForMessageId &&
+                    projection.messages.some(
+                      (message) => message.id === item.messageId && message.runId === item.runId,
+                    ),
+                )?.id;
           const selected = {
             ...projection,
             subagents: projection.subagents.filter(
@@ -7232,9 +7317,11 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
             runs: projection.runs.filter(
               (row) =>
                 (runIds === undefined || runIds.has(row.id)) &&
-                (filter?.runStatuses === undefined ||
-                  filter.runStatuses.includes(row.status) ||
-                  (filter.includeLatestRun === true && row.id === latestStartedRunId)),
+                (filter?.runForMessageId === undefined || row.id === messageRunId) &&
+                ((filter?.runStatuses === undefined && latestRunIds === undefined) ||
+                  latestRunIds?.has(row.id) === true ||
+                  filter?.runStatuses?.includes(row.status) === true ||
+                  (filter?.includeLatestRun === true && row.id === latestStartedRunId)),
             ),
             providerTurns:
               filter?.latestProviderTurnUsageOnly === true
@@ -7261,6 +7348,8 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
                   ),
             turnItems: projection.turnItems.filter(
               (row) =>
+                (filter?.firstUserMessageItemForMessageId === undefined ||
+                  row.id === firstMessageItemId) &&
                 (filter?.turnItemRunIds === undefined ||
                   filter.turnItemRunIds.includes(row.runId)) &&
                 (filter?.turnItemIds === undefined || filter.turnItemIds.includes(row.id)) &&

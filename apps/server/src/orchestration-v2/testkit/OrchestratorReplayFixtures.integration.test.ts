@@ -90,17 +90,50 @@ const runFixtureProvider = Effect.fn("runOrchestratorReplayFixture")(function* <
   );
   const fixtureInput = input.buildInput();
   const workspace = yield* checkpointWorkspace(input.fixtureName, fixtureInput.workspaceFiles);
-  const transcript = yield* input.harness.decodeTranscript(
-    input.driver.driver === "codex"
-      ? materializeReplayTranscriptWorkspace(replayTranscript, workspace)
-      : replayTranscript,
-  );
   const materialized = yield* materializeFixtureInput({
     scenario: input.fixtureName,
     fixtureInput,
     driver: input.driver.driver,
     modelSelection: input.driver.modelSelection,
   }).pipe(Effect.provide(IdAllocator.layer), provideDeterministicTestRuntime);
+  // Older transcripts predate Codex's echo id. Keep outbound matching exact using
+  // the message id allocated for this scenario. Preserve the original inbound frames.
+  const steerIds = materialized.commands.flatMap((command) =>
+    command.type === "message.dispatch" && command.dispatchMode.type === "steer_active"
+      ? [command.messageId]
+      : [],
+  );
+  const transcript = yield* input.harness.decodeTranscript(
+    input.driver.driver === "codex"
+      ? materializeReplayTranscriptWorkspace(
+          {
+            ...replayTranscript,
+            entries: replayTranscript.entries.map((entry) => {
+              if (entry.type !== "expect_outbound") return entry;
+              const frame = entry.frame;
+              if (
+                typeof frame !== "object" ||
+                frame === null ||
+                !("method" in frame) ||
+                frame.method !== "turn/steer" ||
+                !("params" in frame) ||
+                typeof frame.params !== "object" ||
+                frame.params === null
+              )
+                return entry;
+              const clientUserMessageId = steerIds.shift();
+              return clientUserMessageId === undefined
+                ? entry
+                : {
+                    ...entry,
+                    frame: { ...frame, params: { ...frame.params, clientUserMessageId } },
+                  };
+            }),
+          },
+          workspace,
+        )
+      : replayTranscript,
+  );
   const scenario = {
     name: `${input.fixtureName}/${input.driver.driver}`,
     transcript,

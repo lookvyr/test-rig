@@ -16,6 +16,7 @@ import * as NodeOS from "node:os";
 
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import {
+  commandDescription,
   dynamicToolTitle,
   formatReadToolLabel,
   formatSearchToolLabel,
@@ -2144,6 +2145,16 @@ type ClaudeNativeToolOutput =
       readonly value: unknown;
       readonly fallbackValue?: ClaudeToolResultOutput;
     };
+
+function claudeFileOperation(tool: string, output: ClaudeNativeToolOutput) {
+  if (tool === "edit" || tool === "multiedit" || tool === "notebookedit") return "edit";
+  if (tool !== "write" || output.type !== "structured_tool_use_result") return undefined;
+  const type =
+    typeof output.value === "object" && output.value !== null
+      ? Reflect.get(output.value, "type")
+      : undefined;
+  return type === "create" ? "create" : type === "update" ? "edit" : undefined;
+}
 
 const NO_CLAUDE_NATIVE_TOOL_OUTPUT = { type: "none" } satisfies ClaudeNativeToolOutput;
 
@@ -4747,6 +4758,7 @@ export function makeClaudeAdapterV2(
               ? {
                   ...itemBase,
                   type: "command_execution",
+                  ...commandDescription(nativeToolInput),
                   input: commandInputFromClaudeTool(input.toolName, input.toolInput),
                   ...(outputText.length === 0 ? {} : { output: outputText }),
                 }
@@ -4754,6 +4766,10 @@ export function makeClaudeAdapterV2(
                 ? {
                     ...itemBase,
                     type: "file_change",
+                    operation: claudeFileOperation(
+                      input.classification.normalizedName,
+                      input.output,
+                    ),
                     fileName: fileNameFromClaudeTool(input.toolName, input.toolInput),
                     ...(outputText.length === 0 ? {} : { diffStr: outputText }),
                   }

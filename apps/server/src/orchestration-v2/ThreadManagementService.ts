@@ -364,6 +364,7 @@ export interface ThreadManagementServiceShape {
   ) => Effect.Effect<Orchestrator.OrchestratorV2DispatchResult, Orchestrator.OrchestratorV2Error>;
   readonly getCommandResult: Orchestrator.OrchestratorV2["Service"]["getCommandResult"];
   readonly getTimelinePage: Orchestrator.OrchestratorV2["Service"]["getTimelinePage"];
+  readonly getRunCount: Orchestrator.OrchestratorV2["Service"]["getRunCount"];
   readonly getMessageCount: Orchestrator.OrchestratorV2["Service"]["getMessageCount"];
   /**
    * One turn item with the input and output the thread stream withholds,
@@ -502,13 +503,9 @@ export class ThreadManagementService extends Context.Service<
   ThreadManagementServiceShape
 >()("t3/orchestration-v2/ThreadManagementService") {}
 
+export const ACTIVE_RUN_STATUSES = ["preparing", "starting", "running", "waiting"] as const;
 export function isActiveRun(run: OrchestrationV2Run): boolean {
-  return (
-    run.status === "preparing" ||
-    run.status === "starting" ||
-    run.status === "running" ||
-    run.status === "waiting"
-  );
+  return ACTIVE_RUN_STATUSES.some((status) => status === run.status);
 }
 
 export function isTerminalRunStatus(
@@ -743,7 +740,10 @@ const make = Effect.gen(function* () {
 
   const sendToThread: ThreadManagementServiceShape["sendToThread"] = (input) =>
     Effect.gen(function* () {
-      const target = yield* getProjectThreadRecords(input, ["runs", "providerTurns"]);
+      const target = yield* getProjectThreadRecords(input, ["runs", "providerTurns"], {
+        runStatuses: ["running"],
+        providerTurnStatuses: ["running"],
+      });
       const command = {
         type: "message.dispatch",
         commandId: input.commandId,
@@ -818,7 +818,8 @@ const make = Effect.gen(function* () {
           });
       const projection = yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
         messageIds: [input.messageId],
-        turnItemTypes: ["user_message"],
+        runForMessageId: input.messageId,
+        firstUserMessageItemForMessageId: input.messageId,
       });
       const message = projection.messages.find((candidate) => candidate.id === input.messageId);
       const run =
@@ -1259,7 +1260,11 @@ const make = Effect.gen(function* () {
 
   const interruptThread: ThreadManagementServiceShape["interruptThread"] = (input) =>
     Effect.gen(function* () {
-      const target = yield* getProjectThreadRecords(input, ["runs", "providerTurns"]);
+      const target = yield* getProjectThreadRecords(
+        input,
+        ["runs"],
+        input.runId === undefined ? { runStatuses: ACTIVE_RUN_STATUSES } : undefined,
+      );
       const explicitRun =
         input.runId === undefined
           ? undefined
@@ -1415,6 +1420,8 @@ const make = Effect.gen(function* () {
       ensureProjectionTranscript(threadId).pipe(
         Effect.andThen(orchestrator.getTimelinePage(threadId, options)),
       ),
+    getRunCount: (threadId) =>
+      ensureProjectionTranscript(threadId).pipe(Effect.andThen(orchestrator.getRunCount(threadId))),
     getMessageCount: (threadId) =>
       ensureProjectionTranscript(threadId).pipe(
         Effect.andThen(orchestrator.getMessageCount(threadId)),

@@ -3042,6 +3042,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               method: "turn/steer",
               params: {
                 threadId: nativeThreadId,
+                clientUserMessageId: "message-resolved-question-attempt",
                 expectedTurnId: nativeTurnId,
                 input: [{ type: "text", text: "Continue." }],
               },
@@ -3062,6 +3063,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               method: "turn/steer",
               params: {
                 threadId: nativeThreadId,
+                clientUserMessageId: "message-resolved-question-attempt",
                 expectedTurnId: nativeTurnId,
                 input: [{ type: "text", text: "Continue." }],
               },
@@ -3220,6 +3222,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 method: "turn/steer",
                 params: {
                   threadId: nativeThreadId,
+                  clientUserMessageId: "message-resolved-mcp-attempt",
                   expectedTurnId: nativeTurnId,
                   input: [{ type: "text", text: "Continue." }],
                 },
@@ -3247,6 +3250,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 method: "turn/steer",
                 params: {
                   threadId: nativeThreadId,
+                  clientUserMessageId: "message-resolved-mcp-attempt",
                   expectedTurnId: nativeTurnId,
                   input: [{ type: "text", text: "Continue." }],
                 },
