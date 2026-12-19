@@ -2,6 +2,7 @@ import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2TurnItem,
   ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2AppThread,
   type EnvironmentId as EnvironmentIdType,
   type OrchestrationV2ThreadDetailSnapshot,
   type OrchestrationV2ThreadProjection,
@@ -17,8 +18,10 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { HttpClient } from "effect/unstable/http";
 import { Atom } from "effect/unstable/reactivity";
@@ -156,6 +159,34 @@ interface ThreadResumeCache {
   owner: object | undefined;
 }
 
+// Opens only affect search, which reads the live shell. This fork's visit event
+// replaces the whole thread record, so compare every other field (including the
+// visit watermark) before relying on the on-disk transcript and its older cursor.
+const sameExceptOpens = Schema.toEquivalence(
+  OrchestrationV2AppThread.mapFields(Struct.omit(["opens"])),
+);
+
+function onlyOpensChanged(
+  previous: ThreadResumeSnapshot,
+  items: ReadonlyArray<OrchestrationV2ThreadStreamItem>,
+) {
+  const before = Option.getOrNull(previous.state.data)?.thread;
+  if (!previous.persisted || !before) return false;
+  let opened = false;
+  for (const item of items) {
+    if (item.kind === "synchronized") continue;
+    if (
+      item.kind !== "event" ||
+      item.event.type !== "thread.visited" ||
+      item.event.payload.opens == null ||
+      !sameExceptOpens(before, item.event.payload)
+    )
+      return false;
+    opened = true;
+  }
+  return opened;
+}
+
 function matchesThreadSnapshot(
   current: ThreadResumeSnapshot,
   projection: OrchestrationV2ThreadProjection | null,
@@ -255,7 +286,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const applyLock = yield* Semaphore.make(1);
   // Save only completed data/cursor updates. A canceled scope must not cache
   // a cursor whose event has not reached the data yet.
-  const remember = Effect.gen(function* () {
+  const remember = Effect.fnUntraced(function* (onlyOpens = false) {
     const current = yield* SubscriptionRef.get(state);
     const sequence = yield* SubscriptionRef.get(lastSequence);
     committed = {
@@ -264,7 +295,13 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       acceptsBoundedSnapshots: yield* Ref.get(acceptsBoundedSocketSnapshots),
       persisted:
         committed.persisted &&
-        matchesThreadSnapshot(committed, Option.getOrNull(current.data), sequence, current.history),
+        (onlyOpens ||
+          matchesThreadSnapshot(
+            committed,
+            Option.getOrNull(current.data),
+            sequence,
+            current.history,
+          )),
     };
     if (resumeCache?.owner === owner) resumeCache.snapshot = committed;
   });
@@ -451,7 +488,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       error: Option.none(),
       history: EMPTY_THREAD_HISTORY_META,
     });
-    yield* remember;
+    yield* remember();
     if (resumeCache !== undefined && resumeCache.owner !== owner) return;
     yield* cache.removeThread(environmentId, threadId).pipe(
       Effect.catch((error) =>
@@ -472,7 +509,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     { kind: "event" | "unknown-event" }
   >;
   // Per-batch streaming spans add trace volume without a useful timing boundary.
-  const applyEventsLocked = Effect.fnUntraced(function* (items: ReadonlyArray<SequencedItem>) {
+  const applyEventsLocked = Effect.fnUntraced(function* (
+    items: ReadonlyArray<SequencedItem>,
+    onlyOpens = false,
+  ) {
     const appliedSequence = yield* SubscriptionRef.get(lastSequence);
     let sequence = appliedSequence;
     const fresh: EventItem[] = [];
@@ -583,7 +623,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       yield* setDeleted();
       return;
     }
-    if (result._tag === "applied" && shouldPersistThread(result.projection, result.history)) {
+    if (
+      !onlyOpens &&
+      result._tag === "applied" &&
+      shouldPersistThread(result.projection, result.history)
+    ) {
       const snapshotSequence = yield* SubscriptionRef.get(lastSequence);
       yield* queuePersist(
         snapshotToPersist(
@@ -644,6 +688,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   ) {
     yield* applyLock.withPermits(1)(
       Effect.gen(function* () {
+        const onlyOpens = retained !== undefined && onlyOpensChanged(committed, items);
         let events: SequencedItem[] = [];
         for (const item of items) {
           if (
@@ -653,12 +698,12 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             events.push(item);
             continue;
           }
-          yield* applyEventsLocked(events);
+          yield* applyEventsLocked(events, onlyOpens);
           events = [];
           yield* applyItemLocked(item);
         }
-        yield* applyEventsLocked(events);
-        yield* remember;
+        yield* applyEventsLocked(events, onlyOpens);
+        yield* remember(onlyOpens);
       }),
     );
   });
@@ -803,7 +848,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                 },
               ];
             },
-          ).pipe(Effect.tap(() => remember));
+          ).pipe(Effect.tap(() => remember()));
         }),
       );
     });
@@ -853,7 +898,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           const thread = settleTurnItems(threadId, latest.data.value, settled);
           if (thread !== latest.data.value) {
             yield* setThread(thread);
-            yield* remember;
+            yield* remember();
           }
           // An expanded timeline is never saved, so reload would bring the stale row back.
           // Repair the snapshot last handed to the cache instead, keeping its window and cursor.
@@ -993,7 +1038,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                         }
                       : EMPTY_THREAD_HISTORY_META;
                   yield* setThread(httpResult.snapshot.projection, { history });
-                  yield* remember;
+                  yield* remember();
                 }),
               );
               current = yield* SubscriptionRef.get(state);
