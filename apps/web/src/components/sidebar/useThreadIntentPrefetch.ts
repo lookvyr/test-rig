@@ -41,7 +41,7 @@ export function useThreadIntentPrefetch(threadRef: ScopedThreadRef) {
     onPointerEnter: (event: React.PointerEvent) => {
       if (event.pointerType !== "mouse") return;
       clearTimeout(timer.current);
-      timer.current = setTimeout(start, release.current === null ? INTENT_DELAY_MS : 0);
+      if (release.current === null) timer.current = setTimeout(start, INTENT_DELAY_MS);
     },
     onPointerLeave: () => {
       clearTimeout(timer.current);

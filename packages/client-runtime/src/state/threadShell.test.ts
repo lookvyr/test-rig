@@ -4,14 +4,90 @@ import {
   ThreadId,
   RuntimeRequestId,
   type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 import { Atom, AtomRegistry } from "effect/unstable/reactivity";
+import { PrimaryConnectionTarget } from "../connection/model.ts";
 import { createEnvironmentThreadShellAtoms } from "./threadShell.ts";
 import { v2Now, v2ThreadShell, v2ShellSnapshot } from "./orchestrationV2TestFixtures.ts";
 
 describe("quiet thread shell subscriptions", () => {
+  it("holds the list through opens and streaming while search, visits and order stay current", () => {
+    const environmentId = EnvironmentId.make("environment");
+    const target = new PrimaryConnectionTarget({
+      environmentId,
+      label: "Test",
+      httpBaseUrl: "https://example.test",
+      wsBaseUrl: "wss://example.test",
+    });
+    const idle = { ...v2ThreadShell, lastVisitedAt: v2Now };
+    const running = {
+      ...v2ThreadShell,
+      id: ThreadId.make("other"),
+      status: "running" as const,
+      activeRunId: RunId.make("run"),
+      latestRunId: RunId.make("run"),
+      itemCount: 1,
+      visibleItemCount: 1,
+    };
+    const snapshot = Atom.make<OrchestrationV2ShellSnapshot | null>({
+      ...v2ShellSnapshot,
+      threads: [idle, running],
+    });
+    const atoms = createEnvironmentThreadShellAtoms({
+      catalogValueAtom: Atom.make({
+        isReady: true,
+        entries: new Map([[environmentId, { target, profile: Option.none() }]]),
+      }),
+      snapshotAtom: () => snapshot,
+    });
+    const registry = AtomRegistry.make();
+    const list = atoms.quietThreadShellsAtom;
+    const quiet = atoms.quietThreadShellAtom({ environmentId, threadId: idle.id });
+    const read = () => registry.get(list);
+    const set = (...threads: OrchestrationV2ThreadShell[]) =>
+      registry.set(snapshot, { ...v2ShellSnapshot, threads });
+    const release = [registry.mount(list), registry.mount(quiet)];
+    try {
+      const initial = read();
+      const first = registry.get(quiet);
+      const opened = { ...idle, opens: { openedAt: 1000, score: 1, picks: [] } };
+      const tick = { ...running, updatedAt: DateTime.add(v2Now, { seconds: 1 }), itemCount: 2 };
+      set(opened, tick);
+      expect(read()).toBe(initial);
+      expect(registry.get(quiet)).toBe(first);
+      expect(registry.get(atoms.threadShellsAtom)[0]?.opens?.openedAt).toBe(1000);
+      expect(registry.get(atoms.threadShellsAtom)[1]?.itemCount).toBe(2);
+
+      const visited = { ...opened, lastVisitedAt: DateTime.add(v2Now, { seconds: 2 }) };
+      set(visited, tick);
+      expect(read()[0]).not.toBe(first);
+      expect(registry.get(quiet)?.lastVisitedAt).toBe(read()[0]?.lastVisitedAt);
+      expect(read()[1]).toBe(initial[1]);
+      set({ ...visited, activeOrderKey: "first" }, tick);
+      expect(read()[0]?.activeOrderKey).toBe("first");
+      set(visited, { ...tick, snoozedUntil: DateTime.add(v2Now, { minutes: 1 }) });
+      expect(read()[1]?.snoozedUntil).toBeDefined();
+      set(visited, {
+        ...tick,
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("approval"),
+          createdAt: v2Now,
+          kind: "command",
+        },
+      });
+      expect(read()[1]?.hasPendingApprovals).toBe(true);
+      set(tick);
+      expect(read().map((thread) => thread.id)).toEqual([tick.id]);
+    } finally {
+      for (const unmount of release) unmount();
+      registry.dispose();
+    }
+  });
+
   it("suppresses 100 streaming notifications while preserving metadata, first content and completion", () => {
     const environmentId = EnvironmentId.make("environment");
     const runId = RunId.make("run");
@@ -123,11 +199,28 @@ it("finds pending approvals in nested owned children, excluding independent fork
   });
   const registry = AtomRegistry.make();
   const atom = atoms.childThreadInputsAtom({ environmentId, threadId: parent.id });
+  const badge = atoms.sideChatInputAtom({ environmentId, threadId: parent.id });
   expect(registry.get(atom).map((thread) => thread.id)).toEqual([grandchild.id]);
+  expect(registry.get(badge)).toBeNull();
   registry.set(snapshot, {
     ...v2ShellSnapshot,
     threads: [parent, child, { ...grandchild, pendingRuntimeRequest: null }, fork],
   });
   expect(registry.get(atom)).toEqual([]);
+  const sideChat = {
+    ...fork,
+    lineage: { ...fork.lineage, sideChat: true },
+  };
+  const question = {
+    ...sideChat,
+    id: ThreadId.make("question"),
+    pendingRuntimeRequest: { ...sideChat.pendingRuntimeRequest, kind: "user_input" as const },
+  };
+  registry.set(snapshot, { ...v2ShellSnapshot, threads: [parent, sideChat, question] });
+  expect(registry.get(badge)).toBe("approval");
+  registry.set(snapshot, { ...v2ShellSnapshot, threads: [parent, question] });
+  expect(registry.get(badge)).toBe("input");
+  registry.set(snapshot, { ...v2ShellSnapshot, threads: [parent] });
+  expect(registry.get(badge)).toBeNull();
   registry.dispose();
 });

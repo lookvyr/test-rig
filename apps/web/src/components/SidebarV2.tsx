@@ -126,7 +126,7 @@ import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { useNowSecond } from "../hooks/useNowSecond";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
-import { useProjects, useThreadShells } from "../state/entities";
+import { useProjects } from "../state/entities";
 import { environmentServerConfigsAtom, primaryServerKeybindingsAtom } from "../state/server";
 import { vcsEnvironment } from "../state/vcs";
 import { environmentThreadShells, threadEnvironment } from "../state/threads";
@@ -579,16 +579,10 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
   // flag must not light up every historical thread as unread.
   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
   // A side chat asks its user directly, so its approvals and questions flag the parent's row.
-  const sideChatsNeedingYou = useAtomValue(
-    environmentThreadShells.childThreadInputsAtom(threadRef),
-  ).filter((child) => child.sideOfThreadId === thread.id);
+  const sideChatInput = useAtomValue(environmentThreadShells.sideChatInputAtom(threadRef));
   const ownStatus = resolveSidebarV2Status(thread);
   const status =
-    ownStatus === "approval" || ownStatus === "input" || sideChatsNeedingYou.length === 0
-      ? ownStatus
-      : sideChatsNeedingYou.some((child) => child.hasPendingApprovals)
-        ? "approval"
-        : "input";
+    ownStatus === "approval" || ownStatus === "input" ? ownStatus : (sideChatInput ?? ownStatus);
   // A woken thread reappears at its original position (the sort is
   // deliberately static), so the pill has to carry the weight. Snoozing is
   // an explicit act, so the pill clears only when the user re-engages:
@@ -1479,7 +1473,13 @@ export default function SidebarV2() {
   const modalPage = useLocation({ select: (location) => isAppModalPage(location.pathname) });
   const projects = useProjects();
   const projectOrder = useUiStateStore((store) => store.projectOrder);
-  const threads = useThreadShells();
+  const [threadSearchQuery, setThreadSearchQuery] = useState("");
+  const isSearchingThreads = threadSearchQuery.trim().length > 0;
+  const threads = useAtomValue(
+    isSearchingThreads
+      ? environmentThreadShells.threadShellsAtom
+      : environmentThreadShells.quietThreadShellsAtom,
+  );
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebar();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -1963,9 +1963,7 @@ export default function SidebarV2() {
   }, [scopedProjectKeys, serverConfigs, snoozeWakeTick, threads, workingShelfEnabled]);
 
   const threadSearchInputRef = useRef<HTMLInputElement>(null);
-  const [threadSearchQuery, setThreadSearchQuery] = useState("");
   const [activeSearchResultIndex, setActiveSearchResultIndex] = useState(0);
-  const isSearchingThreads = threadSearchQuery.trim().length > 0;
   useThreadSearch([...serverConfigs.keys()], threadSearchQuery, {
     titlesOnly: true,
     ...(scopedProjectGroup === null
@@ -2004,11 +2002,12 @@ export default function SidebarV2() {
   // Arm a timeout for the earliest upcoming wake so the shelf empties the
   // moment a snooze expires instead of on the next minute tick. Sorted
   // soonest-first, so entry 0 is the boundary.
+  const nextWake = snoozedThreads[0]?.snoozedUntil;
   useEffect(() => {
-    const nextWakeAtMs =
-      snoozedThreads.length > 0 && snoozedThreads[0]?.snoozedUntil != null
-        ? Date.parse(snoozedThreads[0].snoozedUntil)
-        : Number.NaN;
+    // Re-arm after a clamped timeout, even when the next wake didn't change.
+    void snoozeWakeTick;
+    if (nextWake == null) return;
+    const nextWakeAtMs = Date.parse(nextWake);
     if (Number.isNaN(nextWakeAtMs)) return;
     // setTimeout delays are signed 32-bit: anything larger overflows and
     // fires immediately, turning a far-future wake (event-condition snoozes
@@ -2017,7 +2016,7 @@ export default function SidebarV2() {
     const delayMs = Math.min(Math.max(0, nextWakeAtMs - Date.now()) + 50, 2_147_483_647);
     const id = window.setTimeout(() => bumpSnoozeWakeTick((tick) => tick + 1), delayMs);
     return () => window.clearTimeout(id);
-  }, [snoozedThreads]);
+  }, [nextWake, snoozeWakeTick]);
 
   // The settled tail renders in pages: history shouldn't dominate the
   // sidebar, and the common lookups are recent. Expansion resets when the
