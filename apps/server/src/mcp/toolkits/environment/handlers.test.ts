@@ -50,7 +50,9 @@ it.live("MCP preferences cannot enable disabled hosting or excluded ancillary ro
     const settings = yield* Settings.ServerSettingsService.pipe(Effect.provide(settingsLayer));
     const dependencies = Layer.mergeAll(
       ThreadCommandExecutor.layer,
-      Layer.mock(ServerConfig.ServerConfig)({ stateDir: process.cwd() }),
+      ServerConfig.layerTest(process.cwd(), { prefix: "mcp-machine-" }).pipe(
+        Layer.provide(NodeServices.layer),
+      ),
       Layer.succeed(McpInvocationContext.McpInvocationContext, {
         environmentId,
         threadId,

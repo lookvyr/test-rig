@@ -10,7 +10,10 @@ const closed = { ...open, additionalProperties: false };
 it.effect("a closed schema turns down a key it does not name, and an open one keeps it", () =>
   Effect.gen(function* () {
     const extra = '{"verdict":"merge","note":"kept"}';
-    assert.deepStrictEqual(yield* checkOutput(open, extra), Result.succeed(JSON.parse(extra)));
+    assert.deepStrictEqual(
+      yield* checkOutput(open, extra),
+      Result.succeed({ verdict: "merge", note: "kept" }),
+    );
     const rejected = yield* checkOutput(closed, extra);
     assert.isTrue(Result.isFailure(rejected));
     assert.isTrue(Result.isSuccess(yield* checkOutput(closed, '{"verdict":"merge"}')));
