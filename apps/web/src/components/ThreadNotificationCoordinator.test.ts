@@ -1,0 +1,310 @@
+import type { ClientSettings } from "@t3tools/contracts/settings";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { startThreadNotifications } from "./ThreadNotificationCoordinator";
+
+const client = vi.hoisted(() => ({
+  mode: "off" as ClientSettings["notificationMode"],
+  inApp: false,
+  scope: [] as string[],
+  scopeListener: undefined as (() => void) | undefined,
+  settingsListener: undefined as (() => void) | undefined,
+  show: vi.fn(() => "toast"),
+  close: vi.fn(),
+  play: vi.fn(),
+  badges: vi.fn(),
+  navigate: vi.fn(),
+  revealWindow: vi.fn(async () => undefined),
+}));
+vi.mock("../hooks/useSettings", () => ({
+  getClientSettings: () => ({
+    notificationMode: client.mode,
+    inAppNotificationsEnabled: client.inApp,
+  }),
+  subscribeClientSettings: (listener: () => void) => {
+    client.settingsListener = listener;
+    return () => {
+      client.settingsListener = undefined;
+    };
+  },
+}));
+vi.mock("../hooks/useSidebarProjectScope", async (original) => ({
+  ...(await original<typeof import("../hooks/useSidebarProjectScope")>()),
+  readSidebarProjectScopeKeys: () => client.scope,
+  subscribeSidebarProjectScope: (listener: () => void) => {
+    client.scopeListener = listener;
+    return () => {
+      client.scopeListener = undefined;
+    };
+  },
+}));
+vi.mock("../state/projects", () => ({ environmentProjects: { projectsAtom: "projects" } }));
+vi.mock("../state/primaryEnvironment", () => ({ primaryEnvironmentIdAtom: "primary" }));
+vi.mock("../sidebarProjectGrouping", () => ({
+  buildSidebarProjectSnapshots: () => [
+    {
+      projectKey: "only",
+      memberProjectRefs: [{ environmentId: "local", projectId: "project:allowed" }],
+    },
+  ],
+}));
+vi.mock("../logicalProject", () => ({ selectProjectGroupingSettings: () => ({}) }));
+vi.mock("../connection/catalog", () => ({ environmentCatalog: { catalogValueAtom: "catalog" } }));
+vi.mock("../state/shell", () => ({ environmentShell: { stateValueAtom: (id: string) => id } }));
+vi.mock("../threadNotifications", async (original) => ({
+  ...(await original<typeof import("../threadNotifications")>()),
+  setNotificationBadge: client.badges,
+  playNotificationSound: client.play,
+  unlockNotificationAudio: vi.fn(),
+}));
+vi.mock("./ui/toast", () => ({ toastManager: { add: client.show, close: client.close } }));
+
+const at = DateTime.makeUnsafe("2026-10-01T09:00:00Z");
+const environmentId = "local";
+const threadId = "review";
+const params = { environmentId, threadId };
+const openRoute = { to: "/$environmentId/$threadId", params };
+
+function row(overrides: Record<string, unknown> = {}): OrchestrationV2ThreadShell {
+  return {
+    id: threadId,
+    projectId: "project:other",
+    title: "Review builds",
+    lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+    archivedAt: null,
+    deletedAt: null,
+    settledAt: null,
+    createdAt: at,
+    updatedAt: at,
+    latestUserMessageAt: null,
+    pendingRuntimeRequest: null,
+    interactionMode: "default",
+    status: "running",
+    activeRunId: "run:1",
+    latestRunId: "run:1",
+    ...overrides,
+  } as unknown as OrchestrationV2ThreadShell;
+}
+
+const done = { activeRunId: null, status: "completed", latestRunCompletedAt: at };
+const requests = { id: "request:1", kind: "approval", createdAt: at };
+const visible: DesktopAlert[] = [];
+class DesktopAlert extends EventTarget {
+  static permission: NotificationPermission = "granted";
+  close = vi.fn();
+  constructor(
+    readonly title: string,
+    readonly options: NotificationOptions,
+  ) {
+    super();
+    visible.push(this);
+  }
+}
+
+let focused = true;
+let stop: (() => void) | undefined;
+
+function harness(active = "different") {
+  const listeners = new Map<string, (snapshot: unknown) => void>();
+  const registry = {
+    get: () => ({ entries: new Map([[environmentId, {}]]) }),
+    subscribe: (atom: string, listener: (snapshot: unknown) => void) => {
+      listeners.set(atom, listener);
+      return () => listeners.delete(atom);
+    },
+  };
+  const route = {
+    state: { matches: [{ params: { environmentId, threadId: active } }] },
+    subscribe: () => vi.fn(),
+    navigate: client.navigate,
+  };
+  stop = startThreadNotifications(registry as never, route as never);
+  const emit = (rows: OrchestrationV2ThreadShell[], status = "live") => {
+    listeners.get(environmentId)?.({ status, snapshot: Option.some({ threads: rows }) });
+  };
+  return { emit, listeners };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  client.mode = "off";
+  client.inApp = false;
+  client.scope = [];
+  focused = true;
+  visible.length = 0;
+  DesktopAlert.permission = "granted";
+  vi.stubGlobal(
+    "document",
+    Object.assign(new EventTarget(), { visibilityState: "visible", hasFocus: () => focused }),
+  );
+  vi.stubGlobal(
+    "window",
+    Object.assign(new EventTarget(), {
+      focus: vi.fn(),
+      desktopBridge: { revealWindow: client.revealWindow },
+    }),
+  );
+  vi.stubGlobal("navigator", { platform: "Linux" });
+  vi.stubGlobal("Notification", DesktopAlert);
+});
+
+afterEach(() => {
+  stop?.();
+  stop = undefined;
+  vi.unstubAllGlobals();
+});
+
+describe("live thread notifications", () => {
+  it("does not watch threads by default and unsubscribes when disabled", () => {
+    const { emit, listeners } = harness();
+    expect(listeners.has(environmentId)).toBe(false);
+    client.inApp = true;
+    client.settingsListener?.();
+    expect(listeners.has(environmentId)).toBe(true);
+    emit([row(done)]);
+    expect(client.show).not.toHaveBeenCalled();
+    client.inApp = false;
+    client.settingsListener?.();
+    expect(listeners.has(environmentId)).toBe(false);
+    stop?.();
+    stop = undefined;
+    expect(listeners.size).toBe(0);
+    expect(client.settingsListener).toBeUndefined();
+  });
+  it("alerts once in the foreground and opens the linked thread", () => {
+    client.inApp = true;
+    const { emit } = harness();
+    emit([row()]);
+    emit([row(done)]);
+    emit([row({ ...done, title: "Renamed" })]);
+    expect(client.show).toHaveBeenCalledTimes(1);
+    expect(client.show).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "success",
+        title: "Thread completed",
+        description: "Review builds",
+      }),
+    );
+    const toast = vi.mocked(client.show).mock.calls.at(0) as unknown as [
+      { actionProps: { onClick: () => void } },
+    ];
+    toast[0].actionProps.onClick();
+    expect(client.navigate).toHaveBeenCalledWith(openRoute);
+    expect(client.close).toHaveBeenCalledWith("toast");
+    expect(visible).toHaveLength(0);
+  });
+  it("suppresses toasts for the foreground thread but respects the separate sound setting", () => {
+    client.inApp = true;
+    client.mode = "sound";
+    const { emit } = harness(threadId);
+    emit([row()]);
+    emit([row({ pendingRuntimeRequest: requests })]);
+    emit([row({ pendingRuntimeRequest: requests, latestRunId: "run:2" })]);
+    expect(client.play).toHaveBeenCalledTimes(1);
+    expect(client.show).not.toHaveBeenCalled();
+    expect(visible).toHaveLength(0);
+  });
+  it("routes an agent question to the visible parent and suppresses repeats", () => {
+    client.inApp = true;
+    const { emit } = harness();
+    const parent = row();
+    const child = row({
+      id: "subagent",
+      lineage: {
+        relationshipToParent: "subagent",
+        rootThreadId: threadId,
+        parentThreadId: threadId,
+      },
+      pendingRuntimeRequest: { ...requests, kind: "user_input" },
+    });
+    emit([parent]);
+    emit([parent, child]);
+    emit([parent, { ...child, title: "New child title" }]);
+    expect(client.show).toHaveBeenCalledTimes(1);
+    expect(client.show).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Input needed",
+        description: parent.title,
+      }),
+    );
+  });
+  it("reveals the desktop and clears the badge when a failure notification is opened", () => {
+    focused = false;
+    client.mode = "notifications-and-sound";
+    const { emit } = harness();
+    emit([row()]);
+    emit([row({ ...done, status: "failed" })]);
+    expect(visible).toHaveLength(1);
+    expect(visible[0]?.title).toBe("Thread failed");
+    expect(visible[0]?.options).toMatchObject({ body: "Review builds", silent: true });
+    expect(client.badges).toHaveBeenCalledWith(1);
+    visible[0]?.dispatchEvent(new Event("click"));
+    expect(client.revealWindow).toHaveBeenCalledOnce();
+    expect(client.navigate).toHaveBeenCalledWith(openRoute);
+    expect(visible[0]?.close).toHaveBeenCalledOnce();
+    expect(client.badges).toHaveBeenLastCalledWith(0);
+  });
+  it("does not request permission automatically or send refused browser alerts", () => {
+    focused = false;
+    client.mode = "notifications";
+    DesktopAlert.permission = "denied";
+    const { emit } = harness();
+    emit([row()]);
+    emit([row(done)]);
+    expect(visible).toHaveLength(0);
+    expect(client.badges).not.toHaveBeenCalled();
+  });
+  it("suppresses cached, interrupted, archived and snoozed finishes", () => {
+    client.inApp = true;
+    const { emit } = harness();
+    emit([row()]);
+    emit([row(done)], "cached");
+    emit([row({ ...done, status: "interrupted" })]);
+    emit([row({ ...done, archivedAt: at })]);
+    emit([
+      row({
+        ...done,
+        latestRunId: "run:2",
+        latestRunCompletedAt: DateTime.makeUnsafe("2026-10-01T10:00:00Z"),
+        snoozedAt: at,
+        snoozedUntil: DateTime.makeUnsafe("2026-10-02T09:00:00Z"),
+      }),
+    ]);
+    expect(client.show).not.toHaveBeenCalled();
+  });
+  it("clears queued system alerts on focus and on preference changes", () => {
+    focused = false;
+    client.mode = "notifications";
+    const { emit } = harness();
+    emit([row()]);
+    emit([row({ pendingRuntimeRequest: requests })]);
+    expect(visible[0]?.title).toBe("Approval needed");
+    focused = true;
+    window.dispatchEvent(new Event("focus"));
+    expect(visible[0]?.close).toHaveBeenCalledOnce();
+    focused = false;
+    emit([row(done)]);
+    client.mode = "off";
+    client.settingsListener?.();
+    expect(visible[1]?.close).toHaveBeenCalledOnce();
+    expect(client.badges).toHaveBeenLastCalledWith(0);
+  });
+
+  it("follows the sidebar project filter and dismisses alerts that leave it", () => {
+    client.inApp = true;
+    const { emit } = harness();
+    emit([row()]);
+    emit([row({ pendingRuntimeRequest: requests })]);
+    expect(client.show).toHaveBeenCalledOnce();
+    client.scope = ["only"];
+    client.scopeListener?.();
+    expect(client.close).toHaveBeenCalledWith("toast");
+    emit([row(done)]);
+    expect(client.show).toHaveBeenCalledOnce();
+    emit([row({ projectId: "project:allowed", pendingRuntimeRequest: requests })]);
+    expect(client.show).toHaveBeenCalledTimes(2);
+  });
+});

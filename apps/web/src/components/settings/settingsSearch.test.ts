@@ -94,6 +94,17 @@ describe("searchSettings", () => {
     expect(searchableSetting("archive")).toEqual({ id: "archive", title: "Archived threads" });
   });
 
+  it("finds device notification controls on General", () => {
+    expect(searchSettings("thread notifications")[0]).toMatchObject({
+      id: "thread-notifications",
+      to: "/settings/general",
+    });
+    expect(searchSettings("in-app notifications")[0]).toMatchObject({
+      id: "in-app-notifications",
+      to: "/settings/general",
+    });
+  });
+
   it("routes rows that left General to their new pages", () => {
     expect(searchSettings("tool calls")[0]).toMatchObject({ to: "/settings/chat" });
     expect(searchSettings("snooze options")[0]).toMatchObject({ to: "/settings/threads" });

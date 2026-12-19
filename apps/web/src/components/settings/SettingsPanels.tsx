@@ -146,6 +146,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { NotificationSettings } from "./NotificationSettings";
 import { ThemeLibrary } from "./ThemeSettings";
 import {
   backgroundActivityOverrideSettings,
@@ -2153,6 +2154,16 @@ export function GeneralSettingsPanel() {
         />
         <ProjectOrderRow />
         <SidebarWorkingShelfRow />
+      </SettingsSection>
+      <SettingsSection title="Notifications">
+        <NotificationSettings />
+        <SwitchSettingRow
+          {...searchableSetting("in-app-notifications")}
+          description="Show an alert inside Test Rig when another thread finishes, fails or needs your attention."
+          checked={settings.inAppNotificationsEnabled}
+          defaultChecked={DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled}
+          onChange={(inAppNotificationsEnabled) => updateSettings({ inAppNotificationsEnabled })}
+        />
       </SettingsSection>
       <SettingsSection title="Confirmations">
         <SettingsRow

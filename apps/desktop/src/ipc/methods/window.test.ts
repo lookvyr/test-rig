@@ -8,7 +8,7 @@ import type * as Electron from "electron";
 import * as DesktopBackendManager from "../../backend/DesktopBackendManager.ts";
 import * as DesktopBackendPool from "../../backend/DesktopBackendPool.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
-import { getLocalEnvironmentBootstraps, getWindowFullscreenState } from "./window.ts";
+import { getLocalEnvironmentBootstraps, getWindowFullscreenState, revealWindow } from "./window.ts";
 
 const readyWslConfig: DesktopBackendManager.DesktopBackendStartConfig = {
   executablePath: "wsl.exe",
@@ -139,6 +139,30 @@ describe("getWindowFullscreenState", () => {
       Effect.provide(
         Layer.mock(ElectronWindow.ElectronWindow)({
           currentMainOrFirst: Effect.succeed(Option.some(window)),
+        }),
+      ),
+    );
+  });
+});
+
+describe("revealWindow", () => {
+  it.effect("only the main renderer can bring the desktop forward", () => {
+    const window = { webContents: { id: 4 } } as Electron.BrowserWindow;
+    let revealed = 0;
+    return Effect.gen(function* () {
+      yield* revealWindow.handler(undefined);
+      yield* revealWindow.handler(undefined, { sender: { id: 9 } });
+      assert.strictEqual(revealed, 0);
+      yield* revealWindow.handler(undefined, { sender: { id: 4 } });
+      assert.strictEqual(revealed, 1);
+    }).pipe(
+      Effect.provide(
+        Layer.mock(ElectronWindow.ElectronWindow)({
+          main: Effect.succeed(Option.some(window)),
+          reveal: () =>
+            Effect.sync(() => {
+              revealed += 1;
+            }),
         }),
       ),
     );

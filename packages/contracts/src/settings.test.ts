@@ -17,6 +17,20 @@ const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
 
+describe("Thread notifications", () => {
+  it("keeps both options off for existing clients and excludes device choices from server patches", () => {
+    expect(decodeClientSettings({})).toMatchObject({
+      notificationMode: "off",
+      inAppNotificationsEnabled: false,
+    });
+    const patch = { notificationMode: "notifications-and-sound", inAppNotificationsEnabled: true };
+    expect(decodeClientSettings(decodeClientSettingsPatch(patch))).toMatchObject(patch);
+    expect(decodeServerSettingsPatch(patch)).not.toHaveProperty("notificationMode");
+    expect(decodeServerSettingsPatch(patch)).not.toHaveProperty("inAppNotificationsEnabled");
+    expect(() => decodeClientSettingsPatch({ notificationMode: "push" })).toThrow();
+  });
+});
+
 describe("ClientSettings Working shelf", () => {
   it("defaults on and accepts a reversible preference", () => {
     expect(decodeClientSettings({}).sidebarWorkingShelfEnabled).toBe(true);

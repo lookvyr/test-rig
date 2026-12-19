@@ -3,11 +3,22 @@ import type { EnvironmentId, ProjectId, ScopedProjectRef } from "@t3tools/contra
 import * as Schema from "effect/Schema";
 import { useMemo } from "react";
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping";
-import { useLocalStorage } from "./useLocalStorage";
+import { getLocalStorageItem, subscribeLocalStorage, useLocalStorage } from "./useLocalStorage";
 
 const PROJECT_SCOPE_KEY = "t3code:sidebar:project-scope";
 const ProjectScopeKeys = Schema.Array(Schema.String);
 const ALL_PROJECTS: readonly string[] = [];
+
+/** The notification coordinator follows the same project filter outside React. */
+export function readSidebarProjectScopeKeys() {
+  try {
+    return getLocalStorageItem(PROJECT_SCOPE_KEY, ProjectScopeKeys) ?? ALL_PROJECTS;
+  } catch {
+    return ALL_PROJECTS;
+  }
+}
+export const subscribeSidebarProjectScope = (listener: () => void) =>
+  subscribeLocalStorage(PROJECT_SCOPE_KEY, listener);
 
 type ProjectGroup = Pick<
   SidebarProjectSnapshot,

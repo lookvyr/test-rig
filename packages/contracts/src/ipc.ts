@@ -765,6 +765,10 @@ export interface DesktopBridge {
    * Optional: older desktop builds lack it.
    */
   writeClipboard?: (content: DesktopClipboardWrite) => Promise<boolean>;
+  /** Optional for clients using an older desktop host. */
+  setNotificationBadge?: (badge: { count: number; image: string | null }) => Promise<void>;
+  onNotificationBadgeClear?: (listener: () => void) => () => void;
+  revealWindow?: () => Promise<void>;
   getAppBranding: () => DesktopAppBranding | null;
   // One bootstrap per pool instance currently registered with bootstrap
   // info (omits instances whose backend hasn't produced a config yet).

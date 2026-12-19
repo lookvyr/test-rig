@@ -187,6 +187,22 @@ In a web menu, use Up and Down to move, Home and End to jump to the first or
 last action, and Right to open a submenu. Enter or Space chooses the focused
 item. Left or Escape returns to the parent menu. Escape again closes it.
 
+## Thread notifications
+
+In **Settings → General → Notifications**, choose how this device alerts you
+when work finishes, fails, or needs input or approval. Both controls start off.
+Test Rig must be open and connected to receive alerts.
+
+- **Thread notifications** can show system notifications in the background,
+  play sounds, or do both. Allow notifications when your browser or desktop
+  requests permission. System notifications show the thread title. Sounds
+  can also play in the foreground.
+- **In-app notifications** shows an alert while you work in another thread.
+  Choose **Open thread** to jump to the conversation.
+
+Alerts follow the sidebar project filter. Snoozing a thread silences routine
+completion alerts. Requests for help and failures can still get your attention.
+
 ## Settle, snooze, and archive
 
 Older settled threads load as you expand the Settled section and choose **Show
