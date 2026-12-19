@@ -138,11 +138,24 @@ it("opens a palette match at its specified historical message rather than the fi
     onClose: vi.fn(),
     onSearchHistory: vi.fn(),
   };
+  class SearchInput {
+    readonly isConnected = true;
+    readonly focus = vi.fn();
+    hasAttribute(name: string) {
+      return name === "data-thread-search-target";
+    }
+  }
+  const sidebarInput = new SearchInput();
+  vi.stubGlobal("HTMLElement", SearchInput);
+  vi.stubGlobal("document", { activeElement: sidebarInput, body: {} });
   requestThreadFindQuery(scopedThreadKey(threadRef), { query: "needle", messageId: "selected" });
   await act(async () => {
     renderer = create(<ThreadFind {...props} />);
   });
   expect(renderer!.root.findByType("input").props.value).toBe("needle");
+  expect(renderer!.root.findByProps({ role: "search" }).props["data-thread-search-target"]).toBe(
+    scopedThreadKey(threadRef),
+  );
   expect(onSelectMessage).toHaveBeenLastCalledWith("selected");
   expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 1, animated: false, viewPosition: 0.4 });
   await act(async () => {
@@ -157,4 +170,12 @@ it("opens a palette match at its specified historical message rather than the fi
   expect(scrollToIndex).not.toHaveBeenCalled();
   expect(onSelectMessage).toHaveBeenLastCalledWith(null);
   expect(renderer!.root.findByProps({ role: "status" }).children).toEqual(["Match unavailable"]);
+  act(() => {
+    renderer!.root.findByProps({ role: "search" }).props.onKeyDown({
+      key: "Escape",
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    });
+  });
+  expect(sidebarInput.focus).toHaveBeenCalledWith({ preventScroll: true });
 });

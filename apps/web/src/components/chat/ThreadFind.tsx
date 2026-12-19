@@ -128,6 +128,15 @@ export function ThreadFind({
     const takeQuery = () => {
       const find = takeThreadFindQuery(scopedThreadKey(threadRef));
       if (!find) return;
+      if (
+        typeof document !== "undefined" &&
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement.hasAttribute("data-thread-search-target")
+      ) {
+        returnFocusRef.current = document.activeElement;
+      }
+      // A new request can arrive while this thread's Find bar is already open.
+      inputRef.current?.focus();
       setRequestedMessageId(find.messageId);
       setIndex(0);
       navigationRef.current = true;
@@ -354,6 +363,7 @@ export function ThreadFind({
       role="search"
       aria-label="Find in thread"
       data-thread-find-bar
+      data-thread-search-target={scopedThreadKey(threadRef)}
       className="absolute top-2 right-3 z-50 flex h-[34px] w-[310px] max-w-[calc(100%-1.5rem)] items-center gap-0.5 rounded-md border border-border bg-popover px-1 pl-2.5 text-popover-foreground shadow-md"
       onKeyDown={(event) => {
         if (event.key === "Escape") {

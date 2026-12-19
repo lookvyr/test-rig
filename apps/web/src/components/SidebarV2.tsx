@@ -2319,10 +2319,9 @@ export default function SidebarV2() {
   const selectThreadSearchResult = useCallback(
     (result: SidebarSearchResult) => {
       setHighlight({ key: result.key, keyboard: true });
+      if (!isMobile) threadSearchInputRef.current?.focus({ preventScroll: true });
       if (result.message) {
         requestThreadFindQuery(result.key, findForMessageMatch(result.message, threadSearch.query));
-      } else if (!isMobile) {
-        threadSearchInputRef.current?.focus({ preventScroll: true });
       }
       navigateToThread(scopeThreadRef(result.thread.environmentId, result.thread.id));
     },
@@ -3266,6 +3265,7 @@ export default function SidebarV2() {
                   onKeyDown={handleThreadSearchKeyDown}
                   placeholder="Search"
                   aria-label="Search threads"
+                  data-thread-search-target={activeResultKey ?? undefined}
                   role="combobox"
                   aria-autocomplete="list"
                   aria-expanded={isSearchingThreads && threadSearchResults.length > 0}
