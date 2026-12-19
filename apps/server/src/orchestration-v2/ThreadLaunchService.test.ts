@@ -839,6 +839,53 @@ it.effect("provisions independent launches concurrently instead of behind a glob
   }),
 );
 
+it.effect.each(["auto", "approval-required", "plan"] as const)(
+  "checks a launched thread's current permissions after checkout (%s)",
+  (mode) =>
+    Effect.gen(function* () {
+      const checkout = yield* Deferred.make<void>();
+      const finish = yield* Deferred.make<void>();
+      const harness = makeHarness({
+        createWorktree: () =>
+          Deferred.succeed(checkout, undefined).pipe(
+            Effect.andThen(Deferred.await(finish)),
+            Effect.as({
+              worktree: { path: "/repo-worktrees/feature", refName: "feature", headSha: "abc" },
+            } as never),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const { threadId } = yield* launches.launch({
+          ...launchInput({
+            command: "launch-before-mode-change",
+            thread: "launch-before-mode-change",
+            message: "Start in the new checkout",
+            workspace: { type: "worktree", baseRef: "main", branch: "feature" },
+          }),
+          runSetupScript: true,
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        yield* Deferred.await(checkout);
+        const change = { threadId, commandId: CommandId.make("change-while-checking-out") };
+        yield* threads.dispatch(
+          mode === "plan"
+            ? { ...change, type: "thread.interaction-mode.set", interactionMode: mode }
+            : { ...change, type: "thread.runtime-mode.set", runtimeMode: mode },
+        );
+        yield* Deferred.succeed(finish, undefined);
+        yield* waitUntil(() =>
+          threads
+            .getThreadProjection(threadId)
+            .pipe(Effect.map(({ runs }) => runs[0]?.status === "starting")),
+        );
+        assert.lengthOf(harness.runSetup.mock.calls, mode === "auto" ? 1 : 0);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
 it.effect.each(["release", "fail", "stop"] as const)(
   "keeps accepted worktree preparation independent of the launching run (%s)",
   (outcome) =>

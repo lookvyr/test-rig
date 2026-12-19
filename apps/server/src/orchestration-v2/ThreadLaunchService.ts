@@ -5,6 +5,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
   DEFAULT_NEW_WORKTREE_BRANCH_PREFIX,
+  isOfferedRuntimeMode,
   type ChatAttachment,
   type MessageId,
   type ModelSelection,
@@ -624,7 +625,29 @@ const make = Effect.gen(function* () {
       }
 
       let awaitAsyncSetup = Effect.void;
-      if (tracked && input.runSetupScript !== false) {
+      // Checkout can outlast a user's permission change. An agent's accepted
+      // launch cannot start a setup script in a newly restricted thread.
+      const allowsAgentSetup = (
+        modes: Pick<ThreadLaunchInput, "runtimeMode" | "interactionMode">,
+      ) => isOfferedRuntimeMode(modes.runtimeMode) && modes.interactionMode === "default";
+      const canRunSetup =
+        tracked &&
+        input.runSetupScript !== false &&
+        (input.creationSource !== "mcp" ||
+          (allowsAgentSetup(input) &&
+            (yield* threads.getThreadShell(threadId).pipe(
+              Effect.map(
+                (thread) =>
+                  thread !== null &&
+                  thread.archivedAt === null &&
+                  thread.deletedAt === null &&
+                  thread.worktreePath === worktreePath &&
+                  thread.activeRunId === runId &&
+                  allowsAgentSetup(thread),
+              ),
+              Effect.orElseSucceed(() => false),
+            ))));
+      if (canRunSetup) {
         if (runId !== null) {
           yield* threads
             .dispatch({
