@@ -1,3 +1,4 @@
+import * as JiraService from "./jira/JiraService.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
 import * as NativeAppIconResolver from "./assets/NativeAppIconResolver.ts";
 import {
@@ -486,6 +487,7 @@ export const makeRoutesLayer = Layer.mergeAll(
       Layer.provide(Layer.merge(DesktopBrowserChannel.layer, PreviewAgentActivity.layer)),
     ),
   ),
+  Layer.provide(JiraService.layer),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(AppMcpOAuth.layer.pipe(Layer.provide(ServerSecretStore.layer))),
   Layer.provide(commandReadinessLayer),

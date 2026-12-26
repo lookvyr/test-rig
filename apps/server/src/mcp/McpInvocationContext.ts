@@ -28,6 +28,7 @@ export interface McpInvocationScope {
   /** Sampled for each request, including discovery, so a live credential follows Labs. */
   readonly threadGroups?: boolean;
   readonly githubEnabled?: boolean;
+  readonly jiraAccess?: "links" | "full" | undefined;
 }
 
 export class McpInvocationContext extends Context.Service<
@@ -41,6 +42,17 @@ export const githubEnabled = (): boolean => {
   const fiber = Fiber.getCurrent();
   return (
     !!fiber && Context.getOrUndefined(fiber.context, McpInvocationContext)?.githubEnabled === true
+  );
+};
+
+/** The same issue tool names serve GitHub and opted-in Jira projects. */
+export const issueEnabled = (linksOnly = false) => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return (
+    scope?.githubEnabled === true ||
+    scope?.jiraAccess === "full" ||
+    (linksOnly && scope?.jiraAccess === "links")
   );
 };
 

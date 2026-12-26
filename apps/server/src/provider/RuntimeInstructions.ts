@@ -2,6 +2,7 @@ import type { ProviderAdapterV2RuntimePolicy } from "../orchestration-v2/Provide
 
 const PULL_REQUEST_LINKING_INSTRUCTIONS = `<pull_request_linking>
 When the test_rig MCP server exposes link_pull_request, register each PR you create or work on with the full PR URL immediately after creating a PR or starting work on it. For a stack, call it for every layer. CLI/API operations do not register PRs; linking twice is safe. Before finishing, call list_thread_pull_requests and link any PR missing from your work. Skip background references. Report linking failures. When asked to monitor or babysit, call watch_pull_request and end your turn: Test Rig wakes you for checks, comments, conflicts, approvals, and merge-readiness changes. Do not poll or run watchers. Before handback, call unwatch_pull_request so the thread returns to the inbox.
+If available, call link_issue with the full URL for each issue you take on or file, including via another tool. Skip issues you only read. Use list_thread_issues to find existing links.
 </pull_request_linking>`;
 
 /**

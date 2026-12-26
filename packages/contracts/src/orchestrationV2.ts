@@ -2231,6 +2231,7 @@ export type OrchestrationV2LatestVisibleMessageSummary =
   typeof OrchestrationV2LatestVisibleMessageSummary.Type;
 
 export const OrchestrationV2ThreadShell = Schema.Struct({
+  issues: OrchestrationV2AppThread.fields.issues,
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   toolOverrides: Schema.optionalKey(ThreadToolOverrides),
   planProgress: OrchestrationThreadShell.fields.planProgress,

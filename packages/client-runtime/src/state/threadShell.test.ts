@@ -63,11 +63,36 @@ describe("quiet thread shell subscriptions", () => {
       expect(registry.get(atoms.threadShellsAtom)[0]?.opens?.openedAt).toBe(1000);
       expect(registry.get(atoms.threadShellsAtom)[1]?.itemCount).toBe(2);
 
+      const linked = {
+        ...tick,
+        issues: [
+          {
+            tracker: "jira",
+            projectId: tick.projectId,
+            host: "team.atlassian.net",
+            scope: "APP",
+            key: "APP-42",
+            displayKey: "APP-42",
+            title: "Offline routes",
+            url: "https://team.atlassian.net/browse/APP-42",
+            source: "agent",
+          },
+        ],
+      } satisfies OrchestrationV2ThreadShell;
+      set(opened, linked);
+      expect(read()[1]?.issues).toEqual(linked.issues);
+      const withIssue = read();
+      set(opened, { ...linked, itemCount: 3, issues: [{ ...linked.issues[0]! }] });
+      expect(read()).toBe(withIssue);
+      set(opened, tick);
+      expect(read()[1]?.issues?.length ?? 0).toBe(0);
+      const unlinked = read()[1];
+
       const visited = { ...opened, lastVisitedAt: DateTime.add(v2Now, { seconds: 2 }) };
       set(visited, tick);
       expect(read()[0]).not.toBe(first);
       expect(registry.get(quiet)?.lastVisitedAt).toBe(read()[0]?.lastVisitedAt);
-      expect(read()[1]).toBe(initial[1]);
+      expect(read()[1]).toBe(unlinked);
       set({ ...visited, activeOrderKey: "first" }, tick);
       expect(read()[0]?.activeOrderKey).toBe("first");
       set(visited, { ...tick, snoozedUntil: DateTime.add(v2Now, { minutes: 1 }) });

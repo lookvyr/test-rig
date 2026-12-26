@@ -169,6 +169,8 @@ These defaults yield to terminal focus: `mod+w` closes the focused terminal, and
 through the pages you have visited, like a browser's back and forward buttons.
 They are inactive while a terminal has focus.
 
+`mod+alt+j` (`issue.open`) opens the [Issues page](./jira.md) when Jira is enabled.
+
 `mod+alt+p` (`pullRequest.open`) opens the Pull Requests workspace. In that view,
 `mod+alt+1` through `mod+alt+9` (`pullRequest.jump.1` through `pullRequest.jump.9`)
 select the first nine pull requests in the filtered, displayed order. Hold those

@@ -2,6 +2,7 @@ import * as Environment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
 import { EnvironmentHandlersLive } from "../mcp/toolkits/environment/handlers.ts";
+import { requestToolApproval } from "../mcp/requestToolApproval.ts";
 import { requestGitHubApproval } from "../mcp/toolkits/github/approval.ts";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import { runFinalizationDependenciesTestLayer } from "./RunFinalizationService.testkit.ts";
@@ -13,6 +14,7 @@ import { assert, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import {
   type ApplicationStoredEvent,
+  type ThreadIssueLink,
   CheckpointId,
   EnvironmentId,
   ScheduledTaskId,
@@ -1225,61 +1227,71 @@ it.layer(TestLayer)("OrchestrationV2LayerLive", (it) => {
     }),
   );
 
-  it.effect(
-    "records one-time GitHub approval in the live turn without forwarding it to a provider",
-    () =>
-      Effect.gen(function* () {
-        const { threadId, orchestrator, eventSink, outbox } =
-          yield* seedActiveToolTurn("github-approval-test");
-        const caller = yield* orchestrator.getThreadShell(threadId);
-        assert.isNotNull(caller);
-        if (!caller) return;
-        const afterSequence = yield* eventSink.latestSequence({ threadId });
-        const approval = yield* requestGitHubApproval(caller, "Post this review?", {
-          head: "a".repeat(40),
-          body: "Ready to land",
-        }).pipe(Effect.provide(NodeServices.layer), Effect.forkChild({ startImmediately: true }));
-        const observed = yield* eventSink.stream({ threadId, afterSequence }).pipe(
-          Stream.map(({ event }) => event),
-          Stream.filter(
-            (event) =>
-              event.type === "turn-item.updated" && event.payload.type === "approval_request",
-          ),
-          Stream.runHead,
-          Effect.flatMap(Effect.fromOption),
-          Effect.raceFirst(
-            Fiber.join(approval).pipe(
-              Effect.andThen(Effect.die("Approval did not wait for the user.")),
+  for (const tracker of ["GitHub", "Jira"] as const)
+    it.effect(
+      `records one-time ${tracker} approval in the live turn without forwarding it to a provider`,
+      () =>
+        Effect.gen(function* () {
+          const { threadId, orchestrator, eventSink, outbox } = yield* seedActiveToolTurn(
+            tracker.toLowerCase() + "-approval-test",
+          );
+          const caller = yield* orchestrator.getThreadShell(threadId);
+          assert.isNotNull(caller);
+          if (!caller) return;
+          const afterSequence = yield* eventSink.latestSequence({ threadId });
+          const approval = yield* (
+            tracker === "Jira"
+              ? requestToolApproval("Jira", caller, "Post this Jira comment?", {
+                  issue: "APP-1",
+                  body: "Ready to land",
+                })
+              : requestGitHubApproval(caller, "Post this review?", {
+                  head: "a".repeat(40),
+                  body: "Ready to land",
+                })
+          ).pipe(Effect.provide(NodeServices.layer), Effect.forkChild({ startImmediately: true }));
+          const observed = yield* eventSink.stream({ threadId, afterSequence }).pipe(
+            Stream.map(({ event }) => event),
+            Stream.filter(
+              (event) =>
+                event.type === "turn-item.updated" && event.payload.type === "approval_request",
             ),
-          ),
-        );
-        assert.equal(observed.type, "turn-item.updated");
-        if (observed.type !== "turn-item.updated" || observed.payload.type !== "approval_request")
-          return;
-        assert.include(observed.payload.prompt!, "Ready to land");
-        assert.deepEqual(
-          observed.payload.options?.map((option) => option.decision),
-          ["accept", "decline"],
-        );
-        const requestId = observed.payload.requestId;
-        const commandId = CommandId.make("github-approval-answer");
-        yield* orchestrator.dispatch({
-          type: "runtime-request.respond",
-          commandId,
-          threadId,
-          requestId,
-          decision: "accept",
-        });
-        yield* Fiber.join(approval);
-        assert.isEmpty(yield* outbox.listByCommandId(commandId));
-        const final = yield* orchestrator.getThreadProjection(threadId);
-        assert.equal(
-          final.runtimeRequests.find((item) => item.id === requestId)?.decision,
-          "accept",
-        );
-        assert.equal(final.runs.length, 1);
-      }),
-  );
+            Stream.runHead,
+            Effect.flatMap(Effect.fromOption),
+            Effect.raceFirst(
+              Fiber.join(approval).pipe(
+                Effect.andThen(Effect.die("Approval did not wait for the user.")),
+              ),
+            ),
+          );
+          assert.equal(observed.type, "turn-item.updated");
+          if (observed.type !== "turn-item.updated" || observed.payload.type !== "approval_request")
+            return;
+          assert.include(observed.payload.prompt!, "Ready to land");
+          assert.deepEqual(
+            observed.payload.options?.map((option) => option.decision),
+            ["accept", "decline"],
+          );
+          const requestId = observed.payload.requestId;
+          assert.isTrue(String(requestId).startsWith(tracker.toLowerCase() + "-approval:"));
+          const commandId = CommandId.make(tracker.toLowerCase() + "-approval-answer");
+          yield* orchestrator.dispatch({
+            type: "runtime-request.respond",
+            commandId,
+            threadId,
+            requestId,
+            decision: "accept",
+          });
+          yield* Fiber.join(approval);
+          assert.isEmpty(yield* outbox.listByCommandId(commandId));
+          const final = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(
+            final.runtimeRequests.find((item) => item.id === requestId)?.decision,
+            "accept",
+          );
+          assert.equal(final.runs.length, 1);
+        }),
+    );
 
   it.effect("resolves delivery intent against the active run and starts after it completes", () =>
     Effect.gen(function* () {
@@ -2423,7 +2435,7 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
   );
 
   it.effect(
-    "persists local GitHub issue links once and replays removal without changing PR state",
+    "persists Jira and GitHub issue links in thread shells and replays removal without changing PR state",
     () =>
       Effect.gen(function* () {
         const engine = yield* Orchestrator.OrchestratorV2;
@@ -2455,19 +2467,34 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
           displayKey: "#31",
           title: "Improve keyboard navigation",
         } as const;
-        const set = (id: string, linked: boolean) =>
+        const jira = {
+          ...issue,
+          tracker: "jira",
+          host: "example.atlassian.net",
+          scope: "APP",
+          key: "APP-31",
+          url: "https://example.atlassian.net/browse/APP-31",
+          source: "user",
+          displayKey: "APP-31",
+        } as const;
+        const set = (id: string, linked: boolean, link: ThreadIssueLink = issue) =>
           engine.dispatch({
             type: "thread.issue.set",
             commandId: CommandId.make(id),
             threadId,
-            issue,
+            issue: link,
             linked,
           });
         yield* set("link-issue", true);
         yield* set("link-issue-duplicate", true);
+        yield* set("link-jira", true, jira);
+        assert.deepEqual((yield* engine.getThreadShell(threadId))?.issues, [issue, jira]);
         assert.isTrue((yield* maintenance.rebuild).valid);
         const linked = (yield* engine.getThreadProjection(threadId)).thread;
-        assert.deepEqual(linked.issues, [issue]);
+        assert.deepEqual(linked.issues, [issue, jira]);
+        assert.deepEqual((yield* engine.getThreadShell(threadId))?.issues, [issue, jira]);
+        yield* set("unlink-jira", false, jira);
+        assert.deepEqual((yield* engine.getThreadShell(threadId))?.issues, [issue]);
         assert.deepEqual(linked.pullRequests ?? [], []);
         yield* set("unlink-issue", false);
         assert.isTrue((yield* maintenance.rebuild).valid);

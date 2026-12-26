@@ -57,6 +57,7 @@ function localReview(approval: PendingApproval) {
     !(
       (approval.requestId.startsWith("github-approval:") &&
         approval.appName === "Test Rig · GitHub") ||
+      (approval.requestId.startsWith("jira-approval:") && approval.appName === "Test Rig · Jira") ||
       (approval.requestId.startsWith("mcp-server-approval:") &&
         approval.appName === "Test Rig · MCP server")
     )

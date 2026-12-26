@@ -335,6 +335,8 @@ export function startWorkspaceFocus(router: AnyRouter): () => void {
   const active = createWorkspaceFocusController(document);
   controller = active;
   const stopRoute = router.subscribe("onResolved", ({ fromLocation, toLocation }) => {
+    if (toLocation.pathname === "/issues" && fromLocation?.pathname !== "/issues")
+      requestWorkspaceFocus({ area: "issues" });
     if (toLocation.pathname === "/pull-requests" && fromLocation?.pathname !== "/pull-requests")
       requestWorkspaceFocus({ area: "pull-requests" });
   });

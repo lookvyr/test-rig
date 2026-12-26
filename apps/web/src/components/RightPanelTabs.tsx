@@ -2,6 +2,7 @@ import type { ContextMenuItem, PreviewSessionSnapshot } from "@t3tools/contracts
 import { getTerminalLabel } from "@t3tools/shared/terminalLabels";
 import {
   Bot,
+  ListChecks,
   ChevronLeft,
   ChevronRight,
   FileDiff,
@@ -79,6 +80,7 @@ interface RightPanelTabsProps {
   onAddFiles: () => void;
   onAddAgents: () => void;
   onAddPullRequest?: (() => void) | undefined;
+  onAddIssues?: (() => void) | undefined;
   onAddSideChat?: (() => void) | undefined;
   sideChatAvailable?: boolean | undefined;
   browserAvailable: boolean;
@@ -139,6 +141,7 @@ function RightPanelEmptyState(props: {
   onAddFiles: () => void;
   onAddAgents: () => void;
   onAddPullRequest?: (() => void) | undefined;
+  onAddIssues?: (() => void) | undefined;
   onAddSideChat?: (() => void) | undefined;
   sideChatAvailable?: boolean | undefined;
   browserAvailable: boolean;
@@ -201,6 +204,19 @@ function RightPanelEmptyState(props: {
             available: true,
             disabledReason: null,
             onClick: props.onAddPullRequest,
+          },
+        ]
+      : []),
+    ...(props.onAddIssues
+      ? [
+          {
+            label: "Issues",
+            shortcut: "I",
+            description: "Link and manage Jira issues.",
+            icon: ListChecks,
+            available: true,
+            disabledReason: null,
+            onClick: props.onAddIssues,
           },
         ]
       : []),
@@ -378,6 +394,8 @@ function surfaceTitle(
       );
     case "agents":
       return "Agents";
+    case "issues":
+      return "Issues";
     case "pull-request":
       return "Pull requests";
     case "side-chat":
@@ -416,6 +434,8 @@ function SurfaceIcon({ surface, theme }: { surface: RightPanelSurface; theme: "l
       return <TerminalSquare className="size-3 shrink-0" />;
     case "agents":
       return <Bot className="size-3 shrink-0" />;
+    case "issues":
+      return <ListChecks className="size-3 shrink-0" />;
     case "pull-request":
       return <GitPullRequest className="size-3 shrink-0" />;
     case "side-chat":
@@ -758,6 +778,12 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                 <FileDiff />
                 Review
               </SurfaceMenuItem>
+              {props.onAddIssues && (
+                <SurfaceMenuItem available onClick={props.onAddIssues}>
+                  <ListChecks />
+                  Issues
+                </SurfaceMenuItem>
+              )}
               {props.onAddPullRequest ? (
                 <SurfaceMenuItem available onClick={props.onAddPullRequest}>
                   <GitPullRequest />
@@ -792,6 +818,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
             onAddDiff={props.onAddDiff}
             onAddFiles={props.onAddFiles}
             onAddAgents={props.onAddAgents}
+            onAddIssues={props.onAddIssues}
             onAddPullRequest={props.onAddPullRequest}
             onAddSideChat={props.onAddSideChat}
             sideChatAvailable={props.sideChatAvailable}

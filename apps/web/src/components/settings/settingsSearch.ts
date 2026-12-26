@@ -408,6 +408,11 @@ export const SETTINGS_SEARCH_ITEMS = [
   { id: "mcp-servers", title: "MCP servers", to: "/settings/tools" },
   { id: "skill-library", title: "Skills", to: "/settings/tools" },
   {
+    id: "jira",
+    title: "Jira Cloud · Issue tracking",
+    to: "/settings/source-control",
+  },
+  {
     id: "source-control",
     title: "Source control",
     to: "/settings/source-control",

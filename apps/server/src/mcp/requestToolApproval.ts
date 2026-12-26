@@ -31,7 +31,7 @@ const encodeApproval = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown, {
  * the provider. An MCP argument is never evidence that the user accepted.
  */
 export const requestToolApproval = Effect.fn("mcp.requestToolApproval")(function* (
-  subject: "GitHub" | "MCP server",
+  subject: "GitHub" | "MCP server" | "Jira",
   caller: OrchestrationV2ThreadShell,
   action: string,
   summary: Readonly<Record<string, unknown>>,
@@ -58,7 +58,12 @@ export const requestToolApproval = Effect.fn("mcp.requestToolApproval")(function
     return yield* denied(`${subject} approval requires a current provider turn.`);
   }
   const nonce = yield* (yield* Crypto.Crypto).randomUUIDv4.pipe(Effect.orDie);
-  const prefix = subject === "GitHub" ? "github-approval" : "mcp-server-approval";
+  const prefix =
+    subject === "GitHub"
+      ? "github-approval"
+      : subject === "Jira"
+        ? "jira-approval"
+        : "mcp-server-approval";
   const requestId = RuntimeRequestId.make(`${prefix}:${nonce}`);
   const nodeId = NodeId.make(`node:${requestId}`);
   const createdAt = yield* DateTime.now;

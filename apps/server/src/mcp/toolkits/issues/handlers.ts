@@ -31,6 +31,8 @@ import {
   type LinkInput,
   type SetStateInput,
 } from "./tools.ts";
+import * as Jira from "./jira.ts";
+import { ServerSettingsService } from "../../../serverSettings.ts";
 import { fetchIssue, identity, listIssues, readIssue, targetNumber } from "./reads.ts";
 
 const changeIssue = json(
@@ -95,6 +97,8 @@ const approvedIssue = Effect.fn("GitHubIssues.approvedIssue")(function* (
 });
 
 const comment = Effect.fn("GitHubIssues.comment")(function* (input: typeof CommentInput.Type) {
+  if (input.audience === "internal")
+    return yield* invalid("GitHub does not support internal issue notes.");
   const ctx = yield* gitHubContext(true, input);
   const number = yield* targetNumber(ctx.repo, input);
   const body = { body: input.body };
@@ -156,18 +160,22 @@ const listLinks = Effect.fn("GitHubIssues.listLinks")(function* (input: {
 }) {
   yield* requireMcpCapability("pull-requests");
   const { projection } = yield* readThread(input.threadId);
-  return { issues: projection.thread.issues ?? [] };
+  const settings = yield* (yield* ServerSettingsService).getSettings.pipe(
+    Effect.mapError(unavailable),
+  );
+  return {
+    issues: (projection.thread.issues ?? []).filter(
+      (i) => i.tracker !== "jira" || settings.jiraEnabled,
+    ),
+  };
 });
 
-const setLink = Effect.fn("GitHubIssues.setLink")(function* (
+const githubLink = Effect.fn("GitHubIssues.link")(function* (
   input: typeof LinkInput.Type,
   linked: boolean,
+  projection: { thread: import("@t3tools/contracts").OrchestrationV2AppThread },
 ) {
-  const scope = yield* requireMcpCapability("pull-requests");
-  const { caller, projection } = yield* readWritableThread(input.threadId);
-  const thread = projection.thread;
-  if (thread.id !== caller.id)
-    yield* assertUnattendedCaller(caller, "Changes to another thread's issues");
+  const { thread } = projection;
   if (linked) yield* requireGitHubEnabled;
   const links = thread.issues ?? [];
   const projects = yield* ProjectService;
@@ -190,7 +198,33 @@ const setLink = Effect.fn("GitHubIssues.setLink")(function* (
     const detail = yield* fetchIssue(repo, number);
     issue = { ...ref, title: detail.title, source: "agent", displayKey: "#" + number };
   }
-  if (issue && (!linked || !previous || previous.title !== issue.title)) {
+  return { ref, previous, issue };
+});
+
+const setLink = Effect.fn("Issues.setLink")(function* (
+  input: typeof LinkInput.Type,
+  linked: boolean,
+) {
+  const scope = yield* requireMcpCapability("pull-requests");
+  const { caller, projection } = yield* readWritableThread(input.threadId);
+  const thread = projection.thread;
+  if (thread.id !== caller.id)
+    yield* assertUnattendedCaller(caller, "Changes to another thread's issues");
+  const resolve = Effect.gen(function* () {
+    if (!Jira.isJira(input)) return yield* githubLink(input, linked, projection);
+    if (caller.projectId !== thread.projectId)
+      return yield* denied("Use a thread in the calling Jira project.");
+    const issues = thread.issues ?? [];
+    const issue = yield* Jira.jiraLink(thread.projectId, input, linked, issues);
+    const { projectId, tracker, host, scope, key, url } = issue;
+    return {
+      issue,
+      ref: { projectId, tracker, host, scope, key, url },
+      previous: issues.find((i) => i.url === url),
+    };
+  });
+  const { ref, previous, issue } = yield* resolve;
+  if (issue && (linked ? !previous || previous.title !== issue.title : !!previous)) {
     const engine = yield* OrchestratorV2;
     yield* engine
       .dispatch({
@@ -206,11 +240,21 @@ const setLink = Effect.fn("GitHubIssues.setLink")(function* (
 });
 
 export const IssuesHandlersLive = IssuesToolkit.toLayer({
-  list_issues: listIssues,
-  read_issue: readIssue,
-  create_issue: createIssue,
-  comment_on_issue: comment,
-  set_issue_state: changeState,
+  list_issues: (input) =>
+    Effect.gen(function* () {
+      return (yield* Jira.useJira(input.tracker))
+        ? yield* Jira.list(input)
+        : yield* listIssues(input);
+    }),
+  read_issue: (input) => (Jira.isJira(input) ? Jira.read(input) : readIssue(input)),
+  create_issue: (input) =>
+    Effect.gen(function* () {
+      return (yield* Jira.useJira(input.tracker))
+        ? yield* Jira.create(input)
+        : yield* createIssue(input);
+    }),
+  comment_on_issue: (input) => (Jira.isJira(input) ? Jira.comment(input) : comment(input)),
+  set_issue_state: (input) => (Jira.isJira(input) ? Jira.changeState(input) : changeState(input)),
   list_thread_issues: listLinks,
   link_issue: (input) =>
     setLink(input, true).pipe(

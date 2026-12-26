@@ -2,7 +2,8 @@
 
 Use **Thread details** in the chat header, next to the terminal and right panel
 buttons, for editor or Finder access, project actions, Changes, linked PR
-details, PR watches, servers, automations, lineage, and the context window.
+details, PR watches, [Jira issues](./jira.md), servers, automations, lineage,
+and the context window.
 Branch, worktree,
 and linked PR context appear below the composer of a new thread. To keep them
 there after the first message, turn on **Settings** → **Appearance** →

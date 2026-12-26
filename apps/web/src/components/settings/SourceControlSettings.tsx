@@ -1,3 +1,4 @@
+import { JiraSettings } from "./JiraSettings";
 import { ChevronDownIcon, GitPullRequestIcon, RefreshCwIcon } from "lucide-react";
 import * as Option from "effect/Option";
 import { useState, type ReactNode } from "react";
@@ -541,7 +542,7 @@ function EnvironmentSourceControlSettingsPanel(props: {
           />
         ))}
       </SettingsSection>
-
+      <JiraSettings environmentId={environmentId} enabled={settings.jiraEnabled} />
       <SourceControlWritingSettingsSection />
     </SettingsPageContainer>
   );

@@ -20,6 +20,22 @@ beforeEach(() => {
 });
 
 describe("rightPanelStore", () => {
+  it("keeps a single Issues tab per thread and closes it without losing other tabs", () => {
+    const panel = useRightPanelStore.getState();
+    panel.open(refA, "pull-request");
+    panel.open(refA, "issues");
+    panel.open(refA, "issues");
+    panel.open(refB, "issues");
+    const state = () => useRightPanelStore.getState().byThreadKey;
+    expect(selectThreadRightPanelState(state(), refA).surfaces.map((s) => s.kind)).toEqual([
+      "pull-request",
+      "issues",
+    ]);
+    panel.closeSurface(refA, "issues");
+    expect(selectActiveRightPanelSurface(state(), refA)?.kind).toBe("pull-request");
+    expect(selectActiveRightPanelSurface(state(), refB)?.kind).toBe("issues");
+  });
+
   it("opens one PR summary surface while preserving other panels and threads", () => {
     const panel = useRightPanelStore.getState();
     panel.openBrowser(refA, "browser-tab");

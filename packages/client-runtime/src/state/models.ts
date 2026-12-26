@@ -147,6 +147,7 @@ export interface EnvironmentThreadShell {
   readonly activeOrderKey: string | null;
   readonly activeOrderAt?: string | null;
   readonly group?: OrchestrationV2ThreadShell["group"];
+  readonly issues?: OrchestrationV2ThreadShell["issues"];
   readonly pullRequests: ReadonlyArray<import("@t3tools/contracts").ThreadPullRequestLink>;
   readonly linkedPullRequest?: ThreadLinkedPullRequest | null;
   readonly branchPullRequest?: ThreadLinkedPullRequest | null;
@@ -273,6 +274,7 @@ export function presentThreadShell(
       nullableIso(thread.pendingRuntimeRequest?.createdAt ?? null) ?? userActionAt,
     branch: thread.branch,
     worktreePath: thread.worktreePath,
+    issues: thread.issues,
     pullRequests: threadPullRequestsOf(thread),
     linkedPullRequest: thread.linkedPullRequest ?? null,
     branchPullRequest: thread.branchPullRequest ?? null,

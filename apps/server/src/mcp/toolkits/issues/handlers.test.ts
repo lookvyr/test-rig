@@ -1,3 +1,4 @@
+import { JiraService } from "../../../jira/JiraService.ts";
 import { expect, it } from "@effect/vitest";
 import { ProjectId, ThreadId, type ThreadIssueLink } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -41,8 +42,9 @@ const response = { number: 42, html_url: url, node_id: "I_42", state: "open", st
 const withIssue = (value: unknown) => ({ data: { repository: { issue: value } } });
 const harness = Effect.fn("Issues.test")(function* (options: Options = {}) {
   const fixture = dependencies({ graph: () => withIssue(issue), ...options });
+  const layer = Layer.merge(fixture.layer, Layer.mock(JiraService)({}));
   const toolkit = yield* IssuesToolkit.pipe(
-    Effect.provide(IssuesHandlersLive.pipe(Layer.provide(fixture.layer))),
+    Effect.provide(IssuesHandlersLive.pipe(Layer.provide(layer))),
   );
   const call = <Name extends keyof typeof IssuesToolkit.tools>(
     name: Name,
@@ -54,7 +56,7 @@ const harness = Effect.fn("Issues.test")(function* (options: Options = {}) {
       Effect.map(
         (chunk) => chunk.at(-1)!.result as Tool.Success<(typeof IssuesToolkit.tools)[Name]>,
       ),
-      Effect.provide(fixture.layer),
+      Effect.provide(layer),
     );
   return { ...fixture, call };
 });

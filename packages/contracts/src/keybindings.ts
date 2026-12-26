@@ -107,6 +107,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "chat.newWithoutProject",
   "editor.openFavorite",
   "pullRequest.open",
+  "issue.open",
   ...PULL_REQUEST_JUMP_KEYBINDING_COMMANDS,
   ...MODEL_PICKER_KEYBINDING_COMMANDS,
   ...THREAD_KEYBINDING_COMMANDS,

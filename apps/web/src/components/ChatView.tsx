@@ -132,6 +132,9 @@ import { AsyncResult } from "effect/unstable/reactivity";
 import { isElectron } from "../env";
 import { hasOpenContextMenu, readLocalApi } from "../localApi";
 import { useDiffPanelStore } from "../diffPanelStore";
+import { useJiraEnabled } from "../state/jira";
+import { ThreadIssuesPanel } from "./jira/ThreadIssuesPanel";
+import { openThreadIssues } from "./jira/threadIssues";
 import { ThreadPullRequestsPanel } from "./pull-requests/ThreadPullRequestsPanel";
 import { parseSideChatCommand, parseStandaloneComposerSlashCommand } from "../composer-logic";
 import {
@@ -1617,6 +1620,18 @@ function ChatViewContent(props: ChatViewProps) {
   const rightPanelState = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, activeThreadRef),
   );
+  const jiraEnabled = useJiraEnabled(activeThreadRef?.environmentId);
+  const issuesEnabled =
+    isServerThread && jiraEnabled && activeThread?.lineage.relationshipToParent !== "subagent";
+  useEffect(() => {
+    if (
+      activeThreadRef &&
+      activeServerConfig?.settings.jiraEnabled === false &&
+      rightPanelState.surfaces.some((s) => s.kind === "issues")
+    ) {
+      useRightPanelStore.getState().closeSurface(activeThreadRef, "issues");
+    }
+  }, [activeThreadRef, activeServerConfig?.settings.jiraEnabled, rightPanelState.surfaces]);
   const activeRightPanelSurface = useRightPanelStore((state) =>
     selectActiveRightPanelSurface(state.byThreadKey, activeThreadRef),
   );
@@ -6525,6 +6540,8 @@ function ChatViewContent(props: ChatViewProps) {
           }}
         />
       ) : null
+    ) : activeRightPanelSurface?.kind === "issues" ? (
+      <ThreadIssuesPanel key={scopedThreadKey(activeThreadRef)} threadRef={activeThreadRef} />
     ) : activeRightPanelSurface?.kind === "pull-request" ? (
       <ThreadPullRequestsPanel
         key={scopedThreadKey(activeThreadRef)}
@@ -7277,6 +7294,7 @@ function ChatViewContent(props: ChatViewProps) {
           onAddDiff={addDiffSurface}
           onAddFiles={addFilesSurface}
           onAddAgents={addAgentsSurface}
+          onAddIssues={issuesEnabled ? () => openThreadIssues(activeThreadRef) : undefined}
           onAddPullRequest={
             isServerThread
               ? () => useRightPanelStore.getState().open(activeThreadRef, "pull-request")
@@ -7330,6 +7348,7 @@ function ChatViewContent(props: ChatViewProps) {
             onAddDiff={addDiffSurface}
             onAddFiles={addFilesSurface}
             onAddAgents={addAgentsSurface}
+            onAddIssues={issuesEnabled ? () => openThreadIssues(activeThreadRef) : undefined}
             onAddPullRequest={
               isServerThread
                 ? () => useRightPanelStore.getState().open(activeThreadRef, "pull-request")

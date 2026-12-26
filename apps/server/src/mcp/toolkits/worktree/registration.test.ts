@@ -35,6 +35,8 @@ import { PullRequestSyncReactor } from "../../../orchestration-v2/PullRequestSyn
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as VcsStatusBroadcaster from "../../../vcs/VcsStatusBroadcaster.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
+import { caller } from "../github/testkit.ts";
+import { JiraService } from "../../../jira/JiraService.ts";
 import * as McpSessionRegistry from "../../McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 
@@ -59,7 +61,9 @@ const StubServicesLive = Layer.mergeAll(
   Layer.mock(EventSink.EventSinkV2)({}),
   Layer.mock(Orchestrator.OrchestratorV2)({}),
   Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
-  Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+  Layer.mock(ThreadManagementService.ThreadManagementService)({
+    getThreadShell: () => Effect.succeed(caller),
+  }),
   Layer.mock(ProviderRegistry.ProviderRegistry)({}),
   Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
   Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
@@ -98,6 +102,7 @@ it.effect(
   () =>
     Effect.scoped(
       Effect.gen(function* () {
+        let agentTools = false;
         const settings = yield* ServerSettings.ServerSettingsService;
         const routes = McpHttpServer.layer.pipe(Layer.provide(McpSessionRegistry.layer));
         yield* HttpRouter.serve(routes, {
@@ -110,6 +115,18 @@ it.effect(
             }),
           ),
           Layer.provide(PreviewAutomationBroker.layer),
+          Layer.provide(
+            Layer.mock(JiraService)({
+              forProject: (projectId) =>
+                Effect.succeed({
+                  id: "binding",
+                  accountId: "account",
+                  projects: [],
+                  projectId,
+                  agentTools,
+                }),
+            }),
+          ),
           Layer.provide(StubServicesLive),
           Layer.provide(Layer.succeed(ServerSettings.ServerSettingsService, settings)),
           Layer.build,
@@ -200,6 +217,23 @@ it.effect(
         ]) {
           expect(localOnly).toContain(name);
         }
+        yield* settings.updateSettings({ jiraEnabled: true });
+        const basic = (yield* list).map((t) => t.name);
+        expect(basic).toContain("link_issue");
+        const extra = [
+          "list_issues",
+          "read_issue",
+          "create_issue",
+          "comment_on_issue",
+          "set_issue_state",
+        ];
+        for (const name of extra) expect(basic).not.toContain(name);
+        agentTools = true;
+        const full = (yield* list).map((t) => t.name);
+        for (const name of extra) expect(full).toContain(name);
+        expect(full).not.toContain("pull_request_list");
+        yield* settings.updateSettings({ jiraEnabled: false });
+        expect((yield* list).map((t) => t.name)).not.toContain("link_issue");
         yield* settings.updateSettings({ sourceControlProviders: { github: true } });
         const restored = (yield* list).map((tool) => tool.name);
         for (const name of hostingTools) expect(restored).toContain(name);

@@ -196,6 +196,7 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+shift+m", command: "modelPicker.toggle", when: "!terminalFocus" },
   { key: "mod+o", command: "editor.openFavorite" },
   { key: "mod+alt+p", command: "pullRequest.open" },
+  { key: "mod+alt+j", command: "issue.open" },
   ...PULL_REQUEST_JUMP_KEYBINDING_COMMANDS.map((command, index) => ({
     key: `mod+alt+${index + 1}`,
     command,

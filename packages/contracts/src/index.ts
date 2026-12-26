@@ -16,6 +16,7 @@ export * from "./keybindings.ts";
 export * from "./server.ts";
 export * from "./settings.ts";
 export * from "./git.ts";
+export * from "./jira.ts";
 export * from "./pullRequests.ts";
 export * from "./vcs.ts";
 export * from "./sourceControl.ts";

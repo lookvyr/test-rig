@@ -27,6 +27,8 @@ import { ThreadDetailsCard } from "./ThreadDetailsCard";
 import { ThreadDetailsContext } from "./ThreadDetailsContext";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
+import { useThreadJira } from "../../state/jira";
+import { ThreadIssueRows } from "../jira/ThreadIssuesPanel";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadPullRequestWatches, useWatchedThreadPullRequests } from "./ThreadPullRequestWatches";
@@ -108,6 +110,9 @@ export function ThreadDetailsPanel(props: {
     props.scripts && visible.scripts ? props.openInCwd : null,
   );
   const serverCount = useThreadDiscoveredPorts(props.threadRef).length;
+  const jira = useThreadJira(props.threadRef);
+  const issueRows =
+    !props.isDraft && (jira.connection || jira.links.length) ? jira.links.length + 1 : 0;
   const watchedPullRequests = useWatchedThreadPullRequests(props.threadRef);
   const shortcutLabel = shortcutLabelForCommand(props.keybindings, "threadPanel.toggle");
   const showBranchRows = props.branchToolbar.showGitControls && props.gitCwd !== null;
@@ -137,7 +142,7 @@ export function ThreadDetailsPanel(props: {
         .map((item) => item.id)
         .join(
           ",",
-        )}:${showBranchRows}:${Boolean(props.gitCwd)}:${props.scripts?.map((script) => script.id).join(",")}:${fileScripts.map((script) => script.name).join(",")}:${props.availableEditors.length}:${props.isDraft ? 0 : serverCount}:${Boolean(props.contextWindow)}`}
+        )}:${showBranchRows}:${Boolean(props.gitCwd)}:${props.scripts?.map((script) => script.id).join(",")}:${fileScripts.map((script) => script.name).join(",")}:${props.availableEditors.length}:${props.isDraft ? 0 : serverCount}:${issueRows}:${Boolean(props.contextWindow)}`}
       onContextMenu={(event) => {
         // Popups the card opens bubble here through React; they, fields, links, and selected
         // text keep their own menus.
@@ -279,6 +284,7 @@ export function ThreadDetailsPanel(props: {
                   ) : null}
                 </ThreadDetailsSection>
               ) : null}
+              {issueRows > 0 && <ThreadIssueRows threadRef={props.threadRef} jira={jira} />}
               {density === "full" && !props.isDraft && visible.servers ? (
                 <ThreadServersPanel
                   environmentId={props.threadRef.environmentId}

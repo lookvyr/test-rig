@@ -1,3 +1,4 @@
+import * as Jira from "./jira.ts";
 import {
   PullRequestActionInput,
   PullRequestChecks,
@@ -331,6 +332,15 @@ export const WS_METHODS = {
   // Git workflow methods
   gitRunStackedAction: "git.runStackedAction",
   gitGetPullRequestStats: "git.getPullRequestStats",
+  jiraConfiguration: "jira.configuration",
+  jiraConfigure: "jira.configure",
+  jiraCatalog: "jira.catalog",
+  jiraList: "jira.list",
+  jiraRead: "jira.read",
+  jiraOptions: "jira.options",
+  jiraCreate: "jira.create",
+  jiraUpdate: "jira.update",
+  jiraLink: "jira.link",
   gitListPullRequests: "git.listPullRequests",
   gitGetPullRequestDetails: "git.getPullRequestDetails",
   pullRequestSubscribeRefreshes: "pullRequest.subscribeRefreshes",
@@ -778,6 +788,53 @@ export const WsGitGetPullRequestStatsRpc = Rpc.make(WS_METHODS.gitGetPullRequest
   payload: GitGetPullRequestStatsInput,
   success: GitGetPullRequestStatsResult,
   error: Schema.Union([GitPullRequestWorkspaceError, EnvironmentAuthorizationError]),
+});
+const jiraRpcError = Schema.Union([Jira.JiraError, EnvironmentAuthorizationError]);
+export const WsJiraConfigurationRpc = Rpc.make(WS_METHODS.jiraConfiguration, {
+  payload: Schema.Struct({}),
+  success: Jira.JiraConfiguration,
+  error: jiraRpcError,
+  stream: true,
+});
+export const WsJiraConfigureRpc = Rpc.make(WS_METHODS.jiraConfigure, {
+  payload: Jira.JiraConfigureInput,
+  success: Jira.JiraConfiguration,
+  error: jiraRpcError,
+});
+export const WsJiraCatalogRpc = Rpc.make(WS_METHODS.jiraCatalog, {
+  payload: Jira.JiraCatalogInput,
+  success: Jira.JiraCatalog,
+  error: jiraRpcError,
+});
+export const WsJiraListRpc = Rpc.make(WS_METHODS.jiraList, {
+  payload: Jira.JiraListInput,
+  success: Jira.JiraListResult,
+  error: jiraRpcError,
+});
+export const WsJiraReadRpc = Rpc.make(WS_METHODS.jiraRead, {
+  payload: Jira.JiraReadInput,
+  success: Jira.JiraDetail,
+  error: jiraRpcError,
+});
+export const WsJiraOptionsRpc = Rpc.make(WS_METHODS.jiraOptions, {
+  payload: Jira.JiraOptionsInput,
+  success: Jira.JiraOptions,
+  error: jiraRpcError,
+});
+export const WsJiraCreateRpc = Rpc.make(WS_METHODS.jiraCreate, {
+  payload: Jira.JiraCreateInput,
+  success: Jira.JiraCreated,
+  error: jiraRpcError,
+});
+export const WsJiraUpdateRpc = Rpc.make(WS_METHODS.jiraUpdate, {
+  payload: Jira.JiraUpdateInput,
+  success: Schema.Void,
+  error: jiraRpcError,
+});
+export const WsJiraLinkRpc = Rpc.make(WS_METHODS.jiraLink, {
+  payload: Jira.JiraLinkInput,
+  success: Schema.Void,
+  error: jiraRpcError,
 });
 export const WsGitListPullRequestsRpc = Rpc.make(WS_METHODS.gitListPullRequests, {
   payload: GitListPullRequestsInput,
@@ -1626,6 +1683,15 @@ export const WsRpcGroup = RpcGroup.make(
   WsVcsRefreshStatusRpc,
   WsGitRunStackedActionRpc,
   WsGitGetPullRequestStatsRpc,
+  WsJiraConfigurationRpc,
+  WsJiraConfigureRpc,
+  WsJiraCatalogRpc,
+  WsJiraListRpc,
+  WsJiraReadRpc,
+  WsJiraOptionsRpc,
+  WsJiraCreateRpc,
+  WsJiraUpdateRpc,
+  WsJiraLinkRpc,
   WsGitListPullRequestsRpc,
   WsGitGetPullRequestDetailsRpc,
   WsPullRequestSubscribeRefreshesRpc,

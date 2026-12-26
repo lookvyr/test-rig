@@ -25,6 +25,7 @@ export const RIGHT_PANEL_KINDS = [
   "agents",
   "side-chat",
   "pull-request",
+  "issues",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -51,7 +52,8 @@ export type RightPanelSurface =
     }
   | { id: "agents"; kind: "agents" }
   | { id: `side-chat:${string}`; kind: "side-chat"; threadId: ThreadId }
-  | { id: "pull-request"; kind: "pull-request" };
+  | { id: "pull-request"; kind: "pull-request" }
+  | { id: "issues"; kind: "issues" };
 
 const RIGHT_PANEL_STORAGE_KEY = "t3code:right-panel-state:v2";
 // v11 gives each temporary conversation its own tab.
@@ -122,6 +124,8 @@ const singletonSurface = (
       return { id: "files", kind };
     case "agents":
       return { id: "agents", kind };
+    case "issues":
+      return { id: "issues", kind };
     case "pull-request":
       return { id: "pull-request", kind };
   }
@@ -235,6 +239,7 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                         ? [surface]
                         : [];
                     }
+                    if (surface.kind === "issues") return [singletonSurface("issues")];
                     if (surface.kind === "pull-request") return [singletonSurface("pull-request")];
                     if (surface.kind === "file") {
                       const revealLine =

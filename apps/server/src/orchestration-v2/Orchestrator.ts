@@ -8680,6 +8680,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runtimeRequest.kind === "mcp-elicitation" &&
         runtimeRequest.nativeRequestRef === null &&
         (runtimeRequest.id.startsWith("github-approval:") ||
+          runtimeRequest.id.startsWith("jira-approval:") ||
           runtimeRequest.id.startsWith("mcp-server-approval:"))
       )
         return;

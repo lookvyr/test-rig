@@ -59,6 +59,29 @@ describe("ToolApprovalDetail", () => {
     expect(html).toContain(text);
   });
 
+  it("shows where a Jira customer reply will go and the full proposed text", () => {
+    const fields = {
+      site: "team.atlassian.net",
+      account: "Support",
+      issue: "https://team.atlassian.net/browse/HELP-42",
+      title: "Can't download routes",
+      currentStatus: "In Progress",
+      audience: "public",
+      body: "Please retry the download. ".repeat(50) + "Contact us if it fails again.",
+    };
+    const html = render("Send this public reply to the customer?\n\n" + JSON.stringify(fields), {
+      requestId: RuntimeRequestId.make("jira-approval:example"),
+      appName: "Test Rig · Jira",
+    });
+    expect(html).toContain('role="region"');
+    expect(html).toContain("Send this public reply to the customer?");
+    expect(html).toContain(fields.issue);
+    expect(html).toContain(fields.account);
+    expect(html).toContain("Audience");
+    expect(html).toContain(">public</dd>");
+    expect(html).toContain(fields.body);
+  });
+
   it("keeps ordinary prompts, unfamiliar provider names and malformed details readable", () => {
     const detail = 'Approve?\n\n{"enabled":false}';
     for (const html of [

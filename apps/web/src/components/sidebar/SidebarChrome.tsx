@@ -1,3 +1,5 @@
+import { useJiraEnabled } from "../../state/jira";
+import { JiraIcon } from "../Icons";
 import { useAtomValue } from "@effect/atom-react";
 import { ArrowLeftIcon, ArrowRightIcon, SettingsIcon } from "lucide-react";
 import { memo, type ReactNode } from "react";
@@ -180,6 +182,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const navigate = useNavigate();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const { isMobile, setOpenMobile } = useSidebar();
+  const jiraEnabled = useJiraEnabled();
+  const issueShortcut = shortcutLabelForCommand(keybindings, "issue.open");
   const pullRequestsShortcutLabel = shortcutLabelForCommand(keybindings, "pullRequest.open");
   const closeMobileSidebar = () => {
     if (isMobile) setOpenMobile(false);
@@ -208,6 +212,16 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           void navigate({ to: "/pull-requests" });
         }}
       />
+      {jiraEnabled && (
+        <SidebarUtilityItem
+          icon={<JiraIcon />}
+          label={issueShortcut ? `Issues (${issueShortcut})` : "Issues"}
+          onClick={() => {
+            closeMobileSidebar();
+            void navigate({ to: "/issues" });
+          }}
+        />
+      )}
       <SidebarMenuItem className="ml-auto flex min-w-0 flex-1">
         <SidebarProviderUpdatePill />
       </SidebarMenuItem>

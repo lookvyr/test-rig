@@ -1,5 +1,35 @@
 # Selected upstream ports
 
+## Jira Cloud issue tracking
+
+Adapted from T3 Code [nightly 6803](https://github.com/pingdotgg/t3code/tree/5c6524073417bfa8456eb7e0cd3c0f6e41f031fd/packages/issue-tracker-jira/src/server)
+and its Issues, project settings and thread surfaces. The Atlassian Document
+Format converter, its tests and the Jira icon come from upstream. Test Rig
+checks the Markdown round trip before offering edits to rich text. Fields
+with unsupported content or lossy formatting stay read-only.
+See [Jira Cloud](../user/jira.md) for setup.
+
+- The environment owns one server secret containing accounts and project
+  bindings. The configuration stream projects public account metadata and
+  bindings. Reconnecting or changing a mapping replaces its binding ID so
+  an old editor or approval cannot silently target a new credential or field.
+- The Jira service checks the environment flag and project on use. Its
+  server-side REST adapter validates the tenant and issue key. Write paths
+  recheck the issue ID, update time, permissions and transition options.
+  Recent writes use Jira's [search reconciliation](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/)
+  to keep immediately refreshed lists consistent.
+- The existing issue link command persists a thread's link and title.
+  Thread shells carry that metadata through both projection paths. Status
+  checks batch up to 100 active tickets across connected projects. Discussion
+  and ticket bodies stay out of shell snapshots.
+- The native issue toolkit shares GitHub tool names. The project opt-in
+  gates Jira operations at invocation even when a provider cached the tool
+  list. Native Jira writes use the local one-time approval path. Agents
+  discover the saved links on demand.
+- Test Rig adds a per-Jira-project text field mapping, parent and related
+  issue navigation and separate environment and agent controls. This port
+  excludes the experimental workflow platform and automatic transitions.
+
 ## Codex delegated thread archiving
 
 Adapts [#34829](https://github.com/pingdotgg/t3code/pull/34829). At idle cleanup

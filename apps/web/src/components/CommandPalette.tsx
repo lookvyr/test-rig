@@ -159,7 +159,8 @@ import {
   CommandPaletteVirtualizedResults,
   scrollCommandPaletteRowIntoView,
 } from "./CommandPaletteResults";
-import { GitHubIcon } from "./Icons";
+import { useJiraEnabled } from "../state/jira";
+import { GitHubIcon, JiraIcon } from "./Icons";
 import { ProjectFavicon } from "./ProjectFavicon";
 import { ProjectFilePicker } from "./files/ProjectFilePicker";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
@@ -384,6 +385,7 @@ function overlayModeForCommand(command: string | null): SearchOverlayMode | null
 }
 
 export function CommandPalette({ children }: { children: ReactNode }) {
+  const jiraEnabled = useJiraEnabled();
   const navigate = useNavigate();
   const [state, dispatch] = useReducer(reduceCommandPaletteUiState, {
     open: false,
@@ -458,6 +460,13 @@ export function CommandPalette({ children }: { children: ReactNode }) {
         });
         return;
       }
+      if (command === "issue.open" && jiraEnabled) {
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+        void navigate({ to: "/issues" });
+        return;
+      }
       if (command === "pullRequest.open") {
         event.preventDefault();
         event.stopPropagation();
@@ -476,6 +485,7 @@ export function CommandPalette({ children }: { children: ReactNode }) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    jiraEnabled,
     keybindings,
     navigate,
     previewOpen,
@@ -639,6 +649,7 @@ function OpenCommandPaletteDialog(props: {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const { activeDraftThread, activeThread, defaultProjectRef, handleNewThread } =
     useHandleNewThread();
+  const jiraEnabled = useJiraEnabled();
   const projects = useProjects();
   const projectOrder = useUiStateStore((store) => store.projectOrder);
   const threads = useThreadShells();
@@ -1676,6 +1687,18 @@ function OpenCommandPaletteDialog(props: {
     },
   });
 
+  if (jiraEnabled)
+    actionItems.push({
+      kind: "action",
+      value: "action:issues",
+      searchTerms: ["Jira", "ticket", "story", "tracker"],
+      title: "Open issues",
+      shortcutCommand: "issue.open",
+      icon: <JiraIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/issues" });
+      },
+    });
   actionItems.push({
     kind: "action",
     value: "action:pull-requests",

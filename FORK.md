@@ -63,9 +63,13 @@ not restrict explicit generic Git operations against user-configured remotes.
 Automatic Git remote refresh is retained so local repository status stays
 current; it may contact remotes the user configured in Git independently of a
 hosting integration toggle.
-Approved provider harnesses, explicit Git actions, enabled source-control hosting
-integrations, browser/MCP tools, and other explicit user-directed actions may use
-the network.
+Jira Cloud is an optional issue tracker. It starts disabled independently of
+GitHub. Enabling Jira allows manual issue management and validated thread
+links for connected projects. Additional native agent operations require a
+separate per-project opt-in. The Atlassian MCP configuration stays independent.
+Approved provider harnesses, explicit Git actions, enabled hosting and issue
+tracking integrations, browser/MCP tools, and other explicit user-directed
+actions may use the network.
 
 Steering is the default for interactive follow-up messages. The current composer
 waits until steering is available before enabling Send. Queuing a follow-up for a

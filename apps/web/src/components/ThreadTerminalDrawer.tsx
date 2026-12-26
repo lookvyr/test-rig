@@ -69,6 +69,7 @@ import { readLocalApi } from "~/localApi";
 import { useClientSettings } from "../hooks/useSettings";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useAttachedTerminalSession } from "../state/terminalSessions";
+import { useJiraEnabled } from "../state/jira";
 import { serverEnvironment } from "../state/server";
 import { previewEnvironment } from "../state/preview";
 import { terminalEnvironment } from "../state/terminal";
@@ -356,6 +357,8 @@ export function TerminalViewport({
   });
   const environmentId = threadRef.environmentId;
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const jiraEnabled = useJiraEnabled();
+  const canOpenIssues = useEffectEvent(() => jiraEnabled);
   const openInPreferredEditor = useOpenInPreferredEditor(
     environmentId,
     serverConfig?.availableEditors ?? [],
@@ -668,8 +671,10 @@ export function TerminalViewport({
             return false;
           }
         }
+        const command = resolveShortcutCommand(event, currentKeybindings, options);
         if (
-          resolveShortcutCommand(event, currentKeybindings, options) === "pullRequest.open" ||
+          command === "pullRequest.open" ||
+          (command === "issue.open" && canOpenIssues()) ||
           isTerminalToggleShortcut(event, currentKeybindings, options) ||
           isTerminalSplitShortcut(event, currentKeybindings, options) ||
           isTerminalSplitVerticalShortcut(event, currentKeybindings, options) ||

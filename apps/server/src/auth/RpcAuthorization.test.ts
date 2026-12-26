@@ -10,6 +10,21 @@ import { describe, expect, it } from "@effect/vitest";
 import { RPC_REQUIRED_SCOPES, requiredScopeForRpcMethod } from "./RpcAuthorization.ts";
 
 describe("RPC authorization scopes", () => {
+  it("requires operation authority even to query Jira using an environment account", () => {
+    for (const method of [
+      WS_METHODS.jiraConfiguration,
+      WS_METHODS.jiraConfigure,
+      WS_METHODS.jiraCatalog,
+      WS_METHODS.jiraList,
+      WS_METHODS.jiraRead,
+      WS_METHODS.jiraOptions,
+      WS_METHODS.jiraCreate,
+      WS_METHODS.jiraUpdate,
+      WS_METHODS.jiraLink,
+    ])
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
+  });
+
   it("requires review authority for GitHub writes", () => {
     for (const method of [
       WS_METHODS.pullRequestSetFilesViewed,

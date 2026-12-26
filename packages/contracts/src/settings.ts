@@ -1113,6 +1113,7 @@ export const ServerSettings = Schema.Struct({
   sourceControlWriterModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  jiraEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   sourceControlProviders: SourceControlProviderSettings,
 
   // Legacy single-instance-per-driver settings. Continues to be the source
@@ -1314,6 +1315,7 @@ export const ServerSettingsPatch = Schema.Struct({
     }),
   ),
   sourceControlWriterModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  jiraEnabled: Schema.optionalKey(Schema.Boolean),
   sourceControlProviders: Schema.optionalKey(
     Schema.Struct({
       github: Schema.optionalKey(Schema.Boolean),

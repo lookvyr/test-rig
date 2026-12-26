@@ -1,3 +1,5 @@
+import { useJiraEnabled } from "../state/jira";
+import { SidebarIssueBadge } from "./jira/SidebarIssues";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import type { OlderSettledScope } from "@t3tools/client-runtime/state/threads";
 import {
@@ -898,6 +900,17 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
       "opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none",
   );
 
+  const jiraEnabled = useJiraEnabled(thread.environmentId);
+  const issueLinks = jiraEnabled ? thread.issues?.filter((i) => i.tracker === "jira") : undefined;
+  const issueBadge = issueLinks?.length ? (
+    <SidebarIssueBadge
+      links={issueLinks}
+      threadRef={threadRef}
+      activate={() => onThreadActivate(threadRef)}
+    />
+  ) : null;
+  // Share tight rows with the issue key instead of giving the title zero width.
+  const titleSize = variant === "slim" && issueBadge ? "flex-[1_1_4rem]" : "flex-1";
   const title = isRenaming ? (
     <input
       autoFocus
@@ -909,12 +922,16 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
       onBlur={handleRenameBlur}
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
-      className="min-w-0 flex-1 rounded-sm border border-input bg-card px-1 text-sm font-medium text-card-foreground outline-none focus:border-foreground"
+      className={cn(
+        "min-w-0 rounded-sm border border-input bg-card px-1 text-sm font-medium text-card-foreground outline-none focus:border-foreground",
+        titleSize,
+      )}
     />
   ) : (
     <span
       className={cn(
-        "min-w-0 flex-1 text-sm transition-opacity motion-reduce:transition-none",
+        "min-w-0 text-sm transition-opacity motion-reduce:transition-none",
+        titleSize,
         shouldRecede ? "font-normal" : "font-medium",
         variant === "card"
           ? cn(
@@ -1005,7 +1022,12 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                 onDragStart={handleThreadDragStart}
                 data-testid="sidebar-v2-row-slim"
                 aria-busy={isRegeneratingTitle || undefined}
-                className={cn(rowSurfaceClassName, "flex h-9 items-center gap-2.5 px-2.5")}
+                className={cn(
+                  rowSurfaceClassName,
+                  "flex h-9 items-center px-2.5",
+                  issueBadge ? "gap-1.5" : "gap-2.5",
+                  issueBadge && prBadge && "@container/linked-row",
+                )}
                 onClick={handleClick}
                 onPointerEnter={intentPrefetch.onPointerEnter}
                 onPointerLeave={intentPrefetch.onPointerLeave}
@@ -1048,8 +1070,14 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
             {/* The PR badge stays outside the hover-fading slot: it must
               remain visible AND clickable while the row is hovered. Only
               the time/jump label yields to the settle affordance. */}
+            {issueBadge}
             {prBadge}
-            <span className="relative ml-auto flex h-6 min-w-8 shrink-0 items-center justify-end">
+            <span
+              className={cn(
+                "relative ml-auto flex h-6 shrink-0 items-center justify-end",
+                issueBadge ? "min-w-6" : "min-w-8",
+              )}
+            >
               <span
                 className={cn(
                   "inline-flex justify-end tabular-nums text-secondary-label transition-opacity",
@@ -1311,6 +1339,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
     !thread.worktreePath &&
     !thread.planProgress &&
     !prBadge &&
+    !issueBadge &&
     !diff &&
     !isRemote &&
     !terminalStatusIcon;
@@ -1414,7 +1443,14 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                     </span>
                   ) : null,
                   terminals: terminalStatusIcon,
-                  pullRequest: prBadge,
+                  pullRequest: issueBadge ? (
+                    <>
+                      {issueBadge}
+                      {prBadge}
+                    </>
+                  ) : (
+                    prBadge
+                  ),
                   diff: diffBadge,
                 }}
               />
@@ -1456,6 +1492,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                   it's the one line that says what the thread is doing. */}
                   {branchLabel}
                   {terminalStatusIcon}
+                  {issueBadge}
                   {prBadge}
                   {diffBadge}
                   <span

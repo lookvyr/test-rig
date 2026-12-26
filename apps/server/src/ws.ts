@@ -1,3 +1,4 @@
+import { JiraService } from "./jira/JiraService.ts";
 import { readDatabaseStorage } from "./persistence/DatabaseMaintenance.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import { resolveDoctorCommand } from "./cli/invocation.ts";
@@ -351,6 +352,7 @@ const makeWsRpcLayer = (
       const skillLibrary = yield* SkillLibrary.SkillLibraryService;
       const toolsProjectScopes = yield* ToolsProjectScopes.ToolsProjectScopesService;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const jira = yield* JiraService;
       const storageCleanup = yield* StorageCleanup.StorageCleanup;
       const appMcpOAuth = yield* AppMcpOAuth;
       const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
@@ -1302,6 +1304,30 @@ const makeWsRpcLayer = (
             pullRequestWorkspace.getPullRequestStats(input),
             { "rpc.aggregate": "git" },
           ),
+        [WS_METHODS.jiraConfiguration]: () =>
+          observeRpcStream(WS_METHODS.jiraConfiguration, jira.changes, { "rpc.aggregate": "jira" }),
+        [WS_METHODS.jiraConfigure]: (input) =>
+          observeRpcEffect(WS_METHODS.jiraConfigure, jira.configure(input), {
+            "rpc.aggregate": "jira",
+          }),
+        [WS_METHODS.jiraCatalog]: (input) =>
+          observeRpcEffect(WS_METHODS.jiraCatalog, jira.catalog(input), {
+            "rpc.aggregate": "jira",
+          }),
+        [WS_METHODS.jiraList]: (input) =>
+          observeRpcEffect(WS_METHODS.jiraList, jira.list(input), { "rpc.aggregate": "jira" }),
+        [WS_METHODS.jiraRead]: (input) =>
+          observeRpcEffect(WS_METHODS.jiraRead, jira.read(input), { "rpc.aggregate": "jira" }),
+        [WS_METHODS.jiraOptions]: (input) =>
+          observeRpcEffect(WS_METHODS.jiraOptions, jira.options(input), {
+            "rpc.aggregate": "jira",
+          }),
+        [WS_METHODS.jiraCreate]: (input) =>
+          observeRpcEffect(WS_METHODS.jiraCreate, jira.create(input), { "rpc.aggregate": "jira" }),
+        [WS_METHODS.jiraUpdate]: (input) =>
+          observeRpcEffect(WS_METHODS.jiraUpdate, jira.update(input), { "rpc.aggregate": "jira" }),
+        [WS_METHODS.jiraLink]: (input) =>
+          observeRpcEffect(WS_METHODS.jiraLink, jira.link(input), { "rpc.aggregate": "jira" }),
         [WS_METHODS.gitListPullRequests]: (input) =>
           observeRpcEffect(
             WS_METHODS.gitListPullRequests,
@@ -1799,6 +1825,7 @@ export const WS_RPC_SERVER_OPTIONS = {
 export const websocketRpcRouteLayer = Layer.unwrap(
   Effect.gen(function* () {
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
+    const jira = yield* JiraService;
     const appMcpOAuth = yield* AppMcpOAuth;
     return HttpRouter.add(
       "GET",
@@ -1867,6 +1894,7 @@ export const websocketRpcRouteLayer = Layer.unwrap(
         );
       }).pipe(
         Effect.provideService(AppMcpOAuth, appMcpOAuth),
+        Effect.provideService(JiraService, jira),
         Effect.catchTags({
           EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
           EnvironmentInternalError: HttpServerRespondable.toResponse,

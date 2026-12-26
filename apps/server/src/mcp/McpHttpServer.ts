@@ -29,6 +29,7 @@ import { AttachmentHandlersLive } from "./toolkits/attachment/handlers.ts";
 import { guideStoreLayer } from "./toolkits/github/guideStore.ts";
 import { GitHubToolkit } from "./toolkits/github/tools.ts";
 import { GitHubHandlersLive } from "./toolkits/github/handlers.ts";
+import { JiraService } from "../jira/JiraService.ts";
 import { IssuesToolkit } from "./toolkits/issues/tools.ts";
 import { IssuesHandlersLive } from "./toolkits/issues/handlers.ts";
 import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
@@ -115,8 +116,10 @@ export const normalizeMcpHttpResponse = (
 const makeMcpAuthMiddleware = Effect.all({
   registry: McpSessionRegistry.McpSessionRegistry,
   settings: ServerSettingsService,
+  jira: JiraService,
+  threads: ThreadManagementService.ThreadManagementService,
 }).pipe(
-  Effect.map(({ registry, settings }): McpAuthMiddleware =>
+  Effect.map(({ registry, settings, jira, threads }): McpAuthMiddleware =>
     Effect.fn("McpHttpServer.authenticateRequest")(function* (httpEffect) {
       const request = yield* HttpServerRequest.HttpServerRequest;
       const authorization = request.headers.authorization;
@@ -138,13 +141,30 @@ const makeMcpAuthMiddleware = Effect.all({
         Effect.map((value) => ({
           threadGroups: value.threadGroupsEnabled,
           githubEnabled: value.sourceControlProviders.github,
+          jiraEnabled: value.jiraEnabled,
         })),
-        Effect.orElseSucceed(() => ({ threadGroups: false, githubEnabled: false })),
+        Effect.orElseSucceed(() => ({
+          threadGroups: false,
+          githubEnabled: false,
+          jiraEnabled: false,
+        })),
       );
+      const binding =
+        discovery.jiraEnabled && !discovery.githubEnabled
+          ? yield* threads.getThreadShell(invocation.threadId).pipe(
+              Effect.flatMap((thread) =>
+                thread && !thread.deletedAt
+                  ? jira.forProject(thread.projectId)
+                  : Effect.succeed(undefined),
+              ),
+              Effect.orElseSucceed(() => undefined),
+            )
+          : undefined;
       return yield* httpEffect.pipe(
         Effect.provideService(McpInvocationContext.McpInvocationContext, {
           ...invocation,
           ...discovery,
+          jiraAccess: binding ? (binding.agentTools ? "full" : "links") : undefined,
         }),
         Effect.map(normalizeMcpHttpResponse),
       );
