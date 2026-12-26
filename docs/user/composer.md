@@ -377,6 +377,11 @@ in the original conversation are excluded. Continue in the fork or use **Open
 parent thread** to return to the original. Both chats remain available after
 reloading.
 
+If the provider can't copy the original session after several tries, Test Rig
+starts a fresh session and shows a notice in the fork. It sends the saved
+conversation through the selected reply, subject to the model's context limit.
+Messages from before the last `/clear` at that point stay out of the new session.
+
 To bring what a fork found back to its original conversation, open the fork's
 **Lineage** panel and choose the merge button on the original conversation's
 row, or ask the fork's agent to merge back. The merge button is available once

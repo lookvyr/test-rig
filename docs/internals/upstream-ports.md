@@ -1,5 +1,17 @@
 # Selected upstream ports
 
+## Native fork recovery
+
+Adapted [#27729](https://github.com/pingdotgg/t3code/commit/c3e5bfc027176c17c7d16e0d758eed120656e7b9).
+After the last native fork attempt fails, the turn worker uses the same saved
+history as a cross-provider fork. It records the handoff, transfer resolution
+and notice with the transition to running so stopping a turn during recovery
+leaves the fork pending.
+
+Test Rig also lets Copilot fork an open parent without resuming it. For an
+earlier reply the adapter reads the persisted journal and stops the copy
+before the next root turn. Resuming a session still checks for another writer.
+
 ## Jira Cloud issue tracking
 
 Adapted from T3 Code [nightly 6803](https://github.com/pingdotgg/t3code/tree/5c6524073417bfa8456eb7e0cd3c0f6e41f031fd/packages/issue-tracker-jira/src/server)

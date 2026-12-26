@@ -191,6 +191,11 @@ export interface CopilotClientHandle {
   ) => Promise<CopilotSessionHandle>;
   /** Whether another process, such as Copilot's own CLI, has the session open. */
   readonly isOpenElsewhere: (sessionId: string) => Promise<boolean>;
+  /** Reads a snapshot of the journal without opening the source session for writing. */
+  readonly findPersistedEventId: (
+    sessionId: string,
+    matches: (event: CopilotEvent) => boolean,
+  ) => Promise<string | undefined>;
   /** Copies a session up to, but not including, `toEventId`; all of it without one. */
   readonly forkSession: (sessionId: string, toEventId?: string) => Promise<string>;
   /** One answer from a session that is deleted again. */
@@ -252,7 +257,13 @@ function failureReason(cause: unknown): CopilotSdkError["reason"] {
     return "unsupported_version";
   }
   if (/CLI not found|ENOENT/u.test(text)) return "not_installed";
-  if (/session not found|no session with id/iu.test(text)) return "session_missing";
+  if (
+    /session not found|no session with id|persisted event journal is unavailable for session|no persisted or in-memory events found/iu.test(
+      text,
+    )
+  ) {
+    return "session_missing";
+  }
   if (/not (?:authenticated|signed in|logged in)|authentication required/iu.test(text)) {
     return "not_signed_in";
   }
@@ -711,6 +722,24 @@ const openClient = Effect.fn("CopilotSdk.open")(function* (input: CopilotClientI
       sessionHandle(await client.resumeSession(id, underCompanyPolicy(options)), endProcessTree),
     isOpenElsewhere: async (sessionId) =>
       (await client.rpc.sessions.checkInUse({ sessionIds: [sessionId] })).inUse.includes(sessionId),
+    findPersistedEventId: async (sessionId, matches) => {
+      let cursor: string | undefined;
+      let found: string | undefined;
+      // Drain the snapshot to release its journal handle, retaining only the first match.
+      while (true) {
+        const page = await client.rpc.sessions.readPersistedEvents({
+          sessionId,
+          ...(cursor === undefined ? {} : { cursor }),
+          binaryReferences: "keep",
+        });
+        if (page.cursorStatus !== "ok" || (page.hasMore && page.cursor === cursor)) {
+          throw new Error("GitHub Copilot could not finish reading the session history.");
+        }
+        found ??= page.events.find(matches)?.id;
+        if (!page.hasMore) return found;
+        cursor = page.cursor;
+      }
+    },
     forkSession: async (sessionId, toEventId) =>
       (
         await client.rpc.sessions.fork({

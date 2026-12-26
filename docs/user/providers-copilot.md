@@ -15,6 +15,8 @@ To change accounts, use the CLI and refresh the provider. For multiple configura
 
 Use the permissions menu to control tool approvals. Copilot's managed policies still apply. Review commands and file changes in the thread, answer questions in the composer, and send a follow-up while Copilot works to steer it. Use **Stop** to interrupt a turn. Review background work separately.
 
-Copilot can resume local sessions and fork conversations. Keep the same environment and CLI session storage available. A pending approval or question needs a live connection to the CLI and cannot be restored after the server restarts. Copilot does not support rewinding its conversation.
+You can [fork a conversation](./composer.md#continue-from-an-earlier-response) while the original thread stays open. Wait for the current reply to finish, then choose **Fork from this response** on the reply you want to continue from.
+
+To resume a local session, keep the same environment and CLI session storage available. A pending approval or question needs a live connection to the CLI and cannot be restored after the server restarts. Copilot does not support rewinding its conversation.
 
 Choose which Test Rig MCP servers and skills to share with Copilot in **Settings → Tools**. Copilot can also load its own tools and project instructions. For a remote connection, these files and commands belong to the remote environment.

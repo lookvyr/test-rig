@@ -7,6 +7,7 @@ import {
   EnvironmentId,
   ProviderInstanceId,
   ProviderSessionId,
+  ProviderTurnId,
   MessageId,
   NodeId,
   RunAttemptId,
@@ -23,7 +24,11 @@ import * as Ports from "../../preview/PortScanner.ts";
 import * as Settings from "../../serverSettings.ts";
 import { ProviderAdapterV2Event } from "../../orchestration-v2/ProviderAdapter.ts";
 import { CopilotDriver } from "./CopilotDriver.ts";
-import { copilotInstanceEnvironment } from "../../orchestration-v2/Adapters/copilot/sdk.ts";
+import {
+  copilotCall,
+  copilotInstanceEnvironment,
+} from "../../orchestration-v2/Adapters/copilot/sdk.ts";
+import { nativeRef } from "../../orchestration-v2/Adapters/copilot/projection.ts";
 import { HostProcessEnvironment } from "@t3tools/shared/hostProcess";
 
 const services = Layer.mergeAll(
@@ -133,6 +138,29 @@ const setup = Effect.gen(function* () {
   return { instance, adapter, session, providerThread, turn, start, message, until, seen };
 });
 describe("Copilot driver", () => {
+  it.live("still refuses to resume a parent with another writer", () =>
+    Effect.gen(function* () {
+      const { session, providerThread } = yield* setup;
+      const error = yield* Effect.flip(
+        session.resumeThread({
+          providerThread: { ...providerThread, nativeThreadRef: nativeRef("busy-parent") },
+        }),
+      );
+      assert.equal(error._tag, "ProviderAdapterResumeThreadError");
+      assert.include(String(error.cause), "open in another GitHub Copilot client");
+    }).pipe(Effect.provide(services)),
+  );
+  it.effect.each([
+    ["sessions.readPersistedEvents", "Persisted event journal is unavailable for session gone"],
+    ["sessions.fork", "Cannot fork session gone: no persisted or in-memory events found"],
+  ] as const)("recognizes missing Copilot history in %s", ([operation, message]) =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        copilotCall(operation, () => Promise.reject(new Error(message))),
+      );
+      assert.equal(error.reason, "session_missing");
+    }),
+  );
   it.effect("keeps inherited GitHub credentials out of the CLI environment", () =>
     Effect.gen(function* () {
       const env = yield* copilotInstanceEnvironment([
@@ -218,6 +246,60 @@ describe("Copilot driver", () => {
           });
           assert.equal((yield* next.resumeThread({ providerThread })).id, providerThread.id);
         }),
+    );
+    it.effect("forks an open parent at the head or before the next root message across pages", () =>
+      Effect.gen(function* () {
+        const { adapter, providerThread, start, until } = yield* setup;
+        yield* start("hello");
+        const { providerTurn: keep } = yield* until("provider_turn.updated");
+        yield* until("turn.terminal");
+        const targetThreadId = ThreadId.make("fork");
+        const child = yield* adapter.openSession({
+          ...openInput,
+          threadId: targetThreadId,
+          providerSessionId: ProviderSessionId.make("child-session"),
+        });
+        const sourceProviderThread = {
+          ...providerThread,
+          nativeThreadRef: nativeRef("busy-parent"),
+        };
+        const later = {
+          ...keep,
+          id: ProviderTurnId.make("later"),
+          ordinal: keep.ordinal + 1,
+          nativeTurnRef: nativeRef("later"),
+        };
+        const fork = {
+          sourceProviderThread,
+          targetThreadId,
+          providerTurnId: keep.id,
+          sourceProviderTurns: [keep, later],
+        };
+        const head = yield* child.forkThread({ ...fork, providerTurnId: later.id });
+        assert.equal(head.nativeThreadRef?.nativeId, "fork-busy-parent-head");
+        const earlier = yield* child.forkThread(fork);
+        assert.equal(earlier.nativeThreadRef?.nativeId, "fork-busy-parent-next-root");
+        assert.equal(earlier.forkedFrom?.providerTurnId, keep.id);
+        assert.isTrue(
+          yield* Effect.isFailure(
+            child.forkThread({
+              ...fork,
+              sourceProviderThread: {
+                ...providerThread,
+                nativeThreadRef: nativeRef("expired-parent"),
+              },
+            }),
+          ),
+        );
+        assert.isTrue(
+          yield* Effect.isFailure(
+            child.forkThread({
+              ...fork,
+              sourceProviderTurns: [keep, { ...later, nativeTurnRef: nativeRef("missing") }],
+            }),
+          ),
+        );
+      }),
     );
     it.effect("generates a structured title in a separate SDK session", () =>
       Effect.gen(function* () {

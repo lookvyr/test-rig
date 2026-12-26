@@ -96,9 +96,24 @@ function receive({ id, method, params = {}, result }) {
       servers = params.mcp?.servers;
       return reply({ sessionId });
     case "sessions.checkInUse":
-      return reply({ inUse: [] });
+      return reply({ inUse: params.sessionIds.filter((id) => id === "busy-parent") });
+    case "sessions.readPersistedEvents": {
+      const first = params.cursor === undefined;
+      const expired = !first && params.sessionId === "expired-parent";
+      const message = { type: "user.message", data: { clientTurnId: "later" } };
+      return reply({
+        events: first
+          ? [{ ...message, id: "nested", agentId: "child" }]
+          : expired
+            ? []
+            : [{ ...message, id: "next-root" }],
+        cursor: first ? "second-page" : "end",
+        cursorStatus: expired ? "expired" : "ok",
+        hasMore: first,
+      });
+    }
     case "sessions.fork":
-      return reply({ sessionId: "fork-" + params.sessionId });
+      return reply({ sessionId: `fork-${params.sessionId}-${params.toEventId ?? "head"}` });
     case "session.permissions.setMode":
       return reply({ mode: params.mode });
     case "session.permissions.configure":

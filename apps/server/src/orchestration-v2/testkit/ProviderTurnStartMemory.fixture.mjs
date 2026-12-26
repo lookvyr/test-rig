@@ -13,7 +13,7 @@ const [Effect, Layer, FileSystem] = await Promise.all([
   load("FileSystem"),
 ]);
 const app = (file) => import(NodeURL.pathToFileURL(root + "/apps/server/src/" + file + ".ts"));
-const [Start, Projection, Run, Sessions, Policy, Id, Sink, Handoff, Git, Project] =
+const [Start, Projection, Run, Sessions, Policy, Id, Sink, Handoff, Git, Project, TaskFolders] =
   await Promise.all([
     app("orchestration-v2/ProviderTurnStartService"),
     app("orchestration-v2/ProjectionStore"),
@@ -25,6 +25,7 @@ const [Start, Projection, Run, Sessions, Policy, Id, Sink, Handoff, Git, Project
     app("orchestration-v2/ContextHandoffService"),
     app("git/GitWorkflowService"),
     app("project/ProjectService"),
+    app("workspace/TaskFolders"),
   ]);
 let current;
 let fullReads = 0;
@@ -47,6 +48,7 @@ const dependencies = Layer.mergeAll(
   FileSystem.layerNoop({}),
   Layer.mock(Git.GitWorkflowService)({}),
   Layer.mock(Project.ProjectService)({}),
+  TaskFolders.layerTest,
   Layer.mock(Projection.ProjectionStoreV2)({
     getThreadProjection: () =>
       Effect.sync(() => {

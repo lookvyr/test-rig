@@ -97,16 +97,21 @@ import * as ProjectStore from "./ProjectStore.ts";
 import { CheckpointServiceV2 } from "./CheckpointService.ts";
 import {
   CommandPolicyV2,
+  isBlockingRun,
   isNativeMaintenanceCommand,
   resolveMessageDispatchIntent,
   unattendedSteerAllowed,
 } from "./CommandPolicy.ts";
 import { CommandReceiptStoreV2 } from "./CommandReceiptStore.ts";
-import { ContextHandoffServiceV2, visibleConversationItems } from "./ContextHandoffService.ts";
+import {
+  ContextHandoffServiceV2,
+  prepareForkHandoff,
+  readConversationForHandoff,
+  visibleDeltaRunOrdinals,
+} from "./ContextHandoffService.ts";
 import { notificationTurnItem } from "./Notification.ts";
 import {
   contextBoundaryOrdinal,
-  conversationSinceBoundary,
   isScheduledFreshRun,
   providerThreadPredatesBoundary,
   runAfterContextBoundary,
@@ -626,15 +631,6 @@ function providerStartRequest(thread: OrchestrationV2AppThread, run: Orchestrati
   };
 }
 
-function isBlockingRun(run: OrchestrationV2Run): boolean {
-  return (
-    run.status === "preparing" ||
-    run.status === "starting" ||
-    run.status === "running" ||
-    run.status === "waiting"
-  );
-}
-
 /**
  * A parent thread is "live" for wake purposes while a run is still producing
  * agent output. A run parked at "waiting" is post-terminal drain, so its agent
@@ -847,26 +843,6 @@ function latestContextTransfer(
       ? transfer
       : latest;
   }, undefined);
-}
-
-function visibleDeltaRunOrdinals(
-  projection: Pick<OrchestrationV2ThreadProjection, "runs">,
-  items: ReadonlyArray<OrchestrationV2TurnItem>,
-): OrchestrationV2ContextHandoff["coveredRunOrdinals"] {
-  const ordinals = items.flatMap((item) => {
-    if (item.runId === null) {
-      return [];
-    }
-    const run = projection.runs.find((candidate) => candidate.id === item.runId);
-    return run === undefined ? [] : [run.ordinal];
-  });
-  if (ordinals.length === 0) {
-    return { from: 1, to: 1 };
-  }
-  return {
-    from: Math.min(...ordinals),
-    to: Math.max(...ordinals),
-  };
 }
 
 export function shouldPrepareLegacyImportHandoff(input: {
@@ -1205,25 +1181,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         Effect.map((records) => records.turnItems),
         Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
       );
-
-  const readConversationForHandoff = Effect.fn("orchestrationV2.readConversationForHandoff")(
-    function* (
-      source: Pick<OrchestrationV2ThreadProjection, "thread" | "attempts" | "providerThreads">,
-      runs: ReadonlyArray<OrchestrationV2Run>,
-      includeImported = false,
-    ) {
-      const turnItems = yield* readHandoffItems(source.thread.id, [
-        ...runs.map((run) => run.id),
-        ...(includeImported && source.thread.historyOrigin === "v1_import" ? [null] : []),
-      ]);
-      const conversation = conversationSinceBoundary({
-        runs,
-        turnItems,
-        providerThreads: source.providerThreads,
-      });
-      return visibleConversationItems({ runs, attempts: source.attempts }, conversation.turnItems);
-    },
-  );
 
   const getProjectionWithPendingEvents = (
     threadId: ThreadId,
@@ -6820,55 +6777,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               providerSessionId,
               updatedAt: now,
             };
-      const portableForkItems =
-        !requiresPortableFork || sourceProjection === null || sourceRun === null
-          ? []
-          : yield* readConversationForHandoff(
-              sourceProjection,
-              sourceProjection.runs.filter((run) => run.ordinal <= sourceRun.ordinal),
-              true,
-            );
       const portableForkHandoff =
         !requiresPortableFork ||
         pendingForkTransfer === undefined ||
         sourceProjection === null ||
         sourceRun === null
           ? null
-          : yield* contextHandoffService
-              .prepareProviderHandoff({
+          : yield* mapDispatchError(command)(
+              prepareForkHandoff(projectionStore, contextHandoffService, {
+                source: sourceProjection,
+                sourceRun,
                 threadId: command.threadId,
                 targetRunId: runId,
                 transferId: pendingForkTransfer.id,
-                fromProviderThreadIds:
-                  sourceProviderThread === undefined ? [] : [sourceProviderThread.id],
                 toProviderThreadId: ensuredProviderThread.id,
-                fromProviderInstanceId: sourceRun.providerInstanceId,
                 toProviderInstanceId: modelSelection.instanceId,
-                coveredRunOrdinals: visibleDeltaRunOrdinals(sourceProjection, portableForkItems),
-                strategy: "full_thread_summary",
-                items: portableForkItems,
-                runs: sourceProjection.runs,
                 createdAt: now,
-              })
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new OrchestratorDispatchError({
-                      commandId: command.commandId,
-                      commandType: command.type,
-                      cause,
-                    }),
-                ),
-              );
+              }),
+            );
       // Parent activity after the fork point. Without a source run it covers the parent's whole
       // history. Queued messages have not reached the parent yet.
       const sideChatParentItems =
         !sideChatFork || sourceProjection === null
           ? []
-          : yield* readConversationForHandoff(
-              sourceProjection,
-              sourceRunsAfterFork.filter((run) => run.status !== "queued"),
-              sourceRun === null,
+          : yield* mapDispatchError(command)(
+              readConversationForHandoff(
+                projectionStore,
+                sourceProjection,
+                sourceRunsAfterFork.filter((run) => run.status !== "queued"),
+                sourceRun === null,
+              ),
             );
       // The framing note goes in even when the parent has no activity after the fork point.
       const sideChatContextHandoff =
@@ -7079,10 +7017,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const mergeBackDeltaItems =
         mergeBackSourceProjection === null || mergeBackSourceRun === null
           ? []
-          : yield* readConversationForHandoff(
-              mergeBackSourceProjection,
-              mergeBackSourceProjection.runs.filter(
-                (run) => run.ordinal <= mergeBackSourceRun.ordinal,
+          : yield* mapDispatchError(command)(
+              readConversationForHandoff(
+                projectionStore,
+                mergeBackSourceProjection,
+                mergeBackSourceProjection.runs.filter(
+                  (run) => run.ordinal <= mergeBackSourceRun.ordinal,
+                ),
               ),
             );
       const mergeBackHandoff =

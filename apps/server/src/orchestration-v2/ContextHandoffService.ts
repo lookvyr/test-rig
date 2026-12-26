@@ -24,6 +24,8 @@ import {
   selectHistory,
 } from "./ContextHandoffBudget.ts";
 import * as IdAllocator from "./IdAllocator.ts";
+import { conversationSinceBoundary } from "./contextBoundary.ts";
+import type { ProjectionStoreV2Shape } from "./ProjectionStore.ts";
 
 export class ContextHandoffPrepareError extends Schema.TaggedError<ContextHandoffPrepareError>()(
   "ContextHandoffPrepareError",
@@ -130,6 +132,81 @@ export function visibleConversationItems(
   });
   return items.filter(visible);
 }
+
+type HandoffSource = Pick<
+  OrchestrationV2ThreadProjection,
+  "thread" | "attempts" | "providerThreads" | "runs"
+>;
+
+export const readConversationForHandoff = Effect.fn("orchestrationV2.readConversationForHandoff")(
+  function* (
+    store: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
+    source: HandoffSource,
+    runs: ReadonlyArray<OrchestrationV2Run>,
+    includeImported = false,
+  ) {
+    const { turnItems } = yield* store.getThreadRecords(source.thread.id, ["turnItems"], {
+      turnItemRunIds: [
+        ...runs.map((run) => run.id),
+        ...(includeImported && source.thread.historyOrigin === "v1_import" ? [null] : []),
+      ],
+    });
+    const conversation = conversationSinceBoundary({
+      runs,
+      turnItems,
+      providerThreads: source.providerThreads,
+    });
+    return visibleConversationItems({ runs, attempts: source.attempts }, conversation.turnItems);
+  },
+);
+
+export function visibleDeltaRunOrdinals(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs">,
+  items: ReadonlyArray<OrchestrationV2TurnItem>,
+): OrchestrationV2ContextHandoff["coveredRunOrdinals"] {
+  const visible = new Set(items.map((item) => item.runId));
+  let from = Infinity;
+  let to = 0;
+  for (const run of projection.runs) {
+    if (!visible.has(run.id)) continue;
+    from = Math.min(from, run.ordinal);
+    to = Math.max(to, run.ordinal);
+  }
+  return to === 0 ? { from: 1, to: 1 } : { from, to };
+}
+
+/** Portable forks and native fork recovery must copy exactly the same conversation window. */
+export const prepareForkHandoff = Effect.fn("orchestrationV2.prepareForkHandoff")(function* (
+  store: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
+  service: Pick<ContextHandoffServiceV2Shape, "prepareProviderHandoff">,
+  input: {
+    readonly source: HandoffSource;
+    readonly sourceRun: OrchestrationV2Run;
+    readonly threadId: ThreadId;
+    readonly targetRunId: RunId;
+    readonly transferId: NonNullable<OrchestrationV2ContextHandoff["transferId"]>;
+    readonly toProviderThreadId: ProviderThreadId;
+    readonly toProviderInstanceId: ProviderInstanceId;
+    readonly createdAt: DateTime.Utc;
+  },
+) {
+  const { source, sourceRun, ...target } = input;
+  const items = yield* readConversationForHandoff(
+    store,
+    source,
+    source.runs.filter((run) => run.ordinal <= sourceRun.ordinal),
+    true,
+  );
+  return yield* service.prepareProviderHandoff({
+    ...target,
+    fromProviderThreadIds: sourceRun.providerThreadId === null ? [] : [sourceRun.providerThreadId],
+    fromProviderInstanceId: sourceRun.providerInstanceId,
+    coveredRunOrdinals: visibleDeltaRunOrdinals(source, items),
+    strategy: "full_thread_summary",
+    items,
+    runs: source.runs,
+  });
+});
 
 function summarizeDeltaItem(item: OrchestrationV2TurnItem): string | null {
   switch (item.type) {

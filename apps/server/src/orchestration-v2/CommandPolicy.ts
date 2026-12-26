@@ -53,6 +53,15 @@ export type MessageDispatchDecisionV2 = typeof MessageDispatchDecisionV2.Type;
 export const SteeringExecutionPolicyV2 = Schema.Literals(["active_steering", "interrupt_restart"]);
 export type SteeringExecutionPolicyV2 = typeof SteeringExecutionPolicyV2.Type;
 
+export function isBlockingRun(run: OrchestrationV2Run): boolean {
+  return (
+    run.status === "preparing" ||
+    run.status === "starting" ||
+    run.status === "running" ||
+    run.status === "waiting"
+  );
+}
+
 export const ForkExecutionPolicyV2 = Schema.Literals(["native_fork", "portable_context"]);
 export type ForkExecutionPolicyV2 = typeof ForkExecutionPolicyV2.Type;
 
@@ -198,13 +207,7 @@ export function resolveMessageDispatchIntent(
 ): MessageDispatchMode {
   if (deliveryIntent === undefined) return requestedMode;
 
-  const activeRun = projection.runs.findLast(
-    (run) =>
-      run.status === "preparing" ||
-      run.status === "starting" ||
-      run.status === "running" ||
-      run.status === "waiting",
-  );
+  const activeRun = projection.runs.findLast(isBlockingRun);
   if (activeRun === undefined) return { type: "start_immediately" };
   if (deliveryIntent === "steer") {
     return { type: "steer_active", targetRunId: activeRun.id };
@@ -440,13 +443,7 @@ const decideForkExecution: CommandPolicyV2Shape["decideForkExecution"] = (input)
 };
 
 const decideMessageDispatch: CommandPolicyV2Shape["decideMessageDispatch"] = (input) => {
-  const activeRun = input.projection.runs.find(
-    (run) =>
-      run.status === "preparing" ||
-      run.status === "starting" ||
-      run.status === "running" ||
-      run.status === "waiting",
-  );
+  const activeRun = input.projection.runs.find(isBlockingRun);
   const modelSelection = input.requestedModelSelection ?? input.projection.thread.modelSelection;
 
   switch (input.requestedMode.type) {

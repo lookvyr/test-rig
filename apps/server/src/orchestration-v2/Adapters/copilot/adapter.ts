@@ -2633,36 +2633,38 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
       };
 
       /** Where Copilot's history goes on after `keep`, or undefined when nothing follows it. */
-      const eventAfterTurn = (
-        history: ReadonlyArray<CopilotEvent>,
+      const eventAfterTurn = Effect.fnUntraced(function* (
+        sessionId: string,
         turns: ReadonlyArray<OrchestrationV2ProviderTurn>,
         keep: Pick<OrchestrationV2ProviderTurn, "providerThreadId" | "ordinal">,
-      ) => {
-        const later = turns
+      ) {
+        const next = turns
           .filter(
             (turn) =>
-              turn.providerThreadId === keep.providerThreadId && turn.ordinal > keep.ordinal,
+              turn.providerThreadId === keep.providerThreadId &&
+              turn.ordinal > keep.ordinal &&
+              !turn.promptDropped,
           )
-          .toSorted((left, right) => left.ordinal - right.ordinal);
-        for (const { nativeTurnRef } of later) {
-          const id = nativeTurnRef?.nativeId;
-          // Passing over a turn that may be in the history would leave its messages behind.
-          if (id == null) {
-            return Effect.fail(
-              protocolError("GitHub Copilot could not locate the next turn in its history."),
-            );
-          }
-          const start = history.find(
-            (event) =>
-              event.agentId === undefined &&
-              (`${EVENT_TURN_PREFIX}${event.id}` === id ||
-                (event.type === "user.message" && event.data.clientTurnId === id)),
+          .sort((left, right) => left.ordinal - right.ordinal)[0];
+        if (next === undefined) return undefined;
+        const id = next.nativeTurnRef?.nativeId;
+        if (id != null) {
+          const start = yield* copilotCall("sessions.readPersistedEvents", () =>
+            client.findPersistedEventId(
+              sessionId,
+              (event) =>
+                event.agentId === undefined &&
+                (`${EVENT_TURN_PREFIX}${event.id}` === id ||
+                  (event.type === "user.message" && event.data.clientTurnId === id)),
+            ),
           );
-          // A turn that failed before Copilot read its prompt left nothing there.
-          if (start !== undefined) return Effect.succeed(start.id);
+          if (start !== undefined) return start;
         }
-        return Effect.undefined;
-      };
+        // An unbounded fork here would silently include replies beyond the selected turn.
+        return yield* protocolError(
+          "GitHub Copilot could not locate the next turn in its history.",
+        );
+      });
 
       const endShells = ({ session }: ThreadState) =>
         session === null
@@ -2996,31 +2998,22 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         forkThread: Effect.fn("CopilotAdapter.forkThread")(
           function* (fork: ProviderAdapter.ProviderAdapterV2ForkThreadInput) {
             const { sourceProviderThread: source, providerTurnId } = fork;
-            const state = yield* registerExisting(source);
-            const session =
-              state.session ??
-              (yield* permit.withPermit(
-                load(
-                  state,
-                  fork.modelSelection ?? input.modelSelection,
-                  fork.runtimePolicy ?? input.runtimePolicy,
-                ),
-              ));
+            // A fork only reads the source. Resuming it would contend with the parent's own CLI.
+            const sourceId = source.nativeThreadRef?.nativeId;
+            if (sourceId == null) {
+              return yield* protocolError(`Provider thread ${source.id} has no Copilot session id`);
+            }
             const turns = fork.sourceProviderTurns ?? [];
-            const boundary = turns.find((turn) => turn.id === providerTurnId);
+            const boundary = turns.find(
+              (turn) => turn.id === providerTurnId && turn.providerThreadId === source.id,
+            );
             if (providerTurnId !== undefined && boundary === undefined) {
               return yield* protocolError(`Provider turn ${providerTurnId} is not in this thread`);
             }
             const toEventId =
-              boundary === undefined
-                ? undefined
-                : yield* eventAfterTurn(
-                    yield* copilotCall("session.events", () => session.events()),
-                    turns,
-                    boundary,
-                  );
+              boundary === undefined ? undefined : yield* eventAfterTurn(sourceId, turns, boundary);
             const nativeId = yield* copilotCall("sessions.fork", () =>
-              client.forkSession(state.nativeId, toEventId),
+              client.forkSession(sourceId, toEventId),
             );
             const providerThread = yield* makeProviderThread(nativeId, {
               appThreadId: fork.targetThreadId,
