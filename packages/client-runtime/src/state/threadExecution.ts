@@ -200,9 +200,11 @@ export function formatModelSelectionEffort(
   const options = withLegacyUltracodeEffort(caps.optionDescriptors, selection.options);
   const current = options ? { ...selection, options } : selection;
   const descriptors = getProviderOptionDescriptors({ caps, selections: options });
-  for (const id of REASONING_EFFORT_OPTION_IDS) {
+  for (const id of [...REASONING_EFFORT_OPTION_IDS, "autoTier"]) {
     const descriptor = descriptors.find((candidate) => candidate.id === id);
     if (descriptor?.type !== "select") continue;
+    // Copilot Fusion uses the Auto tier selector for effort. Ordinary tiers are not effort.
+    if (id === "autoTier" && descriptor.label !== "Effort Level") continue;
     const label = getProviderOptionCurrentLabel(descriptor, current, reportedSelection);
     if (label) return label;
   }

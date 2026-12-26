@@ -15,7 +15,7 @@ export const SkillLibraryId = Schema.String.check(
 );
 export type SkillLibraryId = typeof SkillLibraryId.Type;
 
-export const SkillLibraryProvider = Schema.Literals(["codex", "claudeAgent"]);
+export const SkillLibraryProvider = Schema.Literals(["codex", "claudeAgent", "githubCopilot"]);
 export type SkillLibraryProvider = typeof SkillLibraryProvider.Type;
 
 export const SkillLibraryAssignment = ToolsAssignment;

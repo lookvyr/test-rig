@@ -18,6 +18,7 @@ import {
   type ProviderInstanceEnvironmentVariable,
   type ProviderInstanceId,
   type ProviderDriverKind,
+  resolveProviderInstanceEnabled,
   type ServerProvider,
   type ServerProviderModel,
 } from "@t3tools/contracts";
@@ -398,7 +399,10 @@ export function ProviderInstanceCard({
   isUpdating = false,
 }: ProviderInstanceCardProps) {
   const isUnavailable = liveProvider?.availability === "unavailable";
-  const enabled = !isUnavailable && (instance.enabled ?? true);
+  const enabled =
+    !isUnavailable &&
+    (instance.enabled ??
+      (instance.driver === "githubCopilot" ? resolveProviderInstanceEnabled(instance) : true));
   // The server-reported status wins when present; otherwise fall back to
   // "disabled"/"warning" based on the local `enabled` flag so the dot
   // reflects the persisted intent even before the first probe completes.

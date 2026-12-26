@@ -1376,23 +1376,28 @@ it.effect("keeps ingesting a late background command item completion after root 
   }),
 );
 
-it.effect("ingests the trailing subagent item completion after the subagent row completes", () =>
-  Effect.gen(function* () {
-    const observed = yield* runBackgroundItemScenario("subagent-trailing-item", (ids) => [
-      subagentEvent(ids, "running"),
-      backgroundTurnItemEvent(ids, "subagent", "running", 1),
-      rootTerminalEvent(ids, "completed"),
-      subagentEvent(ids, "completed"),
-      backgroundTurnItemEvent(ids, "subagent", "completed", 2),
-    ]);
-    assert.deepEqual(observed, [
-      "subagent:running",
-      "turn_item:running",
-      "root-finalized",
-      "subagent:completed",
-      "turn_item:completed",
-    ]);
-  }),
+it.effect.each(["completed", "interrupted"] as const)(
+  "ingests the trailing subagent item when children continue past a %s turn",
+  (status) =>
+    Effect.gen(function* () {
+      const observed = yield* runBackgroundItemScenario("subagent-trailing-item", (ids) => [
+        subagentEvent(ids, "running"),
+        backgroundTurnItemEvent(ids, "subagent", "running", 1),
+        {
+          ...rootTerminalEvent(ids, status),
+          ...(status === "interrupted" ? { childTurnsContinue: true as const } : {}),
+        },
+        subagentEvent(ids, "completed"),
+        backgroundTurnItemEvent(ids, "subagent", "completed", 2),
+      ]);
+      assert.deepEqual(observed, [
+        "subagent:running",
+        "turn_item:running",
+        "root-finalized",
+        "subagent:completed",
+        "turn_item:completed",
+      ]);
+    }),
 );
 
 it.effect("keeps ingesting a child thread's late background item completion", () =>

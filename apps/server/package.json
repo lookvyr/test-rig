@@ -29,6 +29,7 @@
     "@effect/platform-node-shared": "catalog:",
     "@effect/sql-sqlite-bun": "catalog:",
     "@ff-labs/fff-node": "0.9.4",
+    "@microsoft/copilot-sdk": "2.0.16",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@pierre/diffs": "catalog:",
     "diff": "8.0.3",

@@ -1651,6 +1651,27 @@ describe("composerDraftStore setModelSelection", () => {
   });
 });
 
+describe("Copilot model discovery", () => {
+  it.each(["githubCopilot", "work-copilot"])(
+    "keeps %s's choice while the catalog is empty",
+    (id) => {
+      const instanceId = ProviderInstanceId.make(id);
+      const options = [{ id: "reasoningEffort", value: "high" }];
+      const state = deriveEffectiveComposerModelState({
+        draft: null,
+        providers: [],
+        selectedProvider: ProviderDriverKind.make("githubCopilot"),
+        selectedInstanceId: instanceId,
+        threadModelSelection: createModelSelection(instanceId, "chosen", options),
+        projectModelSelection: createModelSelection(CODEX_INSTANCE, "gpt-6-sol"),
+        settings: DEFAULT_UNIFIED_SETTINGS,
+      });
+      expect(state.selectedModel).toBe("chosen");
+      expect(state.modelOptions?.[instanceId]).toEqual(options);
+    },
+  );
+});
+
 describe("new thread speed defaults", () => {
   it.each([false, true])(
     "uses normal speed before a first launch, preserving an opt-in (%s)",

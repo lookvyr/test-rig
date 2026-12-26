@@ -10,14 +10,19 @@ import { BUILT_IN_DRIVERS } from "../builtInDrivers.ts";
 import { deriveProviderInstanceConfigMap } from "./ProviderInstanceRegistryHydration.ts";
 
 describe("ProviderInstanceRegistryHydration", () => {
-  it("hydrates exactly the two approved built-in drivers from legacy settings", () => {
+  it("hydrates exactly the three approved built-in drivers from legacy settings", () => {
     expect(BUILT_IN_DRIVERS.map((driver) => driver.driverKind)).toEqual([
       ProviderDriverKind.make("codex"),
       ProviderDriverKind.make("claudeAgent"),
+      ProviderDriverKind.make("githubCopilot"),
     ]);
 
     const configMap = deriveProviderInstanceConfigMap(DEFAULT_SERVER_SETTINGS);
-    expect(Object.keys(configMap)).toEqual(["codex", "claudeAgent"]);
+    expect(Object.keys(configMap)).toEqual(["codex", "claudeAgent", "githubCopilot"]);
+    expect(DEFAULT_SERVER_SETTINGS.providers.githubCopilot).toMatchObject({
+      enabled: false,
+      binaryPath: "copilot",
+    });
     expect(configMap).not.toHaveProperty("cursor");
     expect(configMap).not.toHaveProperty("grok");
     expect(configMap).not.toHaveProperty("opencode");
@@ -61,6 +66,7 @@ describe("ProviderInstanceRegistryHydration", () => {
       "grok_legacy",
       "codex",
       "claudeAgent",
+      "githubCopilot",
     ]);
     expect(configMap[cursorId]?.config).toEqual({ sentinel: "cursor-config-survives" });
     expect(configMap[grokId]?.config).toEqual({ sentinel: "grok-config-survives" });

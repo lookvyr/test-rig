@@ -946,6 +946,7 @@ layer("ProviderEventIngestorV2", (it) => {
           nativeTurnId: `${threadId}:other-turn`,
         });
         const specs = [
+          { key: "background", responseCapability: { type: "live", providerSessionId } },
           { key: "native", responseCapability: { type: "live", providerSessionId } },
           {
             key: "unavailable",
@@ -1029,6 +1030,7 @@ layer("ProviderEventIngestorV2", (it) => {
           }
         }
         yield* eventSink.write({ events: seedEvents });
+        const retainedRuntimeRequestIds = [RuntimeRequestId.make(`${threadId}:background`)];
         const input = {
           providerSessionId,
           providerInstanceId: modelSelection.instanceId,
@@ -1038,6 +1040,7 @@ layer("ProviderEventIngestorV2", (it) => {
               ? {
                   type: "turn.terminal" as const,
                   driver: CODEX_DRIVER,
+                  retainedRuntimeRequestIds,
                   providerThreadId,
                   providerTurnId,
                   runOrdinal: 1,
@@ -1048,6 +1051,7 @@ layer("ProviderEventIngestorV2", (it) => {
               : {
                   type: "provider_turn.updated" as const,
                   driver: CODEX_DRIVER,
+                  retainedRuntimeRequestIds,
                   providerTurn: {
                     id: providerTurnId,
                     providerThreadId,
@@ -1087,9 +1091,12 @@ layer("ProviderEventIngestorV2", (it) => {
           stored.filter((entry) => entry.event.type === "runtime-request.updated").length,
           2,
         );
-        assert.isEmpty(
-          (yield* projectionStore.getPendingNativeUserInputs(threadId, providerTurnId))
-            .runtimeRequests,
+        assert.deepEqual(
+          (yield* projectionStore.getPendingNativeUserInputs(
+            threadId,
+            providerTurnId,
+          )).runtimeRequests.map((request) => request.id),
+          retainedRuntimeRequestIds,
         );
         const replayed = yield* eventStore.read({ threadId }).pipe(Stream.runCollect);
         assert.equal(

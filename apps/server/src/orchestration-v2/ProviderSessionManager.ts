@@ -21,6 +21,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -213,7 +214,9 @@ export class ProviderSessionManagerV2 extends Context.Service<
   ProviderSessionManagerV2Shape
 >()("t3/orchestration-v2/ProviderSessionManager/ProviderSessionManagerV2") {}
 
+type RunFinalizations = Map<ProviderThreadId, { ordinal: number; done: Deferred.Deferred<void> }>;
 interface LiveSessionEntry {
+  readonly runFinalizations: RunFinalizations;
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
   /** Threads touched by this process, retained across detach until shutdown. */
   readonly ownedThreadIds: ReadonlySet<ThreadId>;
@@ -295,8 +298,10 @@ function sessionKey(providerSessionId: ProviderSessionId): string {
  * Their node and transcript item are runless too, so they bypass the normal
  * per-run subscriber and are persisted by the session event pump.
  */
-function sessionScopedRuntimeRequestThreadId(event: ProviderAdapterV2Event): ThreadId | undefined {
+function sessionScopedArtifactThreadId(event: ProviderAdapterV2Event): ThreadId | undefined {
   switch (event.type) {
+    case "provider_thread.updated":
+      return event.sessionScoped ? (event.providerThread.appThreadId ?? undefined) : undefined;
     case "runtime_request.updated":
       return event.runtimeRequest.providerTurnId === null ? event.threadId : undefined;
     case "node.updated":
@@ -2068,6 +2073,7 @@ export const layerWithOptions = (
 
       const decorateRuntime = (
         runtime: ProviderAdapterV2SessionRuntime,
+        runFinalizations: RunFinalizations,
         eventSubscribers: Ref.Ref<
           ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
         >,
@@ -2077,6 +2083,18 @@ export const layerWithOptions = (
         return {
           ...runtime,
           subscribeEvents,
+          subscribeRunEvents: (id, ordinal) =>
+            Effect.gen(function* () {
+              const subscription = yield* subscribeEvents;
+              const done = yield* Deferred.make<void>();
+              runFinalizations.set(id, { ordinal, done });
+              const rootFinalized = Deferred.succeed(done, undefined).pipe(Effect.asVoid);
+              return {
+                ...subscription,
+                rootFinalized,
+                close: subscription.close.pipe(Effect.ensuring(rootFinalized)),
+              };
+            }),
           events: Stream.unwrap(
             subscribeEvents.pipe(Effect.map((subscription) => subscription.events)),
           ),
@@ -2288,17 +2306,30 @@ export const layerWithOptions = (
               ),
               Effect.andThen(
                 Effect.gen(function* () {
-                  // Some providers can block before a run subscriber exists
-                  // (project trust, login, or session-switch hooks). Persist
-                  // their runless request artifacts directly so the normal T3
-                  // request UI can answer them and unblock session setup.
-                  const threadId = sessionScopedRuntimeRequestThreadId(event);
+                  // Requests before a run and late background roster changes have no run subscriber.
+                  const threadId = sessionScopedArtifactThreadId(event);
                   if (threadId !== undefined) {
+                    if (event.type === "provider_thread.updated") {
+                      // The run subscriber may still be writing its pre-terminal roster. Order
+                      // late changes after that write, even if child turns keep the stream alive.
+                      const { id, lastRunOrdinal } = event.providerThread;
+                      const run = entry.runFinalizations.get(id);
+                      if (run) {
+                        if (run.ordinal !== lastRunOrdinal) return;
+                        yield* Deferred.await(run.done);
+                        if (entry.runFinalizations.get(id) !== run) return;
+                      }
+                    }
                     yield* Effect.gen(function* () {
                       const current = (yield* Ref.get(sessions)).get(
                         sessionKey(entry.runtime.providerSessionId),
                       );
-                      if (current?.runtime !== entry.runtime) return;
+                      if (
+                        current?.runtime !== entry.runtime ||
+                        (event.type === "provider_thread.updated" &&
+                          !current.attachedThreadIds.has(threadId))
+                      )
+                        return;
                       yield* providerEventIngestor
                         .ingestNormalized({
                           providerSessionId: entry.runtime.providerSessionId,
@@ -2571,7 +2602,8 @@ export const layerWithOptions = (
                 const eventSubscribers = yield* Ref.make<
                   ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
                 >(new Map());
-                const exposedRuntime = decorateRuntime(runtime, eventSubscribers);
+                const runFinalizations: RunFinalizations = new Map();
+                const exposedRuntime = decorateRuntime(runtime, runFinalizations, eventSubscribers);
                 const now = yield* Clock.currentTimeMillis;
                 const entry: LiveSessionEntry = {
                   attachedThreadIds: new Set([input.threadId]),
@@ -2586,6 +2618,7 @@ export const layerWithOptions = (
                       .supportsMultipleProviderThreadsPerSession,
                   runtime,
                   exposedRuntime,
+                  runFinalizations,
                   eventSubscribers,
                   requestEventPermit: yield* Semaphore.make(1),
                   scope: sessionScope,

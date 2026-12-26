@@ -262,7 +262,7 @@ This option is unavailable if the app's data directory is inside a Git repositor
 
 ## Switching providers and models
 
-Use the model picker to continue a conversation with Codex or Claude Code. Choosing a provider or model updates the composer; it takes effect
+Use the model picker to continue a conversation with Codex, Claude Code, or [GitHub Copilot](./providers-copilot.md). Choosing a provider or model updates the composer; it takes effect
 when you send your next message. If a turn is running, sending to a different
 provider interrupts it and continues with the selected provider. Send waits
 until the running turn is ready to accept a follow-up.

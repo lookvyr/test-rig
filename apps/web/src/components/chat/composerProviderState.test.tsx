@@ -94,6 +94,17 @@ describe("getComposerReasoningStep", () => {
     });
   }
 
+  it("keeps a saved Copilot agent when changing effort before workspace discovery", () => {
+    const next = step({
+      provider: ProviderDriverKind.make("githubCopilot"),
+      instanceId: ProviderInstanceId.make("githubCopilot"),
+      modelOptions: selections(["reasoningEffort", "medium"], ["agent", "reviewer"]),
+    });
+    expect(next?.modelOptions).toEqual(
+      selections(["reasoningEffort", "high"], ["agent", "reviewer"]),
+    );
+  });
+
   it("ignores models without a multi-level reasoning control", () => {
     expect(step({ models: [] })).toBeNull();
     expect(step({ models: modelWith([selectDescriptor("contextWindow", LEVELS)]) })).toBeNull();
@@ -417,4 +428,33 @@ describe("provider traits render guards", () => {
     expect(renderProviderTraitsPicker(args)).toBeNull();
     expect(renderProviderTraitsMenuContent(args)).toBeNull();
   });
+});
+
+it("dispatches the stored Copilot options before discovery completes", () => {
+  const modelOptions = [{ id: "reasoningEffort", value: "high" }];
+  expect(
+    getComposerProviderState({
+      provider: ProviderDriverKind.make("githubCopilot"),
+      model: MODEL,
+      models: [],
+      modelOptions,
+    }).modelOptionsForDispatch,
+  ).toEqual(modelOptions);
+});
+
+it("keeps the chosen Copilot agent until workspace discovery succeeds", () => {
+  const input = {
+    provider: ProviderDriverKind.make("githubCopilot"),
+    model: MODEL,
+    models: [
+      { slug: MODEL, name: MODEL, isCustom: false, capabilities: { optionDescriptors: [] } },
+    ],
+    modelOptions: [{ id: "agent", value: "reviewer" }],
+  };
+  expect(
+    getComposerProviderState({ ...input, workspaceModelsPending: true }).modelOptionsForDispatch,
+  ).toEqual(input.modelOptions);
+  expect(
+    getComposerProviderState({ ...input, workspaceModelsPending: false }).modelOptionsForDispatch,
+  ).toBeUndefined();
 });

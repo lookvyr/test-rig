@@ -318,9 +318,19 @@ export const layer: Layer.Layer<
         threadId = input.threadId,
       ) {
         const pending = yield* projections.getPendingNativeUserInputs(threadId, providerTurnId);
+        const retained =
+          input.event.type === "provider_turn.updated" || input.event.type === "turn.terminal"
+            ? input.event.retainedRuntimeRequestIds
+            : undefined;
+        const liveNodes = new Set(
+          pending.runtimeRequests
+            .filter((request) => retained?.includes(request.id))
+            .map((request) => request.nodeId),
+        );
         const now = yield* DateTime.now;
         const events: Array<OrchestrationV2DomainEvent> = [];
         for (const request of pending.runtimeRequests) {
+          if (liveNodes.has(request.nodeId)) continue;
           events.push(
             yield* makeDomainEvent(input, {
               type: "runtime-request.updated",
@@ -331,6 +341,7 @@ export const layer: Layer.Layer<
           );
         }
         for (const node of pending.nodes) {
+          if (liveNodes.has(node.id)) continue;
           events.push(
             yield* makeDomainEvent(input, {
               type: "node.updated",
@@ -342,6 +353,7 @@ export const layer: Layer.Layer<
           );
         }
         for (const item of pending.turnItems) {
+          if (item.nodeId !== null && liveNodes.has(item.nodeId)) continue;
           events.push(
             yield* makeDomainEvent(input, {
               type: "turn-item.updated",

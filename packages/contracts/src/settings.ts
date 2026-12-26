@@ -28,7 +28,7 @@ import {
   ProviderOptionSelections,
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { RuntimeMode, DEFAULT_RUNTIME_MODE, DefaultRuntimeModeSetting } from "./providerPolicy.ts";
+import { DEFAULT_RUNTIME_MODE, DefaultRuntimeModeSetting } from "./providerPolicy.ts";
 import { WorktreeSubmodules } from "./environment.ts";
 import { EnvironmentAppearance, SidebarRowLayout } from "./environmentAppearance.ts";
 import { ProjectScript } from "./project.ts";
@@ -635,6 +635,30 @@ export const ClaudeSettings = makeProviderSettingsSchema(
 );
 export type ClaudeSettings = typeof ClaudeSettings.Type;
 
+export const CopilotSettings = makeProviderSettingsSchema(
+  {
+    enabled: Schema.Boolean.pipe(
+      Schema.withDecodingDefault(Effect.succeed(false)),
+      Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+    ),
+    binaryPath: makeBinaryPathSetting("copilot").pipe(
+      Schema.annotateKey({
+        title: "Command",
+        description: "Copilot CLI command or full path. Sign in with the CLI on this environment.",
+        providerSettingsForm: { placeholder: "copilot", clearWhenEmpty: "omit" },
+      }),
+    ),
+    customModels: Schema.Array(Schema.String).pipe(
+      Schema.withDecodingDefault(Effect.succeed([])),
+      Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+    ),
+  },
+  {
+    order: ["binaryPath"],
+  },
+);
+export type CopilotSettings = typeof CopilotSettings.Type;
+
 export const CursorSettings = makeProviderSettingsSchema(
   {
     enabled: Schema.Boolean.pipe(
@@ -1100,6 +1124,7 @@ export const ServerSettings = Schema.Struct({
   providers: Schema.Struct({
     codex: CodexSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
     claudeAgent: ClaudeSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+    githubCopilot: CopilotSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
     cursor: CursorSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
     grok: GrokSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   }).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
@@ -1304,6 +1329,13 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Struct({
       codex: Schema.optionalKey(CodexSettingsPatch),
       claudeAgent: Schema.optionalKey(ClaudeSettingsPatch),
+      githubCopilot: Schema.optionalKey(
+        Schema.Struct({
+          enabled: Schema.optionalKey(Schema.Boolean),
+          binaryPath: Schema.optionalKey(TrimmedString),
+          customModels: Schema.optionalKey(Schema.Array(Schema.String)),
+        }),
+      ),
     }),
   ),
   // Whole-map replacement for the new instance config. Patching individual
@@ -1408,6 +1440,7 @@ export const resolveProviderInstanceEnabled = (
     typeof instance.config.enabled === "boolean"
       ? instance.config.enabled
       : undefined;
+  if (instance.driver === "githubCopilot") return instance.enabled ?? configEnabled ?? false;
   return (
     instance.enabled !== false &&
     configEnabled !== false &&

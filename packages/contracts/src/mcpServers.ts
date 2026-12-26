@@ -85,7 +85,7 @@ export type McpHttpTransport = typeof McpHttpTransport.Type;
 export const McpServerTransport = Schema.Union([McpStdioTransport, McpHttpTransport]);
 export type McpServerTransport = typeof McpServerTransport.Type;
 
-export const McpServerProvider = Schema.Literals(["codex", "claudeAgent"]);
+export const McpServerProvider = Schema.Literals(["codex", "claudeAgent", "githubCopilot"]);
 export type McpServerProvider = typeof McpServerProvider.Type;
 export const DEFAULT_MCP_SERVER_PROVIDERS: ReadonlyArray<McpServerProvider> = [
   "codex",

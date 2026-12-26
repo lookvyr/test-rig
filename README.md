@@ -10,10 +10,11 @@ Test Rig runs coding tools that are already installed and authenticated on your 
 
 Test Rig supports three coding tools:
 
-| Provider    | Install                                               |
-| ----------- | ----------------------------------------------------- |
-| Codex       | [Codex CLI](https://developers.openai.com/codex/cli)  |
-| Claude Code | [Claude Code](https://claude.com/product/claude-code) |
+| Provider       | Install                                                                         |
+| -------------- | ------------------------------------------------------------------------------- |
+| Codex          | [Codex CLI](https://developers.openai.com/codex/cli)                            |
+| Claude Code    | [Claude Code](https://claude.com/product/claude-code)                           |
+| GitHub Copilot | [Copilot CLI](./docs/user/providers-copilot.md) (optional, disabled by default) |
 
 ## Build from source
 
@@ -56,7 +57,7 @@ Useful references:
 - [Install and first run](./docs/user/install.md)
 - [Permission modes](./docs/user/permission-modes.md)
 - [Source control integrations](./docs/user/source-control.md)
-- Provider setup for [Codex](./docs/user/providers-codex.md) and [Claude Code](./docs/user/providers-claude.md)
+- Provider setup for [Codex](./docs/user/providers-codex.md), [Claude Code](./docs/user/providers-claude.md), and [GitHub Copilot](./docs/user/providers-copilot.md)
 - [Architecture overview](./docs/internals/overview.md)
 
 ## Upstream and license

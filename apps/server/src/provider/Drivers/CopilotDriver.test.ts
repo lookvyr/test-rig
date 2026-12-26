@@ -1,0 +1,371 @@
+import { describe, it, assert } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { DateTime, Effect, Layer, Stream, Schema, Queue } from "effect";
+import {
+  ThreadId,
+  EnvironmentId,
+  ProviderInstanceId,
+  ProviderSessionId,
+  MessageId,
+  NodeId,
+  RunAttemptId,
+  RunId,
+  ProjectId,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2ProviderThread,
+} from "@t3tools/contracts";
+import { setMcpProviderSession, clearMcpProviderSession } from "../../mcp/McpProviderSession.ts";
+import { listMcpRuntimeStatuses, reconnectMcpServer } from "../../mcp/ProviderMcpRuntime.ts";
+import { ServerConfig } from "../../config.ts";
+import { BackgroundPolicy } from "../../background/BackgroundPolicy.ts";
+import * as Ports from "../../preview/PortScanner.ts";
+import * as Settings from "../../serverSettings.ts";
+import { ProviderAdapterV2Event } from "../../orchestration-v2/ProviderAdapter.ts";
+import { CopilotDriver } from "./CopilotDriver.ts";
+import { copilotInstanceEnvironment } from "../../orchestration-v2/Adapters/copilot/sdk.ts";
+import { HostProcessEnvironment } from "@t3tools/shared/hostProcess";
+
+const services = Layer.mergeAll(
+  ServerConfig.layerTest(process.cwd(), { prefix: "copilot-test-" }),
+  Ports.layerTest,
+  Settings.layerTest(),
+  Layer.mock(BackgroundPolicy)({ shouldRunScopeWork: () => Effect.succeed(false) }),
+).pipe(Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)));
+const binaryPath = new URL("../testFixtures/copilot.mjs", import.meta.url).pathname;
+const instanceId = ProviderInstanceId.make("githubCopilot");
+const threadId = ThreadId.make("copilot-test");
+const modelSelection = { instanceId, model: "auto" };
+const runtimePolicy = {
+  runtimeMode: "auto",
+  interactionMode: "default",
+  cwd: process.cwd(),
+} as const;
+const openInput = {
+  threadId,
+  modelSelection,
+  runtimePolicy,
+  providerSessionId: ProviderSessionId.make("session"),
+};
+const create = (enabled = true, command = binaryPath, auth = true, catalog = "") =>
+  CopilotDriver.create({
+    instanceId,
+    displayName: undefined,
+    environment: [
+      { sensitive: false, name: "FIXTURE_AUTH", value: auth ? "on" : "off" },
+      { sensitive: false, name: "FIXTURE_CATALOG", value: catalog },
+    ],
+    enabled,
+    config: { ...CopilotDriver.defaultConfig(), binaryPath: command, enabled },
+  });
+function makeAppThread(input: {
+  readonly threadId: ThreadId;
+  readonly providerThread: OrchestrationV2ProviderThread;
+  readonly now: DateTime.Utc;
+}): OrchestrationV2AppThread {
+  return {
+    createdBy: "user",
+    creationSource: "web",
+    id: input.threadId,
+    projectId: ProjectId.make(`project-${input.threadId}`),
+    title: "Copilot test",
+    providerInstanceId: instanceId,
+    modelSelection: modelSelection,
+    runtimeMode: "auto",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    activeProviderThreadId: input.providerThread.id,
+    lineage: {
+      parentThreadId: null,
+      relationshipToParent: null,
+      rootThreadId: input.threadId,
+    },
+    forkedFrom: null,
+    createdAt: input.now,
+    updatedAt: input.now,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    lastVisitedAt: null,
+    deletedAt: null,
+  };
+}
+const decodeEvent = Schema.decodeUnknownSync(ProviderAdapterV2Event);
+const setup = Effect.gen(function* () {
+  const instance = yield* create();
+  const adapter = instance.orchestrationAdapter!;
+  const session = yield* adapter.openSession(openInput);
+  const providerThread = yield* session.ensureThread(openInput);
+  const queue = yield* Queue.unbounded<ProviderAdapterV2Event>();
+  yield* session.events.pipe(
+    Stream.runForEach((event) => Queue.offer(queue, event)),
+    Effect.orDie,
+    Effect.forkScoped,
+  );
+  const seen: ProviderAdapterV2Event[] = [];
+  const until = Effect.fnUntraced(function* <T extends ProviderAdapterV2Event["type"]>(type: T) {
+    while (true) {
+      const event = yield* Queue.take(queue);
+      decodeEvent(event);
+      seen.push(event);
+      if (event.type === type) return event as Extract<ProviderAdapterV2Event, { type: T }>;
+    }
+  });
+  const message = (text: string) => ({
+    messageId: MessageId.make(text),
+    attachments: [],
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+    text,
+  });
+  const turn = {
+    ...openInput,
+    providerThread,
+    runId: RunId.make("run"),
+    runOrdinal: 1,
+    providerTurnOrdinal: 1,
+    attemptId: RunAttemptId.make("attempt"),
+    rootNodeId: NodeId.make("node"),
+    appThread: makeAppThread({ threadId, providerThread, now: yield* DateTime.now }),
+  };
+  const start = (text: string) => session.startTurn({ ...turn, message: message(text) });
+  return { instance, adapter, session, providerThread, turn, start, message, until, seen };
+});
+describe("Copilot driver", () => {
+  it.effect("keeps inherited GitHub credentials out of the CLI environment", () =>
+    Effect.gen(function* () {
+      const env = yield* copilotInstanceEnvironment([
+        { sensitive: false, name: "COPILOT_HOME", value: "/isolated" },
+      ]).pipe(
+        Effect.provideService(HostProcessEnvironment, {
+          GH_TOKEN: "a",
+          GITHUB_TOKEN: "b",
+          COPILOT_GITHUB_TOKEN: "c",
+          HOME: "/home",
+        }),
+      );
+      assert.deepEqual(env, { HOME: "/home", COPILOT_HOME: "/isolated" });
+    }),
+  );
+  it.layer(services)((it) => {
+    it.effect("supports Free's Auto-only catalog only when the default tier is enabled", () =>
+      Effect.gen(function* () {
+        const free = yield* create(true, binaryPath, true, "free");
+        const snapshot = yield* free.snapshot.refresh;
+        assert.equal(snapshot.status, "ready", snapshot.message);
+        assert.deepEqual(
+          snapshot.models.map((model) => model.slug),
+          ["auto"],
+        );
+        assert.isTrue(snapshot.models[0]?.isDefault);
+        const blocked = yield* create(true, binaryPath, true, "blocked");
+        assert.equal((yield* blocked.snapshot.refresh).status, "error");
+      }),
+    );
+    it.effect("fails closed when disabled and distinguishes missing CLI and signed out", () =>
+      Effect.gen(function* () {
+        const disabled = yield* create(false);
+        assert.equal((yield* disabled.snapshot.refresh).status, "disabled");
+        assert.isTrue(
+          yield* Effect.isFailure(disabled.orchestrationAdapter!.openSession(openInput)),
+        );
+        const missing = yield* create(true, "/not-a-copilot-install/copilot");
+        const status = yield* missing.snapshot.refresh;
+        assert.isFalse(status.installed);
+        assert.match(status.message ?? "", /not found/);
+        const signedOut = yield* create(true, binaryPath, false);
+        assert.equal((yield* signedOut.snapshot.refresh).auth.status, "unauthenticated");
+      }),
+    );
+    it.effect(
+      "uses the native SDK, filters managed models, streams tool calls, resumes and forks",
+      () =>
+        Effect.gen(function* () {
+          const { instance, session, adapter, providerThread, start, until, seen } = yield* setup;
+          const snapshot = yield* instance.snapshot.refresh;
+          assert.equal(snapshot.status, "ready", snapshot.message);
+          assert.deepEqual(
+            snapshot.models.map((m) => m.slug),
+            ["auto", "fixture"],
+          );
+          yield* start("hello");
+          assert.equal((yield* until("turn.terminal")).status, "completed");
+          assert.isTrue(
+            seen.some(
+              (e) =>
+                e.type === "turn_item.updated" &&
+                e.turnItem.type === "command_execution" &&
+                e.turnItem.exitCode === 0,
+            ),
+          );
+          assert.isTrue(seen.some((e) => e.type === "message.updated" && e.message.streaming));
+          assert.isTrue(
+            seen.some(
+              (e) =>
+                e.type === "message.updated" && e.message.text === "Hello from the local fixture",
+            ),
+          );
+          const fork = yield* session.forkThread({
+            sourceProviderThread: providerThread,
+            targetThreadId: ThreadId.make("fork"),
+          });
+          assert.notEqual(fork.nativeThreadRef?.nativeId, providerThread.nativeThreadRef?.nativeId);
+          yield* session.unloadThread!({ providerThread });
+          const next = yield* adapter.openSession({
+            ...openInput,
+            providerSessionId: ProviderSessionId.make("session-2"),
+          });
+          assert.equal((yield* next.resumeThread({ providerThread })).id, providerThread.id);
+        }),
+    );
+    it.effect("generates a structured title in a separate SDK session", () =>
+      Effect.gen(function* () {
+        const instance = yield* create();
+        const result = yield* instance.textGeneration.generateThreadTitle({
+          cwd: process.cwd(),
+          message: "Translate greeting.txt",
+          modelSelection,
+        });
+        assert.equal(result.title, "Translate the greeting");
+      }),
+    );
+    it.effect("routes HTTP tools through this thread's Test Rig MCP credential", () =>
+      Effect.gen(function* () {
+        yield* Effect.addFinalizer(() => Effect.sync(() => clearMcpProviderSession(threadId)));
+        setMcpProviderSession({
+          threadId,
+          providerSessionId: "mcp-session",
+          providerInstanceId: instanceId,
+          environmentId: EnvironmentId.make("local"),
+          endpoint: "http://localhost:4321/mcp",
+          authorizationHeader: "Bearer scoped",
+          browserToolsAvailable: false,
+          appMcpServers: [
+            {
+              name: "docs",
+              transport: {
+                type: "http",
+                url: "https://example.invalid/private",
+                headers: [{ name: "Token", value: "upstream-secret", sensitive: true }],
+              },
+            },
+          ],
+        });
+        const { session, providerThread, start, until, seen } = yield* setup;
+        yield* start("mcp");
+        yield* until("turn.terminal");
+        const outputs = seen.flatMap((e) => (e.type === "message.updated" ? [e.message.text] : []));
+        const output = outputs.at(-1) ?? "";
+        assert.include(output, "test_rig");
+        assert.include(output, "http://localhost:4321/mcp/app/docs");
+        assert.include(output, "Bearer scoped");
+        assert.notInclude(output, "upstream-secret");
+        assert.notInclude(output, "example.invalid");
+        assert.include(output, '"timeout":3900000');
+        const statuses = yield* listMcpRuntimeStatuses({ serverName: "docs" });
+        assert.equal(statuses[0]?.state, "connected");
+        assert.equal(statuses[0]?.provider, "githubCopilot");
+        yield* reconnectMcpServer({ threadId, serverName: "docs" });
+        yield* session.unloadThread!({ providerThread });
+        assert.deepEqual(yield* listMcpRuntimeStatuses({ serverName: "docs" }), []);
+      }),
+    );
+    it.effect(
+      "tracks and cancels a native background shell and marks only this thread's task awaited",
+      () =>
+        Effect.gen(function* () {
+          const { session, providerThread, start, until, seen } = yield* setup;
+          yield* start("background");
+          yield* until("turn.terminal");
+          if (
+            !seen.some(
+              (e) =>
+                e.type === "provider_thread.updated" &&
+                e.providerThread.pendingBackgroundTasks?.length,
+            )
+          )
+            while (
+              !(yield* until("provider_thread.updated")).providerThread.pendingBackgroundTasks
+                ?.length
+            )
+              continue;
+          assert.isTrue(yield* session.hasPendingBackgroundWorkForThread!(providerThread));
+          const result = yield* session.awaitBackgroundTasks!({
+            providerThread,
+            taskIds: ["unknown", "shell-1"],
+            awaited: true,
+            needsUserAction: true,
+          });
+          assert.deepEqual(result.matched, ["shell-1"]);
+          const task = (yield* until("provider_thread.updated")).providerThread
+            .pendingBackgroundTasks?.[0];
+          assert.isTrue(task?.awaited);
+          assert.isTrue(task?.needsUserAction);
+          yield* session.stopTask!({ providerThread, taskId: "shell-1" });
+          assert.deepEqual(
+            (yield* until("provider_thread.updated")).providerThread.pendingBackgroundTasks,
+            [],
+          );
+          assert.isFalse(yield* session.hasPendingBackgroundWorkForThread!(providerThread));
+        }),
+    );
+    it.effect.each(["ask", "edit", "launch"])("answers a live %s request", (text) =>
+      Effect.gen(function* () {
+        const { session, start, until, seen } = yield* setup;
+        yield* start(text);
+        const { runtimeRequest } = yield* until("runtime_request.updated");
+        assert.equal(runtimeRequest.status, "pending");
+        yield* session.respondToRuntimeRequest({
+          requestId: runtimeRequest.id,
+          ...(text === "ask" ? { answers: { answer: "Blue" } } : { decision: "decline" as const }),
+        });
+        assert.equal((yield* until("turn.terminal")).status, "completed");
+        assert.isTrue(
+          seen.some(
+            (e) =>
+              e.type === "message.updated" &&
+              e.message.text.includes(text === "ask" ? "Blue" : "reject"),
+          ),
+        );
+      }),
+    );
+    it.effect("publishes the final shell roster to the session after Stop ends run ingestion", () =>
+      Effect.gen(function* () {
+        const { session, turn, start, until } = yield* setup;
+        yield* start("background-hold");
+        const { providerTurn } = yield* until("provider_turn.updated");
+        while (
+          !(yield* until("provider_thread.updated")).providerThread.pendingBackgroundTasks?.length
+        )
+          continue;
+        yield* session.interruptTurn({
+          ...turn,
+          providerTurnId: providerTurn.id,
+          requestRuntimeRestart: true,
+        });
+        assert.equal((yield* until("turn.terminal")).status, "interrupted");
+        const cleared = yield* until("provider_thread.updated");
+        assert.isTrue(cleared.sessionScoped);
+        assert.deepEqual(cleared.providerThread.pendingBackgroundTasks, []);
+      }),
+    );
+    it.effect.each(["steer", "stop"])("handles %s during a running turn", (action) =>
+      Effect.gen(function* () {
+        const { session, turn, message, start, until, seen } = yield* setup;
+        yield* start("hold");
+        const { providerTurn } = yield* until("provider_turn.updated");
+        const input = { ...turn, providerTurnId: providerTurn.id };
+        if (action === "steer")
+          yield* session.steerTurn({ ...input, message: message("continue") });
+        else yield* session.interruptTurn({ ...input, requestRuntimeRestart: true });
+        assert.equal(
+          (yield* until("turn.terminal")).status,
+          action === "steer" ? "completed" : "interrupted",
+        );
+        if (action === "steer")
+          assert.isTrue(seen.some((e) => e.type === "steer.updated" && e.status === "read"));
+      }),
+    );
+  });
+});

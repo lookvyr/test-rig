@@ -483,6 +483,8 @@ export const WsServerGetProviderWorkspaceCatalogRpc = Rpc.make(
     payload: Schema.Struct({
       instanceId: ProviderInstanceId,
       cwd: Schema.String,
+      // Account-scoped workspace models expire when the CLI reports a new catalog.
+      providerCheckedAt: Schema.optionalKey(Schema.String),
       // The read-only composer's query key includes the visible selection.
       // Provider sessions resolve the persisted thread independently.
       skillOverrides: ThreadToolOverrides.fields.skills,

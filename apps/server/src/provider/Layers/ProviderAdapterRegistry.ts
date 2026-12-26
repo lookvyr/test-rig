@@ -36,7 +36,7 @@ const makeProviderAdapterRegistry = Effect.fn("makeProviderAdapterRegistry")(fun
   const getByInstance: ProviderAdapterRegistryShape["getByInstance"] = (instanceId) =>
     registry.getInstance(instanceId).pipe(
       Effect.flatMap((instance) =>
-        instance === undefined
+        instance?.adapter === undefined
           ? Effect.fail(
               new ProviderUnsupportedError({
                 provider: instanceId,
@@ -49,7 +49,7 @@ const makeProviderAdapterRegistry = Effect.fn("makeProviderAdapterRegistry")(fun
   const getInstanceInfo: ProviderAdapterRegistryShape["getInstanceInfo"] = (instanceId) =>
     registry.getInstance(instanceId).pipe(
       Effect.flatMap((instance) =>
-        instance === undefined
+        instance?.adapter === undefined
           ? Effect.fail(
               new ProviderUnsupportedError({
                 provider: instanceId,
@@ -68,7 +68,9 @@ const makeProviderAdapterRegistry = Effect.fn("makeProviderAdapterRegistry")(fun
 
   const listInstances: ProviderAdapterRegistryShape["listInstances"] = () =>
     registry.listInstances.pipe(
-      Effect.map((instances) => instances.map((instance) => instance.instanceId)),
+      Effect.map((instances) =>
+        instances.filter((instance) => instance.adapter).map((instance) => instance.instanceId),
+      ),
     );
 
   const listProviders: ProviderAdapterRegistryShape["listProviders"] = () =>
@@ -76,6 +78,7 @@ const makeProviderAdapterRegistry = Effect.fn("makeProviderAdapterRegistry")(fun
       Effect.map((instances) => {
         const kinds = new Set<ProviderDriverKind>();
         for (const instance of instances) {
+          if (!instance.adapter) continue;
           const defaultId = defaultInstanceIdForDriver(instance.driverKind);
           if (instance.instanceId === defaultId) {
             // Only the default-instance rows show up through the legacy

@@ -45,6 +45,7 @@ import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "./IdAllocator.ts";
 import type {
   ProviderAdapterV2Event,
+  ProviderAdapterV2EventSubscription,
   ProviderAdapterV2RuntimePolicy,
   ProviderAdapterV2SessionRuntime,
   ProviderAdapterV2TurnMessage,
@@ -175,6 +176,11 @@ type RunOwnedSubagentTerminalStatus = Extract<
 
 function isOpenExecutionNodeStatus(status: OrchestrationV2ExecutionNode["status"]): boolean {
   return status === "pending" || status === "running" || status === "waiting";
+}
+
+// An interrupt used to steer can leave native background agents running.
+function childTurnsContinue(terminal: ProviderTerminalEvent): boolean {
+  return terminal.status !== "failed" && terminal.childTurnsContinue === true;
 }
 
 function isRunOwnedSubagentTerminalStatus(
@@ -686,7 +692,9 @@ export const layer: Layer.Layer<
           open.childTurnItems.size > 0 ||
           open.nodes.size > 0;
         const cascadedSubagentEvents =
-          isRunOwnedSubagentTerminalStatus(input.terminal.status) && hasOpenSubagentProjection
+          isRunOwnedSubagentTerminalStatus(input.terminal.status) &&
+          !childTurnsContinue(input.terminal) &&
+          hasOpenSubagentProjection
             ? yield* cascadeTerminalizeRunOwnedSubagents({
                 run: input.run,
                 open,
@@ -1043,10 +1051,11 @@ export const layer: Layer.Layer<
             attemptId: input.attempt.id,
             providerThreadId: input.providerThread.id,
           };
-          const eventSubscription =
-            input.session.subscribeEvents === undefined
-              ? { events: input.session.events, close: Effect.void }
-              : yield* input.session.subscribeEvents;
+          const eventSubscription: ProviderAdapterV2EventSubscription = yield* (
+            input.session.subscribeRunEvents?.(input.providerThread.id, input.run.ordinal) ??
+              input.session.subscribeEvents ??
+              Effect.succeed({ events: input.session.events, close: Effect.void })
+          );
           const inheritedBackgroundTurnItems = yield* (
             input.loadInheritedBackgroundTurnItems?.() ?? Effect.succeed([])
           ).pipe(
@@ -1124,10 +1133,14 @@ export const layer: Layer.Layer<
                   (cause) => new RunExecutionIngestError({ runId: input.run.id, cause }),
                 ),
               );
-              if (isRunOwnedSubagentTerminalStatus(terminal.status)) {
+              if (
+                isRunOwnedSubagentTerminalStatus(terminal.status) &&
+                !childTurnsContinue(terminal)
+              ) {
                 yield* Ref.set(openRunOwnedSubagents, emptyOpenRunOwnedSubagentProjection());
               }
               yield* Ref.set(rootRunFinalized, true);
+              if (eventSubscription.rootFinalized) yield* eventSubscription.rootFinalized;
             });
           const trackChildLifecycle = (event: ProviderAdapterV2Event, deliverable: boolean) =>
             Effect.gen(function* () {
@@ -1256,8 +1269,12 @@ export const layer: Layer.Layer<
               return false;
             }
             const terminal = yield* Ref.get(terminalEvent);
-            // Non-completed terminals drop background tracking immediately.
-            if (terminal !== null && terminal.status !== "completed") {
+            // Keep tracking on an interrupt only when the provider kept child turns alive.
+            if (
+              terminal !== null &&
+              terminal.status !== "completed" &&
+              !childTurnsContinue(terminal)
+            ) {
               return true;
             }
             const childProviderTurns = yield* Ref.get(activeChildProviderTurns);
@@ -1271,7 +1288,7 @@ export const layer: Layer.Layer<
             // Keep ingesting past root settlement while background-capable
             // items owned by this run (or an owned child thread) are still
             // non-terminal, so their late completion events reach the
-            // projection (stuck-spinner fix). Only for completed runs:
+            // projection (stuck-spinner fix). By default,
             // interrupted/failed turns intentionally drop background tracking
             // rather than pinning the stream open. Newly owned items depend on
             // adapters emitting a non-terminal event before the root terminal.
@@ -1299,7 +1316,9 @@ export const layer: Layer.Layer<
             const latestProviderThreadSnapshot = yield* Ref.get(latestProviderThread);
             if (input.session.hasPendingBackgroundWorkForThread !== undefined) {
               const hasPendingWork = yield* input.session
-                .hasPendingBackgroundWorkForThread(latestProviderThreadSnapshot)
+                .hasPendingBackgroundWorkForThread(latestProviderThreadSnapshot, {
+                  forRunIngestion: true,
+                })
                 .pipe(Effect.catchCause(() => Effect.succeed(false)));
               if (hasPendingWork) {
                 return false;
@@ -1314,7 +1333,12 @@ export const layer: Layer.Layer<
           const agentTurnsSettled = Effect.gen(function* () {
             if (!(yield* Ref.get(rootTerminalSeen))) return false;
             const terminal = yield* Ref.get(terminalEvent);
-            if (terminal !== null && terminal.status !== "completed") return true;
+            if (
+              terminal !== null &&
+              terminal.status !== "completed" &&
+              !childTurnsContinue(terminal)
+            )
+              return true;
             if ((yield* Ref.get(activeChildProviderTurns)).size > 0) return false;
             return (yield* Ref.get(activeChildSubagents)).size === 0;
           });

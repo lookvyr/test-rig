@@ -80,7 +80,8 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
 
 export function providerTextColorClassName(driverKind: ProviderDriverKind): string | undefined {
   return {
+    githubCopilot: "text-[#0F0F0F] dark:text-[#F5F5F5]",
     codex: "text-[#0F0F0F] dark:text-[#F5F5F5]",
     claudeAgent: "text-[#C15F3C] dark:text-[#D97757]",
-  }[driverKind as "codex" | "claudeAgent"];
+  }[driverKind as "codex" | "claudeAgent" | "githubCopilot"];
 }

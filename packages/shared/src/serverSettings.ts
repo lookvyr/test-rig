@@ -8,6 +8,7 @@ import {
   type ProjectSettingsOverrides,
   type ProjectScopedServerSettingKey,
   type ProviderDriverKind,
+  resolveProviderInstanceEnabled,
   type ServerProvider,
   ServerSettings,
   type ServerSettingsPatch,
@@ -35,7 +36,12 @@ export function isModelSelectionProviderEnabled(
 ): boolean {
   const instanceConfig = settings.providerInstances[selection.instanceId];
   if (instanceConfig !== undefined) {
-    return instanceConfig.enabled ?? true;
+    return (
+      instanceConfig.enabled ??
+      (instanceConfig.driver === "githubCopilot"
+        ? resolveProviderInstanceEnabled(instanceConfig)
+        : true)
+    );
   }
 
   return (

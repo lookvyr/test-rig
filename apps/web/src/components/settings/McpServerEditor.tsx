@@ -486,7 +486,11 @@ export function McpServerEditor({
                 className="flex min-h-11 items-center gap-3 px-3 py-2 text-sm sm:px-4"
               >
                 <span className="w-16 shrink-0">
-                  {status.provider === "claudeAgent" ? "Claude" : "Codex"}
+                  {status.provider === "claudeAgent"
+                    ? "Claude"
+                    : status.provider === "githubCopilot"
+                      ? "GitHub Copilot"
+                      : "Codex"}
                 </span>
                 <SessionTitle environmentId={environmentId} threadId={status.threadId} />
                 <span className="ml-auto shrink-0 text-muted-foreground">

@@ -151,7 +151,19 @@ function getSelectedTraits(
     ? getProviderOptionCurrentLabel(agentDescriptor)
     : null;
 
+  // Copilot can discover the account's effort options before the workspace's agents.
+  const pendingAgent =
+    provider === "githubCopilot" && !agentDescriptor
+      ? modelOptions?.find((option) => option.id === "agent")
+      : undefined;
+  const changedOptions = (id: string, value: string | boolean) => {
+    const next = buildProviderOptionSelectionsFromDescriptors(
+      replaceDescriptorCurrentValue(descriptors, id, value),
+    );
+    return pendingAgent ? [...(next ?? []), pendingAgent] : next;
+  };
   return {
+    changedOptions,
     caps,
     descriptors,
     selectDescriptors,
@@ -227,9 +239,7 @@ function getTraitSelectChange(
       isPrimary && selected.ultrathinkPromptControlled
         ? prompt.replace(/^Ultrathink:\s*/i, "")
         : prompt,
-    modelOptions: buildProviderOptionSelectionsFromDescriptors(
-      replaceDescriptorCurrentValue(selected.descriptors, descriptor.id, value),
-    ),
+    modelOptions: selected.changedOptions(descriptor.id, value),
   };
 }
 
@@ -384,11 +394,7 @@ export function useTraitsSelection({
     if ("modelOptions" in change) updateModelOptions(change.modelOptions);
   };
   const changeBoolean = (descriptorId: string, value: boolean) => {
-    updateModelOptions(
-      buildProviderOptionSelectionsFromDescriptors(
-        replaceDescriptorCurrentValue(selected.descriptors, descriptorId, value),
-      ),
-    );
+    updateModelOptions(selected.changedOptions(descriptorId, value));
   };
   return { selected, selectValue, changeSelect, changeBoolean };
 }

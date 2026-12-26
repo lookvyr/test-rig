@@ -95,6 +95,26 @@ describe("makeTextGenerationFromRegistry", () => {
     }),
   );
 
+  it.effect("never sends a thread title prompt to a disabled provider", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("codex");
+      const disabled = {
+        ...makeStubInstance(instanceId, makeStubTextGeneration({})),
+        enabled: false,
+      };
+      const generation = TextGeneration.makeTextGenerationFromRegistry(
+        makeStubRegistry([disabled]),
+      );
+      const error = yield* generation
+        .generateThreadTitle({
+          cwd: process.cwd(),
+          message: "synthetic",
+          modelSelection: createModelSelection(instanceId, "default"),
+        })
+        .pipe(Effect.flip);
+      expect(error.detail).toContain("disabled");
+    }),
+  );
   it.effect("rejects excluded provider ids before text generation can run", () =>
     Effect.gen(function* () {
       const tg = TextGeneration.makeTextGenerationFromRegistry(makeStubRegistry([]));

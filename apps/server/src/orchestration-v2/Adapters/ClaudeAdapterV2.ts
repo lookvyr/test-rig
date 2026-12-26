@@ -157,6 +157,8 @@ import {
   appMcpProviderServers,
   appMcpRuntimeName,
   claudeAppMcpConfig,
+  READ_ONLY_T3_MCP_TOOLS,
+  T3_MCP_TOOL_TIMEOUT_MS,
 } from "../../mcp/AppMcpConfig.ts";
 import {
   registerProviderMcpRuntime,
@@ -1158,45 +1160,10 @@ export function makeClaudeQueryOptions(input: {
 
 export const CLAUDE_T3_MCP_TOOL_WILDCARD = "mcp__test_rig__*";
 
-// ClaudeAdapterV2.test.ts cross-checks these pre-approvals against the
-// orchestration toolkits. Browser interactions always keep their own review.
-export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
-  "mcp__test_rig__t3_theme_read",
-  "mcp__test_rig__t3_submit_output",
-  "mcp__test_rig__send_to_user",
-  "mcp__test_rig__t3_mcp_servers_read",
-  "mcp__test_rig__pull_request_list",
-  "mcp__test_rig__pull_request_read",
-  "mcp__test_rig__ci_logs",
-  "mcp__test_rig__read_pull_request_guide",
-  "mcp__test_rig__list_issues",
-  "mcp__test_rig__read_issue",
-  "mcp__test_rig__list_thread_issues",
-  "mcp__test_rig__list_thread_pull_requests",
-  "mcp__test_rig__html_preview",
-  "mcp__test_rig__html_render",
-  "mcp__test_rig__orchestrator_capabilities",
-  "mcp__test_rig__list_scheduled_tasks",
-  "mcp__test_rig__t3_thread_list",
-  "mcp__test_rig__t3_thread_read",
-  "mcp__test_rig__task_status",
-  "mcp__test_rig__t3_thread_wait",
-  "mcp__test_rig__t3_background_wait",
-  "mcp__test_rig__t3_worktree_status",
-  "mcp__test_rig__t3_worktree_list",
-  "mcp__test_rig__t3_project_list",
-  "mcp__test_rig__t3_project_read",
-  "mcp__test_rig__t3_thread_search",
-  "mcp__test_rig__t3_preview_list",
-  "mcp__test_rig__t3_environment_read",
-];
-
-// Claude Code aborts an HTTP MCP call after 60 s ("The operation timed out.")
-// unless the server config sets `timeout`. Task and thread waits end within
-// 45 s, but request_secret waits for the user to answer its card for up to an
-// hour (MAX_SECRET_REQUEST_TIMEOUT_MS in OrchestratorMcpService), so the budget
-// sits just above that and the server's own timeout is what ends a long call.
-export const CLAUDE_T3_MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1_000;
+export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS = READ_ONLY_T3_MCP_TOOLS.map(
+  (name) => `mcp__test_rig__${name}`,
+);
+export const CLAUDE_T3_MCP_TOOL_TIMEOUT_MS = T3_MCP_TOOL_TIMEOUT_MS;
 
 // The SDK's `allowedTools` only pre-approves tool calls; availability is the
 // separate `tools` option. Attaching the test_rig MCP server therefore always

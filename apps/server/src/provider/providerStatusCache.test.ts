@@ -43,6 +43,18 @@ const makeProvider = (
 });
 
 it.layer(NodeServices.layer)("providerStatusCache", (it) => {
+  it("waits for fresh Copilot account permissions after restart", () => {
+    const driver = ProviderDriverKind.make("githubCopilot");
+    const fallbackProvider = makeProvider(driver, {
+      status: "warning",
+      auth: { status: "unknown" },
+    });
+    assert.strictEqual(
+      hydrateCachedProvider({ fallbackProvider, cachedProvider: makeProvider(driver) }),
+      fallbackProvider,
+    );
+  });
+
   it.effect("logs structural diagnostics without retaining invalid cache contents", () => {
     const messages: Array<unknown> = [];
     const logger = Logger.make<unknown, void>((options) => {

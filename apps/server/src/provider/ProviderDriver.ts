@@ -72,7 +72,8 @@ export interface ProviderInstance {
   readonly snapshot: ServerProviderShape;
   /** Read the selected workspace without publishing or changing instance health. */
   readonly getWorkspaceCatalog?: (cwd: string) => Effect.Effect<ServerProviderWorkspaceCatalog>;
-  readonly adapter: ProviderAdapterShape<ProviderAdapterError>;
+  /** Only providers with a legacy engine participate in the V1 registry. */
+  readonly adapter?: ProviderAdapterShape<ProviderAdapterError> | undefined;
   /** Isolated V2 native engine; legacy consumers retain their own event stream. */
   readonly orchestrationAdapter?: import("../orchestration-v2/ProviderAdapter.ts").ProviderAdapterV2Shape;
   readonly textGeneration: TextGeneration.TextGeneration["Service"];

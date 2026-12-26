@@ -599,6 +599,17 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest()))(
         assert.deepStrictEqual(mergeProviderSnapshot(previousProvider, refreshedProvider).models, [
           ...previousProvider.models,
         ]);
+        const copilot = {
+          driver: ProviderDriverKind.make("githubCopilot"),
+          instanceId: ProviderInstanceId.make("githubCopilot"),
+        };
+        assert.deepStrictEqual(
+          mergeProviderSnapshot(
+            { ...previousProvider, ...copilot },
+            { ...refreshedProvider, ...copilot },
+          ).models,
+          [],
+        );
       });
 
       it("fills missing capabilities from the previous provider snapshot", () => {
@@ -1510,7 +1521,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest()))(
             assert.deepStrictEqual(providers.map((provider) => provider.instanceId).toSorted(), [
               "claudeAgent",
               "codex",
+              "githubCopilot",
             ]);
+            assert.strictEqual(
+              providers.find((provider) => provider.driver === "githubCopilot")?.status,
+              "disabled",
+            );
             assert.deepStrictEqual(spawnedCommands, []);
           }).pipe(Effect.provide(runtimeServices));
         }),

@@ -2516,7 +2516,9 @@ const make = Effect.gen(function* () {
               (provider) =>
                 provider.enabled &&
                 orchestrationCapableInstanceIds.has(provider.instanceId) &&
-                (provider.driver === "codex" || provider.driver === "claudeAgent"),
+                (provider.driver === "codex" ||
+                  provider.driver === "claudeAgent" ||
+                  provider.driver === "githubCopilot"),
             ),
             (provider) => providerRegistry.refreshInstance(provider.instanceId),
             { concurrency: 2, discard: true },

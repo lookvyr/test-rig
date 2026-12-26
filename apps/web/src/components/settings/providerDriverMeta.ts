@@ -1,6 +1,11 @@
-import { ClaudeSettings, CodexSettings, ProviderDriverKind } from "@t3tools/contracts";
+import {
+  CopilotSettings,
+  ClaudeSettings,
+  CodexSettings,
+  ProviderDriverKind,
+} from "@t3tools/contracts";
 import type * as Schema from "effect/Schema";
-import { ClaudeAI, type Icon, OpenAI } from "../Icons";
+import { CopilotIcon, ClaudeAI, type Icon, OpenAI } from "../Icons";
 
 type ProviderSettingsSchema = {
   readonly fields: Readonly<Record<string, Schema.Top>>;
@@ -31,6 +36,12 @@ export const PROVIDER_CLIENT_DEFINITIONS: readonly ProviderClientDefinition[] = 
     label: "Claude",
     icon: ClaudeAI,
     settingsSchema: ClaudeSettings,
+  },
+  {
+    value: ProviderDriverKind.make("githubCopilot"),
+    label: "GitHub Copilot",
+    icon: CopilotIcon,
+    settingsSchema: CopilotSettings,
   },
 ];
 

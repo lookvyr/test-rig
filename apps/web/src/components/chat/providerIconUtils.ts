@@ -1,7 +1,8 @@
 import { ProviderDriverKind } from "@t3tools/contracts";
-import { ClaudeAI, Icon, OpenAI } from "../Icons";
+import { CopilotIcon, ClaudeAI, Icon, OpenAI } from "../Icons";
 
 export const PROVIDER_ICON_BY_PROVIDER: Partial<Record<ProviderDriverKind, Icon>> = {
+  [ProviderDriverKind.make("githubCopilot")]: CopilotIcon,
   [ProviderDriverKind.make("codex")]: OpenAI,
   [ProviderDriverKind.make("claudeAgent")]: ClaudeAI,
 };

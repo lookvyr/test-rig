@@ -75,6 +75,7 @@ const isSkillLibraryId = Schema.is(SkillLibraryId);
 const PROVIDER_LABELS: Record<SkillLibraryProvider, string> = {
   codex: "Codex",
   claudeAgent: "Claude",
+  githubCopilot: "GitHub Copilot",
 };
 const NEW_MCP_SERVER: McpServerConfig = {
   enabled: true,
@@ -276,7 +277,11 @@ function EnvironmentTools({
       )
     : undefined;
   const filterProvider =
-    search.provider === "codex" || search.provider === "claudeAgent" ? search.provider : null;
+    search.provider === "codex" ||
+    search.provider === "claudeAgent" ||
+    search.provider === "githubCopilot"
+      ? search.provider
+      : null;
   const httpBaseUrl = useEnvironmentHttpBaseUrl(environmentId);
   const primaryId = usePrimaryEnvironmentId();
   const primarySession = usePrimarySessionState();
@@ -801,7 +806,7 @@ function EnvironmentTools({
                     value={filterProvider ?? ""}
                     onValueChange={(value) => setSearch({ provider: String(value) })}
                   >
-                    {(["codex", "claudeAgent"] as const).map((provider) => (
+                    {(["codex", "claudeAgent", "githubCopilot"] as const).map((provider) => (
                       <MenuRadioItem key={provider} value={provider}>
                         {PROVIDER_LABELS[provider]}
                       </MenuRadioItem>
@@ -879,7 +884,7 @@ function EnvironmentTools({
           skills={skills}
           disabled={!canEdit}
         />
-        {filterProvider !== "claudeAgent" && (
+        {(filterProvider === null || filterProvider === "codex") && (
           <CodexToolApprovals
             approvals={settings?.codexMcpToolApprovals ?? []}
             projects={projects}

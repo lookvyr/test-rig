@@ -3,7 +3,7 @@
 ## Product definition
 
 Test Rig is a single-user, local-first desktop application that provides a UI
-over approved coding harnesses: Codex and Claude Code. It removes
+over approved coding harnesses: Codex, Claude Code, and optional GitHub Copilot. It removes
 unneeded cloud services and providers while retaining enough of T3 Code's local
 core to adopt, adapt, or learn from valuable upstream work selectively. Full
 upstream parity is not a goal.
@@ -48,13 +48,15 @@ Test Rig supports these executable providers:
 
 - Codex
 - Claude Code
+- GitHub Copilot (disabled by default, Microsoft SDK with a locally installed CLI)
 
 The local product also retains terminals, filesystem operations, Git workflows,
 GitHub hosting integration, worktrees and checkpoints, project scripts,
 permission-mode selection, browser and MCP integrations, local secrets, and
 resource diagnostics. GitHub is the only supported hosting integration and is
 enabled by default. GitLab, Azure DevOps, and Bitbucket integrations are excluded.
-Disabling GitHub must stop its discovery, authentication, enrichment, and operations.
+Disabling GitHub hosting must stop its discovery, authentication, enrichment, and operations.
+The Copilot harness and GitHub hosting have independent switches and authentication.
 Passive remote identity normalization and legacy link decoding remain to preserve
 generic Git behavior and readable stored history. This integration boundary does
 not restrict explicit generic Git operations against user-configured remotes.
@@ -180,15 +182,15 @@ Test Rig's identity is independent of T3 Code:
 Test Rig must ignore ambient `T3CODE_HOME` and must not fall back to T3 legacy
 paths. Its Electron profile, caches, logs, browser partitions, updater state,
 database, worktrees, and runtime directories are Test Rig-specific so both
-applications can run concurrently without collisions. Provider-owned Codex
-and Claude Code authentication homes remain intentionally shared.
+applications can run concurrently without collisions. Provider-owned Codex,
+Claude Code, and Copilot authentication homes remain intentionally shared.
 
 ## Decision log
 
 | Decision                             | Rationale                                                                                                                                                                                                                       |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Desktop-first and local-first        | The desktop workflow is the product; the web code is retained as its renderer and the authenticated loopback server owns the local core.                                                                                        |
-| Two approved providers               | Codex and Claude Code cover the intended harnesses without retaining unused executable integrations.                                                                                                                            |
+| Three approved providers             | Codex and Claude Code remain enabled by default. Copilot is opt-in and uses its native SDK.                                                                                                                                     |
 | Explicit source-control integrations | GitHub is the only supported hosting integration and is enabled by default. Other hosting integrations are removed. Generic Git, including automatic remote refresh, remains independent of hosting-provider integration state. |
 | Remove cloud product edges           | A personally owned tool used with company repositories must not make data egress to unapproved services accidentally enableable.                                                                                                |
 | Build and verify from source         | Local build, test, and desktop artifact commands remain; inherited CI and publication automation do not. Future automation will be purpose-built.                                                                               |
@@ -207,6 +209,8 @@ Use the smallest focused checks appropriate to a changed vertical slice:
       and fork from an earlier response.
 - [ ] Codex and Claude Code can each be selected and complete a
       representative local turn with their existing provider-owned authentication.
+- [ ] Copilot stays dormant until enabled. With a locally authenticated CLI it can
+      discover models, run, stop, resume, and fork independently of GitHub hosting.
 - [ ] OpenCode, Cursor, and Grok cannot be selected or executed through UI, RPC, persisted
       legacy configuration, or direct server requests; legacy data remains
       readable and fails closed.

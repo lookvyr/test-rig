@@ -1142,6 +1142,23 @@ export function deriveEffectiveComposerModelState(input: {
   projectModelSelection: ModelSelection | null | undefined;
   settings: UnifiedSettings;
 }): EffectiveComposerModelState {
+  // Copilot has no static catalog. While its account probe is pending or unavailable,
+  // keep this instance's selection without borrowing another provider's default.
+  const selectedId = input.selectedInstanceId ?? defaultInstanceIdForDriver(input.selectedProvider);
+  if (
+    input.selectedProvider === "githubCopilot" &&
+    !input.providers.find((provider) => provider.instanceId === selectedId)?.models.length
+  ) {
+    const saved = [
+      input.draft?.modelSelectionByProvider?.[selectedId],
+      input.threadModelSelection,
+      input.projectModelSelection,
+    ].find((selection) => selection?.instanceId === selectedId);
+    return {
+      selectedModel: saved?.model ?? DEFAULT_MODEL_BY_PROVIDER[input.selectedProvider] ?? "auto",
+      modelOptions: saved?.options ? { [selectedId]: saved.options } : null,
+    };
+  }
   const baseModelCandidate =
     input.threadModelSelection?.model ?? input.projectModelSelection?.model ?? null;
   const baseModel =

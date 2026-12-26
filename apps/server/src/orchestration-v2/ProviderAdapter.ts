@@ -104,6 +104,8 @@ export const ProviderAdapterV2Event = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("provider_thread.updated"),
+    // Roster changes after a terminal have no active run to persist them.
+    sessionScoped: Schema.optional(Schema.Literal(true)),
     driver: ProviderDriverKind,
     providerThread: OrchestrationV2ProviderThread,
   }),
@@ -112,6 +114,8 @@ export const ProviderAdapterV2Event = Schema.Union([
     driver: ProviderDriverKind,
     threadId: Schema.optional(ThreadId),
     providerTurn: OrchestrationV2ProviderTurn,
+    // A background agent can still be waiting for a live answer after the root turn ends.
+    retainedRuntimeRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   }),
   Schema.Struct({
     type: Schema.Literal("node.updated"),
@@ -154,17 +158,20 @@ export const ProviderAdapterV2Event = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("turn.terminal"),
+    retainedRuntimeRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
     driver: ProviderDriverKind,
     providerThreadId: ProviderThreadId,
     providerTurnId: ProviderTurnId,
     runOrdinal: PositiveInt,
     status: Schema.Literals(["completed", "interrupted", "cancelled"]),
     reason: Schema.optional(Schema.String),
+    childTurnsContinue: Schema.optional(Schema.Literal(true)),
     failure: Schema.Null,
     threadDisposition: Schema.Literals(["reusable", "broken"]),
   }),
   Schema.Struct({
     type: Schema.Literal("turn.terminal"),
+    retainedRuntimeRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
     driver: ProviderDriverKind,
     providerThreadId: ProviderThreadId,
     providerTurnId: ProviderTurnId,
@@ -519,6 +526,8 @@ export interface ProviderAdapterV2ForkThreadInput {
 }
 
 export interface ProviderAdapterV2EventSubscription {
+  /** Release session-level roster writes as soon as the root thread snapshot is durable. */
+  readonly rootFinalized?: Effect.Effect<void>;
   readonly events: Stream.Stream<ProviderAdapterV2Event, ProviderAdapterV2Error>;
   readonly close: Effect.Effect<void>;
 }
@@ -540,6 +549,10 @@ export interface ProviderAdapterV2SessionRuntime {
    * Adapter runtimes may omit this and expose only their single-consumer event stream.
    */
   readonly subscribeEvents?: Effect.Effect<ProviderAdapterV2EventSubscription>;
+  readonly subscribeRunEvents?: (
+    providerThreadId: ProviderThreadId,
+    runOrdinal: number,
+  ) => Effect.Effect<ProviderAdapterV2EventSubscription>;
   /**
    * Adapters whose native runtime can hold pending work outside an active
    * turn (for example Claude background tasks and their wake turns) report it
@@ -554,6 +567,7 @@ export interface ProviderAdapterV2SessionRuntime {
    */
   readonly hasPendingBackgroundWorkForThread?: (
     providerThread: OrchestrationV2ProviderThread,
+    probe?: { readonly forRunIngestion: true },
   ) => Effect.Effect<boolean>;
   /** Native background tasks end when this runtime closes; omit for a shared external server. */
   readonly backgroundTasksEndWithProcess?: true;

@@ -28,9 +28,13 @@ function fieldValue(key: string, value: unknown): string {
   if (
     key === "providers" &&
     Array.isArray(value) &&
-    value.every((id) => id === "codex" || id === "claudeAgent")
+    value.every((id) => id === "codex" || id === "claudeAgent" || id === "githubCopilot")
   ) {
-    return value.map((id) => (id === "codex" ? "Codex" : "Claude Code")).join(", ");
+    return value
+      .map((id) =>
+        id === "codex" ? "Codex" : id === "githubCopilot" ? "GitHub Copilot" : "Claude Code",
+      )
+      .join(", ");
   }
   const encoded = JSON.stringify(value);
   // Keep invisible formatting controls visible even inside an argument list.

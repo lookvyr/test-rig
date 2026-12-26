@@ -50,10 +50,11 @@ backup or returning to an older build.
 Test Rig drives provider CLIs; it does not ship them. Install the CLI for each provider you want
 to use, then authenticate it.
 
-| Provider | CLI                                                   | Default binary |
-| -------- | ----------------------------------------------------- | -------------- |
-| Codex    | [Codex CLI](https://developers.openai.com/codex/cli)  | `codex`        |
-| Claude   | [Claude Code](https://claude.com/product/claude-code) | `claude`       |
+| Provider       | CLI                                                         | Default binary |
+| -------------- | ----------------------------------------------------------- | -------------- |
+| Codex          | [Codex CLI](https://developers.openai.com/codex/cli)        | `codex`        |
+| Claude         | [Claude Code](https://claude.com/product/claude-code)       | `claude`       |
+| GitHub Copilot | [Copilot CLI](./providers-copilot.md) (disabled by default) | `copilot`      |
 
 Run the login command on the machine running the Test Rig server, not on the device you browse
 from.

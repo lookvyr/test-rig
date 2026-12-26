@@ -105,7 +105,8 @@ export const mergeProviderSnapshot = (
   previousProvider: ServerProvider | undefined,
   nextProvider: ServerProvider,
 ): ServerProvider =>
-  !previousProvider
+  // Copilot returns an account-specific catalog. A refresh can revoke access to a model.
+  !previousProvider || nextProvider.driver === "githubCopilot"
     ? nextProvider
     : {
         ...nextProvider,

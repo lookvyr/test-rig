@@ -19,6 +19,7 @@ import {
   type ModelSelection,
   type ProviderDriverKind,
   ProviderInstanceId,
+  resolveProviderInstanceEnabled,
   type ServerProvider,
   type ServerProviderModel,
   type ServerSettings,
@@ -214,7 +215,10 @@ export function applyProviderInstanceSettings(
   return entries.map((entry) => {
     const explicitInstance = settings.providerInstances?.[entry.instanceId];
     const enabled = explicitInstance
-      ? (explicitInstance.enabled ?? true)
+      ? (explicitInstance.enabled ??
+        (explicitInstance.driver === "githubCopilot"
+          ? resolveProviderInstanceEnabled(explicitInstance)
+          : true))
       : entry.isDefault
         ? (legacyProviders[entry.driverKind]?.enabled ?? entry.enabled)
         : false;

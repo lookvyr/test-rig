@@ -298,7 +298,7 @@ export const ThreadToolkitHandlersLive = ThreadToolkit.toLayer({
       const provider = providers.find((candidate) => candidate.instanceId === instanceId);
       if (
         provider === undefined ||
-        !["codex", "claudeAgent"].includes(provider.driver) ||
+        !["codex", "claudeAgent", "githubCopilot"].includes(provider.driver) ||
         OrchestrationMcp.providerConstraints(provider, adapters.includes(instanceId)).length > 0
       ) {
         return yield* new OrchestratorMcpFailure({

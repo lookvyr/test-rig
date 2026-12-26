@@ -220,24 +220,20 @@ function resolveTextGenerationProvider(settings: ServerSettings): ServerSettings
 }
 
 function fallbackTextGenerationProvider(settings: ServerSettings): ServerSettings {
-  const fallbackProvider = (["codex", "claudeAgent"] as const).find(
-    (provider) => settings.providers[provider].enabled,
-  );
-  if (!fallbackProvider) {
-    return settings;
-  }
-  const fallback = ProviderDriverKind.make(fallbackProvider);
-
-  return {
-    ...settings,
-    textGenerationModelSelection: {
-      instanceId: ProviderInstanceId.make(fallback),
+  for (const name of ["codex", "claudeAgent", "githubCopilot"] as const) {
+    const driver = ProviderDriverKind.make(name);
+    const selection: ModelSelection = {
+      instanceId: ProviderInstanceId.make(name),
       model:
-        DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER[fallback] ??
-        DEFAULT_MODEL_BY_PROVIDER[fallback] ??
+        DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER[driver] ??
+        DEFAULT_MODEL_BY_PROVIDER[driver] ??
         DEFAULT_TEXT_GENERATION_MODEL,
-    } satisfies ModelSelection,
-  };
+    };
+    if (isModelSelectionProviderEnabled(settings, selection)) {
+      return { ...settings, textGenerationModelSelection: selection };
+    }
+  }
+  return settings;
 }
 
 // Values under these keys are compared as a whole — never stripped field-by-field.

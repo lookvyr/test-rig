@@ -28,6 +28,7 @@ export type ComposerProviderStateInput = {
   model: string;
   models: ReadonlyArray<ServerProviderModel>;
   promptInjectionState?: ComposerPromptInjectionState;
+  workspaceModelsPending?: boolean;
   modelOptions: ReadonlyArray<ProviderOptionSelection> | null | undefined;
 };
 
@@ -75,10 +76,23 @@ export function getComposerProviderState(input: ComposerProviderStateInput): Com
     (primarySelectDescriptor?.promptInjectedValues?.length ?? 0) > 0 &&
     promptInjectionState === "ultrathink";
 
+  let modelOptionsForDispatch: ComposerProviderState["modelOptionsForDispatch"] =
+    buildProviderOptionSelectionsFromDescriptors(descriptors);
+  if (provider === "githubCopilot") {
+    // Agent discovery is workspace-specific and can finish after the account's model probe.
+    const savedAgent = modelOptions?.find((option) => option.id === "agent");
+    if (models.length === 0) modelOptionsForDispatch = modelOptions ?? undefined;
+    else if (
+      input.workspaceModelsPending &&
+      savedAgent &&
+      !descriptors.some((option) => option.id === "agent")
+    )
+      modelOptionsForDispatch = [...(modelOptionsForDispatch ?? []), savedAgent];
+  }
   return {
     provider,
     promptEffort,
-    modelOptionsForDispatch: buildProviderOptionSelectionsFromDescriptors(descriptors),
+    modelOptionsForDispatch,
     ...(ultrathinkActive
       ? {
           composerFrameClassName: "ultrathink-frame",

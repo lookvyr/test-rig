@@ -142,12 +142,14 @@ const resolveInstance = (
 ): Effect.Effect<ProviderInstance["textGeneration"], TextGenerationError> =>
   registry.getInstance(instanceId).pipe(
     Effect.flatMap((instance) =>
-      instance
+      instance?.enabled
         ? Effect.succeed(instance.textGeneration)
         : Effect.fail(
             new TextGenerationError({
               operation,
-              detail: `No provider instance registered for id '${instanceId}'.`,
+              detail: instance
+                ? `Provider instance '${instanceId}' is disabled.`
+                : `No provider instance registered for id '${instanceId}'.`,
             }),
           ),
     ),

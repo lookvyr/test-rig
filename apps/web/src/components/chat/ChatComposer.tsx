@@ -965,12 +965,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const [isComposerModelPickerOpen, setIsComposerModelPickerOpen] = useState(false);
   const workspaceCatalog = useEnvironmentQuery(
-    environmentId !== null && gitCwd !== null && !noProviderAvailable
+    environmentId !== null &&
+      gitCwd !== null &&
+      !noProviderAvailable &&
+      (selectedProvider !== "githubCopilot" || selectedProviderEntry?.status === "ready")
       ? serverEnvironment.providerWorkspaceCatalog({
           environmentId,
           input: {
             instanceId: selectedInstanceId,
             cwd: gitCwd,
+            ...(selectedProvider === "githubCopilot" && selectedProviderEntry
+              ? { providerCheckedAt: selectedProviderEntry.snapshot.checkedAt }
+              : {}),
             ...(threadSkillOverrides ? { skillOverrides: threadSkillOverrides } : {}),
           },
         })
@@ -1032,9 +1038,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         models: selectedProviderModels,
         promptInjectionState: composerPromptInjectionState,
         modelOptions: composerModelOptions?.[selectedInstanceId],
+        workspaceModelsPending: workspaceCatalog.data?.models === undefined,
       }),
     [
       composerModelOptions,
+      workspaceCatalog.data?.models,
       composerPromptInjectionState,
       selectedInstanceId,
       selectedModel,

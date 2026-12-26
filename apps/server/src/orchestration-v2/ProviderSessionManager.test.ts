@@ -3620,6 +3620,90 @@ it.effect("ProviderSessionManagerV2 terminalizes a pending input transcript item
   }),
 );
 
+it.effect("orders late shell changes after the subscriber's final thread snapshot", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-late-shell");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      const providerThread = {
+        ...makeProviderThread({ idAllocator, threadId, providerSessionId, now }),
+        firstRunOrdinal: 1,
+        lastRunOrdinal: 1,
+      };
+      yield* sink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const runtime = yield* manager.open({
+        threadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const subscription = yield* runtime.subscribeRunEvents!(providerThread.id, 1);
+      const queue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+      const afterSequence = yield* sink.latestSequence({ threadId });
+      const persisted = yield* sink.stream({ threadId, afterSequence }).pipe(
+        Stream.filter((e) => e.event.type === "provider-thread.updated"),
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* Queue.offerAll(queue, [
+        {
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId: providerThread.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: CODEX_DRIVER,
+            nativeTurnId: "stopped",
+          }),
+          runOrdinal: 1,
+          status: "interrupted",
+          failure: null,
+          threadDisposition: "reusable",
+        },
+        {
+          type: "provider_thread.updated",
+          driver: CODEX_DRIVER,
+          sessionScoped: true,
+          providerThread: { ...providerThread, pendingBackgroundTasks: [] },
+        },
+      ]);
+      const terminal = yield* subscription.events.pipe(Stream.runHead);
+      assert.isTrue(Option.isSome(terminal) && terminal.value.type === "turn.terminal");
+      yield* sink.write({
+        events: [
+          {
+            id: yield* idAllocator.allocate.event({ threadId }),
+            type: "provider-thread.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...providerThread,
+              pendingBackgroundTasks: [{ kind: "command", taskId: "shell", command: "echo hello" }],
+            },
+          },
+        ],
+      });
+      yield* subscription.rootFinalized!;
+      yield* Fiber.join(persisted);
+      yield* subscription.close;
+      const snapshot = (yield* store.getThreadProjection(threadId)).providerThreads[0];
+      assert.deepEqual(snapshot?.pendingBackgroundTasks, []);
+      assert.equal(snapshot?.status, "idle");
+    }).pipe(Effect.provide(makeTestLayer({ state, idleTimeoutMs: 60_000 })));
+  }),
+);
+
 it.effect("ProviderSessionManagerV2 persists session-scoped runtime requests without a run", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
@@ -3667,22 +3751,31 @@ it.effect("ProviderSessionManagerV2 persists session-scoped runtime requests wit
       const persistedFiber = yield* eventSink.stream({ threadId, afterSequence }).pipe(
         Stream.filter(
           (stored) =>
+            stored.event.type === "provider-thread.updated" ||
             stored.event.type === "runtime-request.updated" ||
             stored.event.type === "node.updated" ||
             stored.event.type === "turn-item.updated",
         ),
-        Stream.take(3),
+        Stream.take(4),
         Stream.runCollect,
         Effect.forkScoped,
       );
       const adapterEvents = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
       assert.isDefined(adapterEvents);
-      yield* Queue.offerAll(adapterEvents!, pendingRequest.providerEvents);
+      yield* Queue.offerAll(adapterEvents!, [
+        {
+          type: "provider_thread.updated",
+          driver: providerThread.driver,
+          sessionScoped: true,
+          providerThread: { ...providerThread, pendingBackgroundTasks: [] },
+        },
+        ...pendingRequest.providerEvents,
+      ]);
       const persisted = Array.from(yield* Fiber.join(persistedFiber));
 
       assert.sameMembers(
         persisted.map((stored) => stored.event.type),
-        ["runtime-request.updated", "node.updated", "turn-item.updated"],
+        ["provider-thread.updated", "runtime-request.updated", "node.updated", "turn-item.updated"],
       );
       const projection = yield* projectionStore.getThreadProjection(threadId);
       const request = projection.runtimeRequests.find(

@@ -455,7 +455,7 @@ describe("formatModelSelectionEffort", () => {
     model: "claude-sonnet-5",
     ...(options === undefined ? {} : { options }),
   });
-  const catalog = (descriptor: { currentValue?: string }) => [
+  const catalog = (descriptor: { currentValue?: string; id?: string; label?: string }) => [
     {
       slug: "claude-sonnet-5",
       name: "Claude Sonnet 5",
@@ -480,6 +480,16 @@ describe("formatModelSelectionEffort", () => {
 
   it("shows the model's default effort when the user never picked one", () => {
     expect(formatModelSelectionEffort(selection(), catalog({}))).toBe("High");
+  });
+
+  it("shows Copilot Fusion effort and omits ordinary Auto tiers", () => {
+    const choice = selection([{ id: "autoTier", value: "medium" }]);
+    expect(
+      formatModelSelectionEffort(choice, catalog({ id: "autoTier", label: "Effort Level" })),
+    ).toBe("Medium");
+    expect(
+      formatModelSelectionEffort(choice, catalog({ id: "autoTier", label: "Tier" })),
+    ).toBeNull();
   });
 
   it("names a stored effort the way the catalog does", () => {

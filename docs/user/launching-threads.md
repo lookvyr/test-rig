@@ -76,7 +76,7 @@ requires Auto or Full access outside Plan mode.
 ## Models and projects
 
 `orchestrator_capabilities` lists available instances, models and options. Use
-`refresh: true` to check enabled local Codex and Claude instances again. When
+`refresh: true` to check enabled provider instances on this environment again. When
 switching providers without choosing a model, the agent prefers a visible
 favorite and then the first visible model. Desktop favorites and visibility
 come from this machine's model picker. Browser-only preferences stored in

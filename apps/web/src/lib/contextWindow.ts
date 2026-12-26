@@ -31,6 +31,8 @@ export function formatProviderDisplayName(provider: string | null | undefined): 
     case "claudeAgent":
     case "claude":
       return "Claude";
+    case "githubCopilot":
+      return "GitHub Copilot";
     case "codex":
       return "Codex";
     default: {

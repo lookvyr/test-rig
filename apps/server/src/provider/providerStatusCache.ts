@@ -50,6 +50,8 @@ export const hydrateCachedProvider = (input: {
   }
 
   if (
+    // CLI account and managed model permissions can change between launches.
+    input.fallbackProvider.driver === "githubCopilot" ||
     !input.fallbackProvider.enabled ||
     input.cachedProvider.enabled !== input.fallbackProvider.enabled
   ) {

@@ -158,7 +158,7 @@ export const resolveThreadModel = Effect.fn("cli.thread.resolveThreadModel")(fun
   runtimeMode: RuntimeMode,
 ) {
   const usable = (row: ServerProvider) =>
-    (row.driver === "codex" || row.driver === "claudeAgent") &&
+    (row.driver === "codex" || row.driver === "claudeAgent" || row.driver === "githubCopilot") &&
     providerConstraints(row, true).length === 0 &&
     (!row.supportedRuntimeModes?.length || row.supportedRuntimeModes.includes(runtimeMode));
   const provider = requested

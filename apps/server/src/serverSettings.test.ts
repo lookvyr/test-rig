@@ -854,6 +854,35 @@ it.layer(NodeServices.layer)("server settings", (it) => {
     }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
 
+  it.effect(
+    "uses the enabled Copilot instance for titles when the other providers are disabled",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const settings = yield* service.getSettings;
+        assert.deepEqual(settings.textGenerationModelSelection, {
+          instanceId: ProviderInstanceId.make("githubCopilot"),
+          model: "auto",
+        });
+      }).pipe(
+        Effect.provide(
+          ServerSettingsModule.layerTest({
+            providers: { claudeAgent: { enabled: false } },
+            providerInstances: {
+              [ProviderInstanceId.make("codex")]: {
+                driver: ProviderDriverKind.make("codex"),
+                enabled: false,
+              },
+              [ProviderInstanceId.make("githubCopilot")]: {
+                driver: ProviderDriverKind.make("githubCopilot"),
+                enabled: true,
+                config: { enabled: false },
+              },
+            },
+          }),
+        ),
+      ),
+  );
   it.effect("falls back only to an enabled approved provider", () =>
     Effect.gen(function* () {
       const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
