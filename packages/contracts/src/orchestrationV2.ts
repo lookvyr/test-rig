@@ -456,12 +456,12 @@ export type SetThreadGroupCommand = typeof SetThreadGroupCommand.Type;
 /** A local association, not a cache of the issue's live status or private discussion. */
 export const ThreadIssueLink = Schema.Struct({
   projectId: ProjectId,
-  tracker: Schema.Literal("github"),
+  tracker: Schema.Literals(["github", "jira"]),
   host: TrimmedNonEmptyString,
   scope: TrimmedNonEmptyString,
   key: TrimmedNonEmptyString,
   url: TrimmedNonEmptyString,
-  source: Schema.Literal("agent"),
+  source: Schema.Literals(["agent", "user"]),
   displayKey: TrimmedNonEmptyString,
   title: Schema.String,
 });
