@@ -22,7 +22,7 @@ import {
   type SidebarProjectSnapshot,
 } from "../../sidebarProjectGrouping";
 import { useThreadShells } from "../../state/entities";
-import { readUnloadedThreadCount } from "../../state/olderSettledShelf";
+import { projectRemoval } from "../../state/olderSettledShelf";
 import { projectEnvironment } from "../../state/projects";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ProjectFavicon } from "../ProjectFavicon";
@@ -196,23 +196,21 @@ function ProjectSettingsPanel({
     const targetThreads = threads.filter((thread) =>
       targetKeys.has(`${thread.environmentId}:${thread.projectId}`),
     );
-    const threadCount = targetThreads.length + readUnloadedThreadCount(targets, targetThreads);
     const single = targets.length === 1 ? targets[0]! : null;
     const label = single?.title ?? group.displayName;
+    const removal = projectRemoval(targets, targetThreads, label);
     const removesWholeProject = targets.length === group.memberProjects.length;
     const confirmed = await settlePromise(() =>
       api.dialogs.confirm(
         [
-          threadCount > 0
-            ? `Remove project "${label}" and delete its ${threadCount} thread${threadCount === 1 ? "" : "s"}?`
-            : `Remove project "${label}"?`,
+          removal.prompt,
           ...(single
             ? [
                 `Path: ${single.workspaceRoot}`,
                 ...(single.environmentLabel ? [`Environment: ${single.environmentLabel}`] : []),
               ]
             : [`This removes ${targets.length} checkout entries.`]),
-          ...(threadCount > 0
+          ...(removal.withHistory.size > 0
             ? [
                 "This permanently clears conversation history for those threads and cannot be undone.",
               ]
@@ -227,9 +225,7 @@ function ProjectSettingsPanel({
     const draftStore = useComposerDraftStore.getState();
     const removedDraftIds: string[] = [];
     for (const member of targets) {
-      const hasThreads = targetThreads.some(
-        (thread) => thread.environmentId === member.environmentId && thread.projectId === member.id,
-      );
+      const hasThreads = removal.withHistory.has(member);
       const result = await deleteProject({
         environmentId: member.environmentId,
         input: { projectId: member.id, ...(hasThreads ? { force: true } : {}) },

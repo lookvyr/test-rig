@@ -10,7 +10,7 @@ import {
 import {
   useOlderSettledShelf,
   useOlderSettledShelfGrowth,
-  readUnloadedThreadCount,
+  projectRemoval,
 } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
 import { findForMessageMatch, requestThreadFindQuery } from "./chat/threadFindActionBus";
@@ -1895,52 +1895,31 @@ export default function SidebarV2() {
       const projectThreads = threads.filter((thread) =>
         memberKeys.has(`${thread.environmentId}:${thread.projectId}`),
       );
-      const projectThreadCount =
-        projectThreads.length + readUnloadedThreadCount(members, projectThreads);
-      // A compact shell also omits idle child threads, so it cannot give an exhaustive total.
-      const compactThreadList = members.some(
-        (member) =>
-          appAtomRegistry.get(environmentServerConfigsAtom).get(member.environmentId)
-            ?.shellThreadFamilies === true,
-      );
       const isWholeGroup = members.length === projectGroup.memberProjects.length;
       const singleMember = members.length === 1 ? members[0]! : null;
       const targetLabel = singleMember?.title ?? projectGroup.displayName;
+      const removal = projectRemoval(members, projectThreads, targetLabel);
       const confirmed = await settlePromise(() =>
         api.dialogs.confirm(
-          projectThreadCount > 0
-            ? [
-                compactThreadList
-                  ? `Remove project "${targetLabel}" and delete its threads?`
-                  : `Remove project "${targetLabel}" and delete its ${projectThreadCount} thread${projectThreadCount === 1 ? "" : "s"}?`,
-                ...(singleMember
-                  ? [
-                      `Path: ${singleMember.workspaceRoot}`,
-                      ...(singleMember.environmentLabel
-                        ? [`Environment: ${singleMember.environmentLabel}`]
-                        : []),
-                    ]
-                  : [`This removes ${members.length} grouped project entries.`]),
-                "This permanently clears conversation history for those threads.",
-                isWholeGroup
-                  ? "This removes only the project entries, not the files on disk."
-                  : "Other entries in this grouped project are unaffected.",
-                "This action cannot be undone.",
-              ].join("\n")
-            : [
-                `Remove project "${targetLabel}"?`,
-                ...(singleMember
-                  ? [
-                      `Path: ${singleMember.workspaceRoot}`,
-                      ...(singleMember.environmentLabel
-                        ? [`Environment: ${singleMember.environmentLabel}`]
-                        : []),
-                    ]
-                  : [`This removes ${members.length} grouped project entries.`]),
-                isWholeGroup
-                  ? "This removes only the project entries, not the files on disk."
-                  : "Other entries in this grouped project are unaffected.",
-              ].join("\n"),
+          [
+            removal.prompt,
+            ...(singleMember
+              ? [
+                  `Path: ${singleMember.workspaceRoot}`,
+                  ...(singleMember.environmentLabel
+                    ? [`Environment: ${singleMember.environmentLabel}`]
+                    : []),
+                ]
+              : [`This removes ${members.length} grouped project entries.`]),
+            ...(removal.withHistory.size > 0
+              ? [
+                  "This permanently clears conversation history for those threads and cannot be undone.",
+                ]
+              : []),
+            isWholeGroup
+              ? "This removes only the project entries, not the files on disk."
+              : "Other entries in this grouped project are unaffected.",
+          ].join("\n"),
         ),
       );
       if (confirmed._tag === "Failure" || !confirmed.value) return;
@@ -1964,7 +1943,7 @@ export default function SidebarV2() {
           environmentId: project.environmentId,
           input: {
             projectId: project.id,
-            ...(memberThreads.length > 0 ? { force: true } : {}),
+            ...(removal.withHistory.has(project) ? { force: true } : {}),
           },
         });
         if (result._tag === "Failure") {

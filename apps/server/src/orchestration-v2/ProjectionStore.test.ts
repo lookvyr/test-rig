@@ -2816,6 +2816,18 @@ it.layer(TestLayer)("ProjectionStoreV2", (it) => {
       yield* createThread(child, {
         lineage: { parentThreadId: root, relationshipToParent: "subagent", rootThreadId: root },
       });
+      for (let i = 0; i < 28; i++) {
+        const id = ThreadId.make(`thread:index-step:${i}`);
+        yield* createThread(id, {
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: id,
+            workflowStep: true,
+          },
+          createdAt: DateTime.makeUnsafe(DateTime.toEpochMillis(now) - i * 1000),
+        });
+      }
       yield* createThread(ThreadId.make("thread:index-side"), {
         lineage: {
           parentThreadId: root,
@@ -2857,6 +2869,8 @@ it.layer(TestLayer)("ProjectionStoreV2", (it) => {
             assert.notInclude(selected ?? [], ThreadId.make("thread:index-settled:30"));
             assert.include(selected ?? [], ThreadId.make("thread:index-settled:31"));
             assert.include(selected ?? [], ThreadId.make("thread:index-side"));
+            assert.include(selected ?? [], ThreadId.make("thread:index-step:24"));
+            assert.notInclude(selected ?? [], ThreadId.make("thread:index-step:25"));
           }
         }
       }

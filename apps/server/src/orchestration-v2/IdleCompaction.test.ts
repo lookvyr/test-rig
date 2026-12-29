@@ -203,7 +203,7 @@ describe("idleCompactionWindow", () => {
     expect(idleCompactionWindow(steered, NOW_MS)).toBeNull();
   });
 
-  it("skips subagents and side chats", () => {
+  it("skips subagents, side chats and workflow steps", () => {
     const cache = { cacheExpiresInMs: 60 * MINUTE_MS };
     const subagent = records(cache);
     subagent.thread = {
@@ -226,6 +226,9 @@ describe("idleCompactionWindow", () => {
       },
     };
     expect(idleCompactionWindow(sideChat, NOW_MS)).toBeNull();
+    const step = records(cache);
+    step.thread = { ...step.thread, lineage: { ...step.thread.lineage, workflowStep: true } };
+    expect(idleCompactionWindow(step, NOW_MS)).toBeNull();
   });
 });
 

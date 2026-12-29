@@ -45,7 +45,8 @@ export function buildActiveShellSnapshot(input: {
 type ShellTrimRow = Pick<
   OrchestrationV2ThreadShell,
   "id" | "projectId" | "lineage" | "settledOverride" | "settledAt"
->;
+> &
+  Pick<ActiveShellIndexEntry, "createdAt">;
 
 /**
  * What a subscriber's trims read across every active row. Computed from full shells or from the
@@ -56,6 +57,7 @@ interface ShellTrimFacts {
   readonly subagentThreadIds: Set<string>;
   /** Undefined when no thread is settled, so none is older. */
   readonly olderSettledBeforeMs: number | undefined;
+  readonly recentStepIds: ReadonlySet<ThreadId>;
   readonly olderSettledCounts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
 }
 
@@ -68,20 +70,27 @@ function shellTrimFacts(
   const subagentParentIds = new Set<string>();
   const subagentThreadIds = new Set<string>();
   const settledTimes: Array<number> = [];
+  const steps: Array<{ id: ThreadId; time: number }> = [];
   for (const row of rows) {
     if (row.lineage.relationshipToParent === "subagent") {
       subagentThreadIds.add(row.id);
       if (row.lineage.parentThreadId) subagentParentIds.add(row.lineage.parentThreadId);
+    } else if (includeOlderSettled && row.lineage.workflowStep === true) {
+      // Finished workflow agents can stay idle without ever being marked settled.
+      const at = row.settledAt ?? row.createdAt;
+      steps.push({ id: row.id, time: at === undefined ? 0 : DateTime.toEpochMillis(at) });
     } else if (
       includeOlderSettled &&
       row.lineage.sideChat !== true &&
-      row.lineage.workflowStep !== true &&
       row.settledOverride === "settled" &&
       row.settledAt !== null
     ) {
       settledTimes.push(DateTime.toEpochMillis(row.settledAt));
     }
   }
+  // Keep a separate window so a busy schedule cannot displace sidebar threads or inflate counts.
+  steps.sort((a, b) => b.time - a.time || a.id.localeCompare(b.id));
+  const recentStepIds = new Set(steps.slice(0, NEWEST_SETTLED_KEPT).map((row) => row.id));
   settledTimes.sort((left, right) => right - left);
   // With fewer than 25, the oldest one is the cut, so nothing is older.
   const olderSettledBeforeMs = settledTimes[NEWEST_SETTLED_KEPT - 1] ?? settledTimes.at(-1);
@@ -97,14 +106,26 @@ function shellTrimFacts(
     subagentParentIds,
     subagentThreadIds,
     olderSettledBeforeMs,
+    recentStepIds,
     olderSettledCounts: Array.from(counts, ([projectId, count]) => ({ projectId, count })),
   };
 }
 
-function subagentAncestorIds(threads: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "lineage">>) {
+function isOlderShell(row: ShellTrimRow, facts: ShellTrimFacts): boolean {
+  if (row.lineage.workflowStep === true) return !facts.recentStepIds.has(row.id);
+  return (
+    facts.olderSettledBeforeMs !== undefined &&
+    isOlderSettledThreadShell(row, facts.olderSettledBeforeMs)
+  );
+}
+
+function hiddenChildAncestorIds(
+  threads: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "lineage">>,
+) {
   const ancestorIds = new Set<string>();
   for (const thread of threads) {
-    if (thread.lineage.relationshipToParent !== "subagent") continue;
+    if (thread.lineage.relationshipToParent !== "subagent" && thread.lineage.sideChat !== true)
+      continue;
     if (thread.lineage.parentThreadId !== null) ancestorIds.add(thread.lineage.parentThreadId);
     ancestorIds.add(thread.lineage.rootThreadId);
   }
@@ -129,17 +150,17 @@ function omitOlderSettledShellsWith(
     readonly snapshotSequence: number;
     readonly now: DateTime.Utc;
   },
-  facts: Pick<ShellTrimFacts, "olderSettledBeforeMs" | "olderSettledCounts">,
+  facts: ShellTrimFacts,
 ): {
   readonly threads: ReadonlyArray<OrchestrationV2ThreadShell>;
   readonly olderSettled: OrchestrationV2OlderSettledThreads;
 } {
   const nowMs = DateTime.toEpochMillis(input.now);
   const beforeMs = facts.olderSettledBeforeMs ?? nowMs;
-  const ancestorIds = subagentAncestorIds(input.threads);
+  const ancestorIds = hiddenChildAncestorIds(input.threads);
   const threads = input.threads.filter(
     (thread) =>
-      !isOlderSettledThreadShell(thread, beforeMs) ||
+      !isOlderShell(thread, facts) ||
       thread.pinnedAt != null ||
       (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs) ||
       isLiveSubagentShell(thread) ||
@@ -235,17 +256,17 @@ function shellSubscriberThreadIds(
       entry.lineage.relationshipToParent === "subagent" &&
       (!options.omitIdleSubagents || entry.mayBeLive || facts.subagentParentIds.has(entry.id)),
   );
-  const ancestorIds = subagentAncestorIds(subagents);
   const keptSubagentIds = new Set(subagents.map((entry) => entry.id));
-  const beforeMs = facts.olderSettledBeforeMs;
+  const ancestorIds = hiddenChildAncestorIds(
+    index.filter((entry) => keptSubagentIds.has(entry.id) || entry.lineage.sideChat === true),
+  );
   return index.flatMap((entry) =>
     entry.lineage.relationshipToParent === "subagent"
       ? keptSubagentIds.has(entry.id)
         ? [entry.id]
         : []
       : !options.omitOlderSettled ||
-          beforeMs === undefined ||
-          !isOlderSettledThreadShell(entry, beforeMs) ||
+          !isOlderShell(entry, facts) ||
           entry.pinnedAt != null ||
           entry.snoozedUntil != null ||
           entry.mayBeLive ||

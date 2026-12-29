@@ -11,6 +11,7 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { useEffect, useState } from "react";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { environmentServerConfigsAtom } from "./server";
 import { olderSettledThreads, threadFamilies } from "./threads";
 
 const NO_PAGES: ReadonlyMap<EnvironmentId, number> = new Map();
@@ -95,26 +96,34 @@ export function useOlderSettledShelfGrowth(
 }
 
 /**
- * Threads of these projects that this client does not hold (older settled threads), for counts
- * shown outside the shelf, such as a removal confirm.
+ * A compact shell can omit every thread in a project (idle children and workflow agents).
+ * Offer to remove that history even when no rows are loaded. Capture the exact scope before
+ * opening the dialog so a later connection change cannot expand the confirmed deletion.
  */
-export function readUnloadedThreadCount(
+export function projectRemoval(
   members: ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly id: ProjectId }>,
   threads: ReadonlyArray<EnvironmentThreadShell>,
-): number {
-  return unloadedOlderSettledCount({
-    olderSettled: (environmentId) =>
-      appAtomRegistry.get(olderSettledThreads.olderSettledAtom(environmentId)),
-    scopes: [...new Set(members.map((member) => member.environmentId))].map((environmentId) => ({
-      environmentId,
-      projectIds: members.flatMap((member) =>
-        member.environmentId === environmentId ? [member.id] : [],
-      ),
-    })),
-    threads: threads.filter((thread) =>
-      members.some(
-        (member) => member.environmentId === thread.environmentId && member.id === thread.projectId,
-      ),
+  label: string,
+) {
+  const configs = appAtomRegistry.get(environmentServerConfigsAtom);
+  const compact = members.some(
+    (member) => configs.get(member.environmentId)?.shellThreadFamilies === true,
+  );
+  const withHistory = new Set(
+    members.filter(
+      (member) =>
+        configs.get(member.environmentId)?.shellThreadFamilies === true ||
+        threads.some(
+          (thread) =>
+            thread.environmentId === member.environmentId && thread.projectId === member.id,
+        ),
     ),
-  });
+  );
+  const count = threads.length;
+  const prompt = compact
+    ? `Remove project "${label}" and delete all its threads, including any hidden workflow threads?`
+    : count > 0
+      ? `Remove project "${label}" and delete its ${count} thread${count === 1 ? "" : "s"}?`
+      : `Remove project "${label}"?`;
+  return { prompt, withHistory };
 }

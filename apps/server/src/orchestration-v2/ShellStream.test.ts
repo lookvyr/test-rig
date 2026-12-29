@@ -481,6 +481,41 @@ describe("omitOlderSettledShells", () => {
     });
   });
 
+  it("bounds idle and settled workflow steps independently, retaining live and referenced agents", () => {
+    const step = (id: string, days: number, overrides: Partial<OrchestrationV2ThreadShell> = {}) =>
+      row(id, null, {
+        lineage: { ...row(id, null).lineage, workflowStep: true },
+        createdAt: DateTime.makeUnsafe((100 - days) * DAY),
+        ...overrides,
+      });
+    const recent = Array.from({ length: 25 }, (_, i) => step(`step-${i}`, 1));
+    const steps = [
+      ...recent,
+      step("old-idle", 10),
+      step("old-settled", 11, { settledOverride: "settled", settledAt: DateTime.makeUnsafe(DAY) }),
+      step("live", 12, { activityRunStatus: "running" }),
+      step("parent", 13),
+      row("aside", null, {
+        lineage: {
+          ...sideChatLineage,
+          parentThreadId: ThreadId.make("parent"),
+          rootThreadId: ThreadId.make("parent"),
+        },
+      }),
+    ];
+    for (const visible of [[], newest]) {
+      const result = omit([...visible, ...steps]);
+      expect(result.threads.map((thread) => thread.id)).toEqual([
+        ...visible.map((thread) => thread.id),
+        ...recent.map((thread) => thread.id),
+        "live",
+        "parent",
+        "aside",
+      ]);
+      expect(result.olderSettled.counts).toEqual([]);
+    }
+  });
+
   it("keeps threads tied with the 25th newest", () => {
     const result = omit([...newest, row("tie", 2.4), row("older", 2.5)]);
     expect(result.threads.map((thread) => thread.id).slice(25)).toEqual(["tie"]);
