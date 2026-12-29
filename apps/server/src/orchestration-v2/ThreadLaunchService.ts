@@ -1143,12 +1143,24 @@ const make = Effect.gen(function* () {
             ),
           ),
         );
-        const threadId =
-          claimed.storedEvents.find((stored) => stored.event.type.startsWith("thread."))?.event
-            .threadId ?? candidateThreadId;
+        const claim = claimed.storedEvents.find((stored) =>
+          stored.event.type.startsWith("thread."),
+        )?.event;
+        const threadId = claim?.threadId ?? candidateThreadId;
         if (project.id !== input.projectId) {
           return yield* mapError(input, "resolve-project", threadId)("Project identity changed.");
         }
+
+        // A retry can reach the first message with only a thread receipt. Record
+        // its Scratch folder on the run too, so restart recovery uses the same cwd.
+        const boundFolder =
+          claim?.type === "thread.created" || claim?.type === "thread.metadata-updated"
+            ? claim.payload.worktreePath
+            : null;
+        const preparationStrategy: ThreadLaunchWorkspaceStrategy =
+          claimed.replayed && workspaceStrategy.type === "root" && boundFolder !== null
+            ? { ...workspaceStrategy, type: "existing_worktree", worktreePath: boundFolder }
+            : workspaceStrategy;
 
         let runId: RunId | null = null;
         let messageWasAlreadyAccepted = false;
@@ -1183,7 +1195,7 @@ const make = Effect.gen(function* () {
               modelSelection: input.modelSelection,
               dispatchMode: {
                 type: "defer_start",
-                workspaceStrategy,
+                workspaceStrategy: preparationStrategy,
                 ...(input.projectBaseRef === undefined
                   ? {}
                   : { projectBaseRef: input.projectBaseRef }),
@@ -1215,19 +1227,6 @@ const make = Effect.gen(function* () {
           runId !== null &&
           projection.runs.some((run) => run.id === runId && run.status === "preparing");
         const shouldSchedule = runId === null ? Option.isNone(launchReceipt) : runIsPreparing;
-        // A retried root launch prepares the folder its first attempt bound, so
-        // a Scratch thread keeps its own. Other root launches bind no folder.
-        const boundWorktreePath = projection.thread.worktreePath;
-        const preparationStrategy: ThreadLaunchWorkspaceStrategy =
-          Option.isSome(launchReceipt) &&
-          workspaceStrategy.type === "root" &&
-          boundWorktreePath !== null
-            ? {
-                type: "existing_worktree",
-                worktreePath: boundWorktreePath,
-                branch: workspaceStrategy.branch,
-              }
-            : workspaceStrategy;
         if (shouldSchedule) {
           const ownsPreparation = yield* reservePreparation(input.commandId, threadId);
           if (ownsPreparation) {

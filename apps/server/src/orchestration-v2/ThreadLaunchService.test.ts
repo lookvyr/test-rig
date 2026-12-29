@@ -1566,6 +1566,62 @@ it.effect("runs a Scratch thread launched at the root in its own folder", () =>
   }),
 );
 
+it.effect(
+  "a Scratch launch retried between thread creation and message acceptance keeps its folder",
+  () =>
+    Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const input = launchInput({
+        command: "scratch:retry",
+        thread: "thread:scratch:retry",
+        message: "Check the files",
+      });
+      const folder = "/scratch/first";
+      // The creator stopped here. Only thread.create has a receipt.
+      yield* threads.dispatch({
+        type: "thread.create",
+        commandId: input.commandId,
+        threadId: input.threadId,
+        projectId,
+        title: input.title,
+        modelSelection,
+        runtimeMode: input.runtimeMode,
+        interactionMode: input.interactionMode,
+        branch: null,
+        worktreePath: folder,
+        createdBy: input.createdBy,
+        creationSource: input.creationSource,
+      });
+      const { threadId, resumed } = yield* launches.launch(input);
+      assert.isTrue(resumed);
+      yield* threads.streamStoredEventsFrom({ threadId, eventType: "run.updated" }).pipe(
+        Stream.filter(
+          ({ event }) => event.type === "run.updated" && event.payload.status === "starting",
+        ),
+        Stream.runHead,
+      );
+      const result = yield* threads.getThreadProjection(threadId);
+      assert.equal(result.thread.worktreePath, folder);
+      assert.equal(result.checkpointScopes[0]?.cwd, folder);
+      assert.lengthOf(result.runs, 1);
+      assert.deepEqual(result.runs[0]?.workspacePreparation, {
+        type: "existing_worktree",
+        worktreePath: folder,
+      });
+    }).pipe(
+      Effect.provide(
+        makeHarness({
+          workspaceRoot: "/scratch",
+          managedFolders: Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            folderForThread: () => Effect.die("A retry cannot allocate a second folder"),
+          }),
+        }).layer,
+      ),
+    ),
+);
+
 it.effect("records the checked-out branch for a root launch that names none", () =>
   Effect.gen(function* () {
     const harness = makeHarness({ currentBranch: () => Effect.succeed("feature/current") });
