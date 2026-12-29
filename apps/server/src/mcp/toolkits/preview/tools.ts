@@ -27,7 +27,7 @@ import {
 import * as Schema from "effect/Schema";
 import * as FileSystem from "effect/FileSystem";
 import * as ServerConfig from "../../../config.ts";
-import { Tool, Toolkit } from "effect/unstable/ai";
+import { McpSchema, Tool, Toolkit } from "effect/unstable/ai";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
@@ -37,8 +37,13 @@ const dependencies = [
   PreviewAutomationBroker.PreviewAutomationBroker,
 ];
 
+const writingDependencies = [...dependencies, ThreadManagementService.ThreadManagementService];
+
 const browserTool = <T extends Tool.Any>(tool: T): T =>
-  tool.annotate(Tool.OpenWorld, true).annotate(Tool.Destructive, true) as T;
+  tool
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.previewEnabled)
+    .annotate(Tool.OpenWorld, true)
+    .annotate(Tool.Destructive, true) as T;
 
 const safeBrowserTool = <T extends Tool.Any>(tool: T): T =>
   browserTool(tool).annotate(Tool.Destructive, false) as T;
@@ -54,6 +59,7 @@ export const PreviewStatusTool = Tool.make("preview_status", {
   failure: PreviewAutomationError,
   dependencies,
 })
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.previewEnabled)
   .annotate(Tool.Title, "Get preview status")
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
@@ -71,8 +77,8 @@ export const PreviewOpenTool = browserTool(
       { unsafePreserveChecks: true },
     ),
     success: PreviewAutomationStatus,
-    failure: PreviewAutomationError,
-    dependencies,
+    failure: Schema.Union([PreviewAutomationError, OrchestratorMcpFailure]),
+    dependencies: writingDependencies,
   })
     .annotate(Tool.Title, "Open browser preview")
     .annotate(Tool.Destructive, false),
@@ -84,8 +90,8 @@ export const PreviewNavigateTool = safeBrowserTool(
       "Navigate the chosen tab. Pass `url` for a website, or `target:{kind:'environment-port',port}` for a dev server. Exactly one of `url` and `target`.",
     parameters: PreviewAutomationNavigateInput,
     success: PreviewAutomationStatus,
-    failure: PreviewAutomationError,
-    dependencies,
+    failure: Schema.Union([PreviewAutomationError, OrchestratorMcpFailure]),
+    dependencies: writingDependencies,
   }).annotate(Tool.Title, "Navigate browser preview"),
 );
 
@@ -95,8 +101,8 @@ export const PreviewResizeTool = safeBrowserTool(
       "Resize the chosen tab: {mode:'fill'}, {mode:'freeform',width,height}, or {mode:'preset',preset,orientation}. Changes CSS size only, not the user agent.",
     parameters: PreviewAutomationResizeInput,
     success: PreviewAutomationResizeResult,
-    failure: PreviewAutomationError,
-    dependencies,
+    failure: Schema.Union([PreviewAutomationError, OrchestratorMcpFailure]),
+    dependencies: writingDependencies,
   })
     .annotate(Tool.Title, "Resize browser viewport")
     .annotate(Tool.Idempotent, true),
@@ -108,8 +114,8 @@ export const PreviewSetAppearanceTool = safeBrowserTool(
       "Set `prefers-color-scheme` for the chosen tab: 'dark', 'light', or 'system' to clear the override.",
     parameters: PreviewAutomationSetColorSchemeInput,
     success: PreviewAutomationSetColorSchemeResult,
-    failure: PreviewAutomationError,
-    dependencies,
+    failure: Schema.Union([PreviewAutomationError, OrchestratorMcpFailure]),
+    dependencies: writingDependencies,
   })
     .annotate(Tool.Title, "Set preview appearance")
     .annotate(Tool.Idempotent, true),
@@ -145,7 +151,7 @@ export const PreviewActTool = browserTool(
     parameters: PreviewAutomationActInput,
     success: Schema.Union([PreviewAutomationSelectResult, Schema.Null]),
     failure: Schema.Union([PreviewAutomationError, OrchestratorMcpFailure]),
-    dependencies,
+    dependencies: writingDependencies,
   }).annotate(Tool.Title, "Act in preview page"),
 );
 
@@ -155,12 +161,8 @@ export const PreviewTypeSecretTool = browserTool(
       "Enter a one-use secretRef from request_secret into an explicit browser tab and field, replacing its contents. The private value is not included in this call or result. The page receives it; do not read it back or echo it. A failed entry may require asking again.",
     parameters: PreviewAutomationTypeSecretInput,
     success: Schema.Null,
-    failure: Schema.Union([PreviewAutomationError, SecretRequestError]),
-    dependencies: [
-      ...dependencies,
-      SecretRequests.SecretRequests,
-      ThreadManagementService.ThreadManagementService,
-    ],
+    failure: Schema.Union([PreviewAutomationError, SecretRequestError, OrchestratorMcpFailure]),
+    dependencies: [...writingDependencies, SecretRequests.SecretRequests],
   }).annotate(Tool.Title, "Enter a private value"),
 );
 
@@ -170,8 +172,8 @@ export const PreviewEvaluateTool = browserTool(
       "Run JavaScript in the chosen tab; top-level await works, so await the last expression too. It can change page state. Returns `{value}`, up to 64 KB, null for undefined.",
     parameters: PreviewAutomationEvaluateInput,
     success: Schema.Struct({ value: Schema.Unknown }),
-    failure: PreviewAutomationError,
-    dependencies,
+    failure: Schema.Union([PreviewAutomationError, OrchestratorMcpFailure]),
+    dependencies: writingDependencies,
   }).annotate(Tool.Title, "Evaluate JavaScript in preview"),
 );
 
@@ -192,8 +194,8 @@ export const PreviewRecordingStartTool = safeBrowserTool(
       "Start recording the chosen tab, without sound. For a desktop walkthrough, first `preview_resize` to a fixed desktop viewport; keep an intentional mobile one.",
     parameters: PreviewAutomationTabTargetInput,
     success: PreviewAutomationRecordingStatus,
-    failure: PreviewAutomationError,
-    dependencies,
+    failure: Schema.Union([PreviewAutomationError, OrchestratorMcpFailure]),
+    dependencies: writingDependencies,
   }).annotate(Tool.Title, "Start browser recording"),
 );
 
@@ -206,8 +208,8 @@ export const PreviewRecordingStopTool = safeBrowserTool(
       ...PreviewAutomationRecordingArtifact.fields,
       recordingMarkdown: Schema.String,
     }),
-    failure: PreviewAutomationError,
-    dependencies: [...dependencies, ServerConfig.ServerConfig, FileSystem.FileSystem],
+    failure: Schema.Union([PreviewAutomationError, OrchestratorMcpFailure]),
+    dependencies: [...writingDependencies, ServerConfig.ServerConfig, FileSystem.FileSystem],
   }).annotate(Tool.Title, "Stop browser recording"),
 );
 
@@ -217,8 +219,8 @@ const PreviewDialogTool = browserTool(
       "Answer the dialog `preview_status` reports. Pass `promptText` to accept a prompt. Only a human can sign in to an HTTP challenge. Dismiss one with accept=false and its authChallengeId.",
     parameters: PreviewAutomationDialogInput,
     success: PreviewAutomationStatus,
-    failure: PreviewAutomationError,
-    dependencies,
+    failure: Schema.Union([PreviewAutomationError, OrchestratorMcpFailure]),
+    dependencies: writingDependencies,
   }).annotate(Tool.Title, "Resolve browser dialog"),
 );
 

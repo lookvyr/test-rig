@@ -1,3 +1,4 @@
+import * as Access from "../../McpToolAccess.ts";
 import {
   BUILT_IN_THEME_IDS,
   DEFAULT_SIDEBAR_ROW_LAYOUT,
@@ -14,14 +15,7 @@ import * as Schema from "effect/Schema";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Settings from "../../../serverSettings.ts";
-import * as McpInvocationContext from "../../McpInvocationContext.ts";
-import {
-  assertUnattendedCaller,
-  newCommandId,
-  readCaller,
-  readMutationCaller,
-  unavailable,
-} from "../../threadAccess.ts";
+import { newCommandId, readCaller, type Caller, unavailable } from "../../threadAccess.ts";
 import { ThemeToolkit } from "./tools.ts";
 
 const decodeChange = Schema.decodeUnknownEffect(ThemeChange, { onExcessProperty: "error" });
@@ -36,8 +30,7 @@ const guide = [
   'Add keep: ["middle", "bottom"] to reserve empty lines. Use {} for the standard layout. Status and actions stay available at the top. Settled and snoozed rows keep their compact form.',
 ].join("\n");
 
-const access = Effect.fn("theme.access")(function* (write: boolean) {
-  const { scope, caller } = yield* write ? readMutationCaller() : readCaller();
+const access = Effect.fn("theme.access")(function* ({ scope }: Caller) {
   const environment = yield* Environment.ServerEnvironment;
   if ((yield* environment.getDescriptor).environmentId !== scope.environmentId) {
     return yield* new OrchestratorMcpFailure({
@@ -45,7 +38,6 @@ const access = Effect.fn("theme.access")(function* (write: boolean) {
       message: "This credential belongs to another environment.",
     });
   }
-  if (write) yield* assertUnattendedCaller(caller, "Theme changes");
   const settings = yield* Settings.ServerSettingsService;
   const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
   return { settings, current };
@@ -84,10 +76,10 @@ function problem(
   return sidebarRowLayout === undefined ? null : sidebarRowLayoutProblem(sidebarRowLayout);
 }
 
-export const ThemeHandlersLive = ThemeToolkit.toLayer({
-  t3_theme_read: ({ themeId }) =>
+export const ThemeHandlersLive = Access.toLayer(ThemeToolkit, {
+  t3_theme_read: Access.reads(({ themeId }) =>
     Effect.gen(function* () {
-      const { current } = yield* access(false);
+      const { current } = yield* access(yield* readCaller());
       const state = current.environmentAppearance;
       const published = state?.published ?? [];
       const theme = published.find((item) => item.id === themeId)?.theme;
@@ -111,14 +103,14 @@ export const ThemeHandlersLive = ThemeToolkit.toLayer({
         guide,
       };
     }),
-  t3_theme_set: (raw) =>
+  ),
+  t3_theme_set: Access.writesEnvironment("Theme changes", (raw, { scope }, recheck) =>
     Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
       const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
       return yield* executor.withLock(
         scope.threadId,
         Effect.gen(function* () {
-          const { settings, current } = yield* access(true);
+          const { settings, current } = yield* access(yield* recheck);
           const input = yield* decodeChange(raw).pipe(
             Effect.mapError(() =>
               invalid("Use only the theme and layout fields listed by t3_theme_read."),
@@ -151,4 +143,5 @@ export const ThemeHandlersLive = ThemeToolkit.toLayer({
         }),
       );
     }),
+  ),
 });

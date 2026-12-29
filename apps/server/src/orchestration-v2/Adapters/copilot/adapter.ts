@@ -482,6 +482,26 @@ function mcpServers(session: McpProviderSession.McpProviderSessionConfig): McpSe
   ]);
 }
 
+export function copilotSystemMessage(
+  mcp: McpProviderSession.McpProviderSessionConfig | undefined,
+  policy: Pick<ProviderAdapter.ProviderAdapterV2RuntimePolicy, "cwd" | "workspace">,
+): string {
+  const tools = runtimeToolScope(mcp);
+  return [
+    t3OrchestrationSystemPrompt(mcp !== undefined),
+    mcp?.skillCatalogue,
+    tools?.browser ? T3_CODE_BROWSER_TOOL_INSTRUCTIONS : undefined,
+    tools?.backgroundWait ? BACKGROUND_WAIT_INSTRUCTIONS : undefined,
+    buildRuntimeInstructions({
+      harness: "GitHub Copilot CLI",
+      tools,
+      runtimePolicy: policy,
+    }),
+  ]
+    .filter((part) => part !== undefined)
+    .join("\n\n");
+}
+
 interface SessionConfig {
   readonly cwd: string;
   readonly trusted: boolean;
@@ -2129,7 +2149,6 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         state.policy = policy;
         const threadCwd = policy.cwd ?? cwd;
         const mcp = McpProviderSession.readMcpProviderSession(state.appThreadId);
-        const tools = runtimeToolScope(mcp);
         const config: SessionConfig = {
           cwd: threadCwd,
           trusted: policy.runtimeMode === "full-access",
@@ -2138,19 +2157,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
           user: copilotUserSettings(
             yield* copilotCall("user.settings.get", () => client.settings()),
           ),
-          systemMessage: [
-            t3OrchestrationSystemPrompt(mcp !== undefined),
-            mcp?.skillCatalogue,
-            tools?.browser ? T3_CODE_BROWSER_TOOL_INSTRUCTIONS : undefined,
-            tools?.backgroundWait ? BACKGROUND_WAIT_INSTRUCTIONS : undefined,
-            buildRuntimeInstructions({
-              harness: "GitHub Copilot CLI",
-              tools,
-              runtimePolicy: policy,
-            }),
-          ]
-            .filter((part) => part !== undefined)
-            .join("\n\n"),
+          systemMessage: copilotSystemMessage(mcp, policy),
         };
         const configKey = sessionConfigKey(config);
         if (state.session !== null) {

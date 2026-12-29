@@ -63,7 +63,9 @@ it.effect(
           },
         }),
       );
-      const toolkit = yield* WorktreeToolkit.pipe(Effect.provide(WorktreeToolkitHandlersLive));
+      const toolkit = yield* WorktreeToolkit.pipe(
+        Effect.provide(WorktreeToolkitHandlersLive.layer),
+      );
       const list = () =>
         toolkit
           .handle("t3_worktree_list", { threadId: target })

@@ -5,6 +5,7 @@ import * as Schema from "effect/Schema";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/unstable/ai";
 
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
+import * as Access from "./McpToolAccess.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { compactJsonSchema, compactToolkit, decodeAsAdvertised } from "./advertisedJsonSchema.ts";
 
@@ -58,18 +59,16 @@ it.effect(
       }),
     );
     const calls: Array<unknown> = [];
-    const layer = compactToolkit(probe).pipe(
-      Layer.provide(
-        probe.toLayer({
-          compact_probe: (input) =>
-            Effect.sync(() => {
-              calls.push(input);
-              return input;
-            }),
-        }),
-      ),
-      Layer.provideMerge(McpServer.McpServer.layer),
-    );
+    const layer = compactToolkit(
+      Access.toLayer(probe, {
+        compact_probe: Access.reads((input) =>
+          Effect.sync(() => {
+            calls.push(input);
+            return input;
+          }),
+        ),
+      }),
+    ).pipe(Layer.provideMerge(McpServer.McpServer.layer));
     const client = McpSchema.McpServerClient.of({
       clientId: 1,
       clientCapabilities: {},

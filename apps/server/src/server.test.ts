@@ -136,6 +136,7 @@ import { GitPullRequestWorkspaceError } from "@t3tools/contracts";
 import * as GitHubPullRequestWorkspace from "./sourceControl/GitHubPullRequestWorkspace.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
+import * as PullRequestWatchService from "./pullRequest/PullRequestWatchService.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as ReviewService from "./review/ReviewService.ts";
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
@@ -624,7 +625,9 @@ const buildAppUnderTest = (options?: {
             }),
         }),
       ),
-      Layer.provide(Layer.merge(gitManagerLayer, gitVcsDriverLayer)),
+      Layer.provide(
+        Layer.mergeAll(gitManagerLayer, gitVcsDriverLayer, PullRequestWatchService.layer),
+      ),
       Layer.provide(
         Layer.mergeAll(
           gitWorkflowLayer,

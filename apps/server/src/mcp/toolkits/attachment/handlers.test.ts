@@ -142,8 +142,10 @@ it.effect(
             issuedAt: 0,
             capabilities: new Set(["orchestration" as const]),
           });
-        const attachments = yield* AttachmentToolkit.pipe(Effect.provide(AttachmentHandlersLive));
-        const projects = yield* ProjectToolkit.pipe(Effect.provide(ProjectHandlersLive));
+        const attachments = yield* AttachmentToolkit.pipe(
+          Effect.provide(AttachmentHandlersLive.layer),
+        );
+        const projects = yield* ProjectToolkit.pipe(Effect.provide(ProjectHandlersLive.layer));
         const upload = {
           type: "file" as const,
           name: "test.txt",

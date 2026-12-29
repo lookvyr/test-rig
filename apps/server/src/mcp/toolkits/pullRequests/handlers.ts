@@ -1,3 +1,4 @@
+import * as Access from "../../McpToolAccess.ts";
 import {
   threadPullRequestsOf,
   threadPullRequestKeysEqual,
@@ -9,9 +10,7 @@ import {
   type OrchestrationV2ThreadShell,
   type SourceControlProviderKind,
   type PullRequestState,
-  type PullRequestDetail,
   type PullRequestWatchUntil,
-  type PullRequestChecksState,
   type ThreadId,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
@@ -26,20 +25,12 @@ import * as Cause from "effect/Cause";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as DateTime from "effect/DateTime";
-import * as Semaphore from "effect/Semaphore";
-import * as RcMap from "effect/RcMap";
-import { PullRequestService } from "../../../pullRequest/PullRequestService.ts";
+import * as Watch from "../../../pullRequest/PullRequestWatchService.ts";
 
 import { provideDispatchModeLimit } from "../../../orchestration-v2/DispatchModeLimit.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import { PullRequestSyncReactor } from "../../../orchestration-v2/PullRequestSyncReactor.ts";
-import {
-  assertUnattendedCaller,
-  readMutationCaller,
-  readThread,
-  readWritableThread,
-} from "../../threadAccess.ts";
+import { assertUnattendedCaller, readThread } from "../../threadAccess.ts";
 import { isGitHubTarget, projectGitHub, requireGitHubEnabled } from "../github/access.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -49,7 +40,6 @@ import {
   PullRequestLinkFailedError,
   PullRequestUrlInvalidError,
   PullRequestTargetIncompleteError,
-  PullRequestBranchHasNoneError,
   PullRequestHostRequiredError,
   PullRequestUnlinkFailedError,
   PullRequestListFailedError,
@@ -58,10 +48,7 @@ import {
   CHILD_PULL_REQUEST_REPORT_NEXT,
   UNLINKED_PULL_REQUEST_NEXT,
   snoozedUnwatchNext,
-  PullRequestWatchFromSubagentError,
   type PullRequestTargetInput,
-  PullRequestWatchFailedError,
-  PullRequestThreadNotFoundError,
   PullRequestsToolkit,
   type ThreadPullRequestEntry,
 } from "./tools.ts";
@@ -206,25 +193,6 @@ function groupByRepository<A extends Group>(
   groups.set(key, existing);
 }
 
-function verifiedChecksState(detail: PullRequestDetail): PullRequestChecksState | undefined {
-  const { checks, workflowApprovalsRequired } = detail;
-  if (
-    checks.some(
-      (check) => !check.placeholder && (check.status === "failure" || check.status === "cancelled"),
-    )
-  )
-    return "failing";
-  if (
-    (workflowApprovalsRequired ?? 0) > 0 ||
-    checks.some(
-      (check) =>
-        check.placeholder || check.status === "action-required" || check.status === "pending",
-    )
-  )
-    return "pending";
-  return checks.length > 0 ? "passing" : undefined;
-}
-
 const reportingInstruction = (caller: Pick<OrchestrationV2ThreadShell, "lineage">) =>
   caller.lineage.relationshipToParent === "subagent"
     ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
@@ -236,17 +204,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const crypto = yield* Crypto.Crypto;
 
-  // Calls are ordered as they arrive. A start must not register its watch after a later stop
-  // for the same thread and pull request, or it would undo a stop that already returned.
-  let lastCall = 0;
-  const inFlight = new Set<number>();
-  const stoppedBy = new Map<string, number>();
-  // Only a service stop that ended the exact watch a concurrent start saw can authorize its restart.
-  const lastStop = new Map<
-    string,
-    { readonly call: number; readonly through: number; readonly endedStartedAt: string }
-  >();
-  const dispatchLocks = yield* RcMap.make({ lookup: (_key: string) => Semaphore.make(1) });
+  const watches = yield* Watch.PullRequestWatchService;
 
   const commandId = (tag: string, threadId: ThreadId) =>
     crypto.randomUUIDv4.pipe(
@@ -254,47 +212,41 @@ const make = Effect.gen(function* () {
       Effect.map((uuid) => CommandId.make(`server:${tag}:${threadId}:${uuid}`)),
     );
 
-  const requireThread = Effect.fn("PullRequestsToolkit.requireThread")(function* (
-    Failure:
-      | typeof PullRequestLinkFailedError
-      | typeof PullRequestUnlinkFailedError
-      | typeof PullRequestListFailedError
-      | typeof PullRequestWatchFailedError,
-    threadId?: ThreadId,
-    writing = true,
+  const list = Effect.fn("PullRequestsToolkit.list")(function* (
+    input: ListThreadPullRequestsInput,
   ) {
     const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
-    const guardFor = (caller: OrchestrationV2ThreadShell) =>
-      provideDispatchModeLimit(
-        scope,
-        caller,
-        Failure === PullRequestWatchFailedError
-          ? { expectedCallerRunId: caller.activeRunId }
-          : undefined,
-      );
-    if (threadId !== undefined && threadId !== scope.threadId) {
-      const { caller, projection } = yield* writing
-        ? readWritableThread(threadId)
-        : readThread(threadId);
-      if (writing) yield* assertUnattendedCaller(caller, "Changes to another thread's PRs");
-      return { caller, thread: projection.thread, guard: guardFor(caller) };
+    if (input.threadId !== undefined && input.threadId !== scope.threadId) {
+      const { projection } = yield* readThread(input.threadId);
+      return listThreadPullRequests(projection.thread, input);
     }
     const thread = yield* engine
       .getThreadShell(scope.threadId)
-      .pipe(Effect.mapError((cause) => new Failure({ cause })));
+      .pipe(Effect.mapError((cause) => new PullRequestListFailedError({ cause })));
     if (!thread || thread.deletedAt !== null) {
-      return yield* new PullRequestThreadNotFoundError({ threadId: scope.threadId });
+      return yield* new Watch.PullRequestThreadNotFoundError({ threadId: scope.threadId });
     }
-    const caller = writing ? (yield* readMutationCaller()).caller : thread;
-    return { caller, thread, guard: guardFor(caller) };
+    return listThreadPullRequests(thread, input);
   });
+
+  const writesPR = <P extends { readonly threadId?: ThreadId | undefined }, A, E, R>(
+    handle: (input: P, access: Access.ThreadAccess) => Effect.Effect<A, E, R>,
+  ) =>
+    Access.writesThread((input: P, access) =>
+      Effect.gen(function* () {
+        yield* McpInvocationContext.requireMcpCapability("pull-requests");
+        if (access.thread.id !== access.caller.id)
+          yield* assertUnattendedCaller(access.caller, "Changes to another thread's PRs");
+        return yield* handle(input, access);
+      }),
+    );
 
   const projectOf = (
     thread: LinkedThread,
     Failure:
       | typeof PullRequestLinkFailedError
       | typeof PullRequestUnlinkFailedError
-      | typeof PullRequestWatchFailedError,
+      | typeof Watch.PullRequestWatchFailedError,
   ) =>
     projects.getShell(thread.projectId).pipe(
       Effect.map(Option.getOrUndefined),
@@ -302,222 +254,68 @@ const make = Effect.gen(function* () {
     );
 
   const dispatchFailure =
-    (
-      Failure:
-        | typeof PullRequestLinkFailedError
-        | typeof PullRequestUnlinkFailedError
-        | typeof PullRequestWatchFailedError,
-    ) =>
+    (Failure: typeof PullRequestLinkFailedError | typeof PullRequestUnlinkFailedError) =>
     <E>(
       cause: Cause.Cause<E>,
-    ): Effect.Effect<
-      never,
-      PullRequestLinkFailedError | PullRequestUnlinkFailedError | PullRequestWatchFailedError
-    > =>
+    ): Effect.Effect<never, PullRequestLinkFailedError | PullRequestUnlinkFailedError> =>
       Cause.hasInterruptsOnly(cause)
         ? Effect.failCause(cause as Cause.Cause<never>)
         : Effect.fail(new Failure({ cause }));
 
-  /**
-   * Starts or stops a watch. One command links an unlinked pull request and watches it, and the
-   * result reports the state the thread holds afterwards.
-   */
-  const setWatching = Effect.fn("PullRequestsToolkit.setWatching")(function* (
-    input: PullRequestTargetInput & { readonly until?: PullRequestWatchUntil | undefined },
-    watching: boolean,
-  ) {
-    const call = yield* Effect.acquireRelease(
-      Effect.sync(() => {
-        inFlight.add(++lastCall);
-        return lastCall;
-      }),
-      (call) =>
-        Effect.sync(() => {
-          inFlight.delete(call);
-          const oldest = Math.min(...inFlight);
-          for (const [key, stop] of stoppedBy) if (stop < oldest) stoppedBy.delete(key);
-          for (const [key, stop] of lastStop) if (stop.through < oldest) lastStop.delete(key);
+  const watch = (watching: boolean) =>
+    Access.around(
+      writesPR(
+        (
+          input: PullRequestTargetInput & { readonly until?: PullRequestWatchUntil | undefined },
+          { thread, caller, scope },
+        ) =>
+          Effect.gen(function* () {
+            const guard = provideDispatchModeLimit(scope, caller, {
+              expectedCallerRunId: caller.activeRunId,
+            });
+            const project = yield* projectOf(thread, Watch.PullRequestWatchFailedError);
+            // An incomplete explicit target must never pick an unrelated PR from the thread.
+            const implicit =
+              input.url === undefined &&
+              input.repository === undefined &&
+              input.number === undefined &&
+              input.host === undefined;
+            const opened =
+              implicit && thread.branchPullRequest == null
+                ? threadPullRequestsOf(thread).findLast(
+                    (link) =>
+                      link.source === "created" &&
+                      (link.snapshot === null || link.snapshot.headBranch === thread.branch),
+                  )
+                : undefined;
+            const known = implicit ? (thread.branchPullRequest ?? opened) : undefined;
+            if (implicit && !known) return yield* new Watch.PullRequestBranchHasNoneError();
+            const target = yield* resolveTarget(known ? { url: known.url } : input, project);
+            // Before the first status sync only the host knows which branch the new PR used.
+            const confirmBranch = opened?.snapshot === null;
+            if (watching || confirmBranch) {
+              yield* requireGitHubEnabled;
+              if (!isGitHubTarget(target, project))
+                return yield* new PullRequestUrlInvalidError({});
+            }
+            return { thread, caller, guard, target, confirmBranch, watching, until: input.until };
+          }),
+      ),
+      (_, resolve) =>
+        Effect.gen(function* () {
+          const result = yield* watches.setWatching(resolve);
+          if (result.state) return { ...result, next: alreadyEndedWatchNext(result.state) };
+          if (result.snoozedUntil)
+            return { ...result, next: snoozedUnwatchNext(result.snoozedUntil) };
+          if (result.checksState === "passing")
+            return { ...result, next: CHECKS_ALREADY_PASSED_WATCH_NEXT };
+          return result;
         }),
     );
-    const { thread, caller, guard } = yield* requireThread(
-      PullRequestWatchFailedError,
-      input.threadId,
-    );
-    const project = yield* projectOf(thread, PullRequestWatchFailedError);
-    // An incomplete explicit target must never pick an unrelated PR from the thread.
-    const implicit =
-      input.url === undefined &&
-      input.repository === undefined &&
-      input.number === undefined &&
-      input.host === undefined;
-    const opened =
-      implicit && thread.branchPullRequest == null
-        ? threadPullRequestsOf(thread).findLast(
-            (link) =>
-              link.source === "created" &&
-              (link.snapshot === null || link.snapshot.headBranch === thread.branch),
-          )
-        : undefined;
-    const known = implicit ? (thread.branchPullRequest ?? opened) : undefined;
-    if (implicit && !known) return yield* new PullRequestBranchHasNoneError();
-    const target = yield* resolveTarget(known ? { url: known.url } : input, project);
-    // Before the first status sync only the host knows which branch the new PR used.
-    const confirmBranch = opened?.snapshot === null;
-    if (watching || confirmBranch) {
-      yield* requireGitHubEnabled;
-      if (!isGitHubTarget(target, project)) return yield* new PullRequestUrlInvalidError({});
-    }
-    if (
-      ((watching || caller.id !== thread.id) &&
-        caller.lineage.relationshipToParent === "subagent") ||
-      (watching && thread.lineage.relationshipToParent === "subagent")
-    ) {
-      return yield* new PullRequestWatchFromSubagentError();
-    }
-    const visibleLinks = visibleThreadPullRequests(threadPullRequestsOf(thread));
-    // A link made before a repository rename keeps the old name, while its URL names the new one.
-    const before =
-      visibleLinks.find((link) => threadPullRequestKeysEqual(link, target)) ??
-      visibleLinks.find((link) => {
-        const named = parseChangeRequestUrl(link.url);
-        return named !== null && threadPullRequestKeysEqual(named, target);
-      });
-    const key = before ?? target;
-    const callKey = `${thread.id}\u0000${threadPullRequestKeyOf(key)}`;
-    if (!watching) stoppedBy.set(callKey, Math.max(stoppedBy.get(callKey) ?? 0, call));
-    const watchedLink = (shell: Parameters<typeof threadPullRequestsOf>[0]) =>
-      threadPullRequestsOf(shell).find(
-        (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, key),
-      );
-    const wasWatching = before?.watch !== undefined;
-    // A watch on an ended PR could only report that it ended, so report it now instead.
-    const alreadyEnded = (state: "merged" | "closed") => ({
-      ...target,
-      watching: false,
-      wasWatching,
-      state,
-      next: alreadyEndedWatchNext(state),
-    });
-    // A closed snapshot still gets a read below, since the PR may have reopened.
-    if (watching && !confirmBranch && before?.snapshot?.state === "merged")
-      return alreadyEnded("merged");
-    // A pending rollup has no failure yet, so any failure the first read finds is news.
-    let checksPendingAtStart: boolean | undefined;
-    let checksStateAtStart: PullRequestChecksState | undefined;
-    if (confirmBranch || (watching && !wasWatching)) {
-      const service = yield* PullRequestService;
-      const ref = {
-        projectId: thread.projectId,
-        host: target.host,
-        repository: target.repository,
-        number: target.number,
-        allowStale: false,
-      };
-      const read = yield* service
-        .summary(ref, { recoverTransientFailure: false, bypassCache: true })
-        .pipe(
-          Effect.catchTags({ PullRequestOperationError: () => Effect.undefined }),
-          Effect.mapError((cause) => new PullRequestWatchFailedError({ cause })),
-        );
-      if (confirmBranch && (!read || read.headBranch !== thread.branch)) {
-        return yield* new PullRequestBranchHasNoneError();
-      }
-      if (watching && (read?.state === "merged" || read?.state === "closed"))
-        return alreadyEnded(read.state);
-      checksStateAtStart = read?.checksState ?? undefined;
-      // Only the detailed read includes held workflows and missing checks. Never give
-      // the agent a green light from a summary or fall back to cached evidence.
-      if (watching && !wasWatching && checksStateAtStart === "passing") {
-        const detail = yield* service.detail(ref, { bypassCache: true }).pipe(
-          Effect.catchTags({ PullRequestOperationError: () => Effect.undefined }),
-          Effect.mapError((cause) => new PullRequestWatchFailedError({ cause })),
-        );
-        if (confirmBranch && detail && detail.headBranch !== thread.branch)
-          return yield* new PullRequestBranchHasNoneError();
-        if (detail?.state === "closed" || detail?.state === "merged")
-          return alreadyEnded(detail.state);
-        checksStateAtStart = detail ? verifiedChecksState(detail) : undefined;
-      }
-      checksPendingAtStart =
-        checksStateAtStart === undefined ? undefined : checksStateAtStart === "pending";
-    }
-    const update = Effect.gen(function* () {
-      if (watching && (stoppedBy.get(callKey) ?? 0) > call) {
-        checksStateAtStart = undefined;
-        return;
-      }
-      const stop = lastStop.get(callKey);
-      const expectedEndedWatch =
-        before?.watch !== undefined &&
-        stop !== undefined &&
-        stop.call < call &&
-        stop.through >= call &&
-        stop.endedStartedAt === before.watch.startedAt
-          ? before.watch.startedAt
-          : (before?.endedWatch?.startedAt ?? null);
-      const result = yield* engine
-        .dispatch({
-          type: "thread.pull-request.watch",
-          commandId: yield* commandId("mcp-pr-watch", thread.id),
-          threadId: thread.id,
-          host: key.host,
-          repository: key.repository,
-          number: key.number,
-          watching,
-          ...(watching ? { link: { url: target.url, source: "agent" as const } } : {}),
-          ...(watching && input.until !== undefined && { until: input.until }),
-          ...(watching && { expectedEndedWatch }),
-          ...(watching && checksPendingAtStart !== undefined
-            ? { checksPending: checksPendingAtStart }
-            : {}),
-        })
-        .pipe(
-          guard,
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.failCause(cause as Cause.Cause<never>)
-              : Effect.fail(new PullRequestWatchFailedError({ cause })),
-          ),
-        );
-      if (watching || result.replayed) return;
-      for (const { event } of result.storedEvents) {
-        if (event.type !== "thread.pull-request-synced") continue;
-        const link = watchedLink(event.payload);
-        if (link?.watch === undefined && link?.endedWatch) {
-          lastStop.set(callKey, {
-            call,
-            through: lastCall,
-            endedStartedAt: link.endedWatch.startedAt,
-          });
-        }
-      }
-    });
-    // A cancellation after commit must not lose the stop before a waiting start sees it.
-    const lock = yield* RcMap.get(dispatchLocks, callKey);
-    const { thread: after } = yield* lock.withPermit(
-      (watching ? update : Effect.uninterruptible(update)).pipe(
-        Effect.andThen(requireThread(PullRequestWatchFailedError, input.threadId, false)),
-      ),
-    );
-    const now = yield* DateTime.now;
-    const snoozedUntil =
-      !watching && after.snoozedUntil != null && DateTime.isGreaterThan(after.snoozedUntil, now)
-        ? DateTime.formatIso(after.snoozedUntil)
-        : undefined;
-    return {
-      ...target,
-      watching: watchedLink(after)?.watch !== undefined,
-      wasWatching,
-      ...(checksStateAtStart !== undefined && { checksState: checksStateAtStart }),
-      ...(snoozedUntil !== undefined && { snoozedUntil, next: snoozedUnwatchNext(snoozedUntil) }),
-      ...(checksStateAtStart === "passing" && { next: CHECKS_ALREADY_PASSED_WATCH_NEXT }),
-    };
-  }, Effect.scoped);
 
   const link = Effect.fn("PullRequestsToolkit.link")(function* (
     thread: LinkedThread,
     target: ResolvedTarget,
-    guard: ReturnType<typeof provideDispatchModeLimit>,
   ) {
     const existing = visibleThreadPullRequests(threadPullRequestsOf(thread)).some((item) =>
       threadPullRequestKeysEqual(item, target),
@@ -533,7 +331,7 @@ const make = Effect.gen(function* () {
           ...target,
           source: "agent",
         })
-        .pipe(guard, Effect.catchCause(dispatchFailure(PullRequestLinkFailedError)));
+        .pipe(Effect.catchCause(dispatchFailure(PullRequestLinkFailedError)));
     }
     return { ...target, alreadyLinked: existing };
   });
@@ -541,7 +339,6 @@ const make = Effect.gen(function* () {
   const unlink = Effect.fn("PullRequestsToolkit.unlink")(function* (
     thread: LinkedThread,
     target: ResolvedTarget,
-    guard: ReturnType<typeof provideDispatchModeLimit>,
   ) {
     const { host, repository, number } = target;
     const wasLinked = visibleThreadPullRequests(threadPullRequestsOf(thread)).some((item) =>
@@ -557,18 +354,14 @@ const make = Effect.gen(function* () {
           repository,
           number,
         })
-        .pipe(guard, Effect.catchCause(dispatchFailure(PullRequestUnlinkFailedError)));
+        .pipe(Effect.catchCause(dispatchFailure(PullRequestUnlinkFailedError)));
     }
     return { host, repository, number, wasLinked, next: UNLINKED_PULL_REQUEST_NEXT };
   });
 
-  return PullRequestsToolkit.of({
-    link_pull_request: (input) =>
+  return {
+    link_pull_request: writesPR((input, { thread, caller }) =>
       Effect.gen(function* () {
-        const { thread, caller, guard } = yield* requireThread(
-          PullRequestLinkFailedError,
-          input.threadId,
-        );
         const project = yield* projectOf(thread, PullRequestLinkFailedError);
         const target = yield* resolveTarget(input, project);
         yield* requireGitHubEnabled;
@@ -579,14 +372,11 @@ const make = Effect.gen(function* () {
         ) {
           return yield* new PullRequestUrlInvalidError({});
         }
-        return { ...(yield* link(thread, target, guard)), ...reportingInstruction(caller) };
+        return { ...(yield* link(thread, target)), ...reportingInstruction(caller) };
       }),
-    link_pull_requests: (input) =>
+    ),
+    link_pull_requests: writesPR((input, { thread, caller }) =>
       Effect.gen(function* () {
-        const { thread, caller, guard } = yield* requireThread(
-          PullRequestLinkFailedError,
-          input.threadId,
-        );
         const project = yield* projectOf(thread, PullRequestLinkFailedError);
         yield* requireGitHubEnabled;
         const linked = new Map<string, Group>();
@@ -604,7 +394,7 @@ const make = Effect.gen(function* () {
           const key = threadPullRequestKeyOf(target);
           if (seen.has(key)) continue;
           seen.add(key);
-          const result = yield* link(thread, target, guard);
+          const result = yield* link(thread, target);
           if (!result.alreadyLinked) linkedCount++;
           groupByRepository(
             result.alreadyLinked ? alreadyLinked : linked,
@@ -620,35 +410,25 @@ const make = Effect.gen(function* () {
           ...reportingInstruction(caller),
         };
       }),
-    unlink_pull_request: (input) =>
+    ),
+    unlink_pull_request: writesPR((input, { thread }) =>
       Effect.gen(function* () {
-        const { thread, guard } = yield* requireThread(
-          PullRequestUnlinkFailedError,
-          input.threadId,
-        );
         const project = yield* projectOf(thread, PullRequestUnlinkFailedError);
-        return yield* unlink(thread, yield* resolveTarget(input, project), guard);
+        return yield* unlink(thread, yield* resolveTarget(input, project));
       }),
-    unlink_pull_requests: (input) =>
+    ),
+    unlink_pull_requests: writesPR((input, { thread }) =>
       Effect.gen(function* () {
-        const { thread, guard } = yield* requireThread(
-          PullRequestUnlinkFailedError,
-          input.threadId,
-        );
         const visible = visibleThreadPullRequests(threadPullRequestsOf(thread));
         const unlinked = new Map<string, Group & { state: PullRequestState }>();
         let unlinkedCount = 0;
         for (const item of visible) {
           const state = item.snapshot?.state;
           if (!state || !input.states.includes(state)) continue;
-          const { host, repository, number } = yield* unlink(
-            thread,
-            {
-              ...normalizeThreadPullRequestKey(item),
-              url: item.url,
-            },
-            guard,
-          );
+          const { host, repository, number } = yield* unlink(thread, {
+            ...normalizeThreadPullRequestKey(item),
+            url: item.url,
+          });
           groupByRepository(unlinked, { host, repository, state, numbers: [] }, number, state);
           unlinkedCount++;
         }
@@ -658,13 +438,11 @@ const make = Effect.gen(function* () {
           remaining: visible.length - unlinkedCount,
         };
       }),
-    list_thread_pull_requests: (input) =>
-      requireThread(PullRequestListFailedError, input.threadId, false).pipe(
-        Effect.map(({ thread }) => listThreadPullRequests(thread, input)),
-      ),
-    watch_pull_request: (input) => setWatching(input, true),
-    unwatch_pull_request: (input) => setWatching(input, false),
-  });
+    ),
+    list_thread_pull_requests: Access.reads(list),
+    watch_pull_request: watch(true),
+    unwatch_pull_request: watch(false),
+  } satisfies Access.Handlers<typeof PullRequestsToolkit.tools>;
 });
 
-export const PullRequestsToolkitHandlersLive = PullRequestsToolkit.toLayer(make);
+export const PullRequestsToolkitHandlersLive = Access.toLayer(PullRequestsToolkit, make);

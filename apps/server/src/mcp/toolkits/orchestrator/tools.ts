@@ -1,3 +1,4 @@
+import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
 import {
   OrchestratorMcpBackgroundWaitInput,
   OrchestratorMcpBackgroundWaitResult,
@@ -42,10 +43,12 @@ import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 
 const dependencies = [
   McpInvocationContext.McpInvocationContext,
+  ThreadManagementService,
   OrchestratorMcpService.OrchestratorMcpService,
 ];
 const threadMetadataDependencies = [
   McpInvocationContext.McpInvocationContext,
+  ThreadManagementService,
   ThreadMetadataMcpService.ThreadMetadataMcpService,
 ];
 

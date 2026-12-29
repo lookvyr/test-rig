@@ -60,6 +60,15 @@ export const hiddenFromSubagents = (): boolean => {
   return !!scope && scope.subagent !== true;
 };
 
+export const previewEnabled = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  return (
+    !!fiber &&
+    Context.getOrUndefined(fiber.context, McpInvocationContext)?.capabilities.has("preview") ===
+      true
+  );
+};
+
 export const backgroundWaitEnabled = (): boolean => {
   const fiber = Fiber.getCurrent();
   return (

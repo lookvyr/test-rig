@@ -2,7 +2,6 @@ import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
   ProjectId,
-  type OrchestrationV2ThreadProjection,
   ProviderInstanceId,
   RunId,
   ThreadId,
@@ -189,13 +188,6 @@ it.effect.each([
             Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
             Layer.mock(ThreadManagement.ThreadManagementService)({
               getThreadShell: (id) => Effect.succeed(id === caller.id ? caller : target),
-              getProjectThreadRecords: ({ projectId, threadId }) => {
-                assert.equal(projectId, target.projectId);
-                assert.equal(threadId, target.id);
-                return Effect.succeed({
-                  thread: target,
-                } as unknown as OrchestrationV2ThreadProjection);
-              },
             }),
           ),
         ),

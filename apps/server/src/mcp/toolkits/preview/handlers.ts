@@ -1,3 +1,4 @@
+import * as Access from "../../McpToolAccess.ts";
 import {
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PREVIEW_RECORDING_STOP_TIMEOUT_MS,
@@ -171,7 +172,7 @@ export const claimPreviewRecording = Effect.fn("PreviewToolkit.claimRecording")(
 });
 
 const handlers = {
-  preview_type_secret: (input) =>
+  preview_type_secret: Access.writesWithCapability("preview", (input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.requireMcpCapability("preview");
       const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -196,11 +197,16 @@ const handlers = {
       ).pipe(Effect.mapError(() => new SecretRequestError({ reason: "entry_failed" })));
       return null;
     }),
+  ),
 
-  preview_dialog: (input) => invokeTargeted<PreviewAutomationStatus>("dialog", input),
-  preview_status: (input) => invokeTargeted<PreviewAutomationStatus>("status", input ?? {}),
+  preview_dialog: Access.writesWithCapability("preview", (input) =>
+    invokeTargeted<PreviewAutomationStatus>("dialog", input),
+  ),
+  preview_status: Access.readsAsCaller((input) =>
+    invokeTargeted<PreviewAutomationStatus>("status", input ?? {}),
+  ),
   // Models often pass a dev server as both `url` and `target`; the target knows the environment.
-  preview_open: ({ target, url, ...input }) =>
+  preview_open: Access.writesWithCapability("preview", ({ target, url, ...input }) =>
     Effect.gen(function* () {
       const opened = yield* invokeTargeted<PreviewAutomationStatus>(
         "open",
@@ -214,13 +220,17 @@ const handlers = {
         tabId: opened.tabId,
       });
     }),
-  preview_navigate: (input) =>
+  ),
+  preview_navigate: Access.writesWithCapability("preview", (input) =>
     invokeTargeted<PreviewAutomationStatus>("navigate", input, input.timeoutMs),
-  preview_resize: (input) =>
+  ),
+  preview_resize: Access.writesWithCapability("preview", (input) =>
     invokeTargeted<PreviewAutomationResizeResult>("resize", input, input.timeoutMs),
-  preview_set_appearance: (input) =>
+  ),
+  preview_set_appearance: Access.writesWithCapability("preview", (input) =>
     invokeTargeted<PreviewAutomationSetColorSchemeResult>("setColorScheme", input),
-  preview_snapshot: (input) => {
+  ),
+  preview_snapshot: Access.readsAsCaller((input) => {
     // Saving and response selection belong to MCP; the browser captures the snapshot.
     const { includeImage, save, ...target } = input ?? {};
     // The saved file is for people, so it keeps the resolution the agent's image is capped below.
@@ -234,8 +244,8 @@ const handlers = {
         ...(save === true && includeImage !== true ? { screenshotOnly: true } : {}),
       },
     );
-  },
-  preview_act: ({ action, ...input }) =>
+  }),
+  preview_act: Access.writesWithCapability("preview", ({ action, ...input }) =>
     decodeActInput[action](input).pipe(
       Effect.mapError(
         (cause) => new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
@@ -250,15 +260,19 @@ const handlers = {
       // Only select reports a result; other actions answer null.
       Effect.map((result) => result ?? null),
     ),
-  preview_evaluate: (input) =>
+  ),
+  preview_evaluate: Access.writesWithCapability("preview", (input) =>
     invokeTargeted<unknown>("evaluate", input).pipe(
       Effect.map((value) => ({ value: value ?? null })),
     ),
-  preview_wait_for: (input) =>
+  ),
+  preview_wait_for: Access.readsAsCaller((input) =>
     invokeTargeted<void>("waitFor", input, input.timeoutMs).pipe(Effect.as(null)),
-  preview_recording_start: (input) =>
+  ),
+  preview_recording_start: Access.writesWithCapability("preview", (input) =>
     invokeTargeted<PreviewAutomationRecordingStatus>("recordingStart", input ?? {}),
-  preview_recording_stop: (input) =>
+  ),
+  preview_recording_stop: Access.writesWithCapability("preview", (input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.requireMcpCapability("preview");
       const { tabId, ...operationInput } = input ?? {};
@@ -270,14 +284,18 @@ const handlers = {
       );
       return yield* claimPreviewRecording(scope.threadId, response);
     }),
-} satisfies Parameters<typeof PreviewToolkit.toLayer>[0];
+  ),
+} satisfies Access.Handlers<typeof PreviewToolkit.tools>;
 
 const { preview_snapshot, ...standardHandlers } = handlers;
 
-export const PreviewStandardToolkitHandlersLive = PreviewStandardToolkit.toLayer(standardHandlers);
+export const PreviewStandardToolkitHandlersLive = Access.toLayer(
+  PreviewStandardToolkit,
+  standardHandlers,
+);
 
-export const PreviewSnapshotToolkitHandlersLive = PreviewSnapshotToolkit.toLayer({
+export const PreviewSnapshotToolkitHandlersLive = Access.toLayer(PreviewSnapshotToolkit, {
   preview_snapshot,
 });
 
-export const PreviewToolkitHandlersLive = PreviewToolkit.toLayer(handlers);
+export const PreviewToolkitHandlersLive = Access.toLayer(PreviewToolkit, handlers);

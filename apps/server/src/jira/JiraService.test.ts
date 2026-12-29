@@ -203,7 +203,7 @@ function fixture(options: Options = {}, shortText = false) {
   const run = Effect.gen(function* () {
     const settings = yield* ServerSettingsService;
     const jira = yield* JiraService;
-    const toolkit = yield* IssuesToolkit.pipe(Effect.provide(IssuesHandlersLive));
+    const toolkit = yield* IssuesToolkit.pipe(Effect.provide(IssuesHandlersLive.layer));
     const call = <K extends keyof typeof IssuesToolkit.tools>(
       name: K,
       params: Parameters<typeof toolkit.handle<K>>[1],

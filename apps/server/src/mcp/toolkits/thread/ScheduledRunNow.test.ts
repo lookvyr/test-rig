@@ -77,7 +77,7 @@ it.effect.each([
         }),
       );
       const toolkit = yield* ThreadToolkit.pipe(
-        Effect.provide(ThreadToolkitHandlersLive.pipe(Layer.provide(dependencies))),
+        Effect.provide(ThreadToolkitHandlersLive.layer.pipe(Layer.provide(dependencies))),
       );
       const result = yield* toolkit
         .handle("run_scheduled_task_now", { taskId })

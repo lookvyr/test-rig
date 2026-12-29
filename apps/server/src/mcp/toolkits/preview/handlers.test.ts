@@ -1,3 +1,5 @@
+import { RunId } from "@t3tools/contracts";
+import { v2ThreadShell } from "../../../orchestration-v2/testkit/fixtures.ts";
 import { describe, expect, it } from "vite-plus/test";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
@@ -84,6 +86,13 @@ effectIt.effect(
           issuedAt: 0,
         }),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: (id) =>
+            Effect.succeed({
+              ...v2ThreadShell,
+              id,
+              activeRunId: RunId.make("preview-run"),
+              providerInstanceId: ProviderInstanceId.make("codex"),
+            }),
           getThreadRecords: () =>
             Effect.succeed({ thread: { projectId } } as OrchestrationV2ThreadProjection),
         }),
@@ -117,7 +126,9 @@ effectIt.effect(
         }),
       );
       yield* Effect.gen(function* () {
-        const toolkit = yield* PreviewToolkit.pipe(Effect.provide(PreviewToolkitHandlersLive));
+        const toolkit = yield* PreviewToolkit.pipe(
+          Effect.provide(PreviewToolkitHandlersLive.layer),
+        );
         for (const timeoutMs of [undefined, 10_000]) {
           const result = yield* toolkit
             .handle("preview_type_secret", {
@@ -178,7 +189,15 @@ effectIt.effect("preview_open navigates the opened tab to a dev server in one to
         capabilities: new Set(["preview" as const]),
         issuedAt: 0,
       }),
-      Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+      Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getThreadShell: (id) =>
+          Effect.succeed({
+            ...v2ThreadShell,
+            id,
+            activeRunId: RunId.make("preview-run"),
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          }),
+      }),
       Layer.mock(SecretRequests.SecretRequests)({}),
       Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({
         invoke: <A>(request: PreviewAutomationBroker.PreviewAutomationInvokeInput) => {
@@ -190,7 +209,7 @@ effectIt.effect("preview_open navigates the opened tab to a dev server in one to
       }),
     );
     yield* Effect.gen(function* () {
-      const toolkit = yield* PreviewToolkit.pipe(Effect.provide(PreviewToolkitHandlersLive));
+      const toolkit = yield* PreviewToolkit.pipe(Effect.provide(PreviewToolkitHandlersLive.layer));
       const results = yield* toolkit
         .handle("preview_open", {
           url: "http://localhost:3000",
@@ -358,7 +377,15 @@ effectIt.effect(
           capabilities: new Set(["preview" as const]),
           issuedAt: 0,
         }),
-        Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: (id) =>
+            Effect.succeed({
+              ...v2ThreadShell,
+              id,
+              activeRunId: RunId.make("preview-run"),
+              providerInstanceId: ProviderInstanceId.make("codex"),
+            }),
+        }),
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({
           invoke: <A>(request: PreviewAutomationBroker.PreviewAutomationInvokeInput) =>
@@ -377,7 +404,9 @@ effectIt.effect(
         }),
       );
       const output = yield* Effect.gen(function* () {
-        const toolkit = yield* PreviewToolkit.pipe(Effect.provide(PreviewToolkitHandlersLive));
+        const toolkit = yield* PreviewToolkit.pipe(
+          Effect.provide(PreviewToolkitHandlersLive.layer),
+        );
         return yield* toolkit
           .handle("preview_recording_stop", { tabId: PreviewTabId.make("recording-tab") })
           .pipe(Stream.unwrap, Stream.runCollect);

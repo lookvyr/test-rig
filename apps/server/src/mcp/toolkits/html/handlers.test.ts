@@ -86,7 +86,7 @@ it.effect(
         }),
       );
       yield* Effect.gen(function* () {
-        const toolkit = yield* HtmlRenderToolkit.pipe(Effect.provide(HtmlRenderHandlersLive));
+        const toolkit = yield* HtmlRenderToolkit.pipe(Effect.provide(HtmlRenderHandlersLive.layer));
         const render = () =>
           toolkit
             .handle("html_render", { html: "<p>Chart</p>", title: "Chart", height: 300 })

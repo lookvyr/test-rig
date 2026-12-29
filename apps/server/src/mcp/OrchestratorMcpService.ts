@@ -129,7 +129,6 @@ import * as ProviderRegistry from "../provider/Services/ProviderRegistry.ts";
 import { localModels, type LocalModelPreferences } from "../provider/localModelPreferences.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
-import { withHistoryRead } from "./historyRead.ts";
 import {
   threadListRowsWithinBudget,
   timelineItemsWithinBudget,
@@ -3264,7 +3263,7 @@ const make = Effect.gen(function* () {
           threads: rows.slice(0, count),
           nextCursor: cursor + count < filtered.length ? cursor + count : null,
         } satisfies OrchestratorMcpThreadListResult;
-      }).pipe(withHistoryRead),
+      }),
     readThread: (scope, input) =>
       Effect.gen(function* () {
         const { directChild, target, shell, runCount } = yield* loadReadableThread(
@@ -3410,7 +3409,7 @@ const make = Effect.gen(function* () {
           earlierPosition,
           ...(items.some((item) => item.textTruncated) ? { note: THREAD_READ_TRUNCATED_NOTE } : {}),
         } satisfies OrchestratorMcpThreadReadResult;
-      }).pipe(withHistoryRead),
+      }),
     sendToThread: (scope, input) =>
       Effect.gen(function* () {
         const { parent, target } = yield* loadWritableThread(scope, input.threadId);

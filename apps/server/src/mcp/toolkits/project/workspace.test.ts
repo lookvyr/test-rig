@@ -59,7 +59,11 @@ it.effect("binds only registered Git checkouts, resolving aliases and the actual
     const bind = (worktreePath: string) =>
       resolveLaunchWorkspace(project, { type: "existing_worktree", worktreePath, branch: "stale" });
     expect(yield* bind(alias)).toEqual({
-      workspaceStrategy: { type: "existing_worktree", worktreePath: checkout, branch: "feature" },
+      workspaceStrategy: {
+        type: "existing_worktree",
+        worktreePath: yield* fs.realPath(checkout),
+        branch: "feature",
+      },
     });
     expect((yield* bind(root).pipe(Effect.flip)).code).toBe("invalid_request");
     expect((yield* bind("../feature checkout").pipe(Effect.flip)).code).toBe("invalid_request");

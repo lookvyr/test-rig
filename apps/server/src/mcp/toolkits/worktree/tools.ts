@@ -28,9 +28,9 @@ const WorktreeHandoffTool = Tool.make("t3_worktree_handoff", {
     "Move this thread to a new managed Git worktree. The current session ends and resumes the same task in the worktree by default. Supply continuationPrompt to change the instructions, or resume:false to pause. Uncommitted edits stay behind. For an independent thread use t3_thread_launch.",
   parameters: WorktreeMcpHandoffInput,
   success: WorktreeMcpHandoffResult,
-  failure: WorktreeMcpFailure,
+  failure: Schema.Union([WorktreeMcpFailure, OrchestratorMcpFailure]),
   failureMode: "return",
-  dependencies,
+  dependencies: [...dependencies, ThreadManagementService.ThreadManagementService],
 })
   .annotate(Tool.Title, "Hand off thread to a git worktree")
   .annotate(Tool.Readonly, false)

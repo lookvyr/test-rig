@@ -228,7 +228,7 @@ export function dependencies(options: Options = {}) {
         : new Set(["pull-requests", "orchestration"] as const),
     }),
     Layer.mock(ThreadManagementService)({
-      getThreadShell: (id) => Effect.succeed({ ...current, id }),
+      getThreadShell: (id) => Effect.succeed({ ...current, id, issues: options.issues }),
       getProjectThreadRecords: ({ threadId }) =>
         Effect.succeed({ thread: { ...current, id: threadId, issues: options.issues } } as never),
     }),
@@ -375,7 +375,7 @@ export function dependencies(options: Options = {}) {
 export const harness = Effect.fn("GitHubTools.harness")(function* (options: Options = {}) {
   const fixture = dependencies(options);
   const toolkit = yield* GitHubToolkit.pipe(
-    Effect.provide(GitHubHandlersLive.pipe(Layer.provide(fixture.layer))),
+    Effect.provide(GitHubHandlersLive.layer.pipe(Layer.provide(fixture.layer))),
   );
   const call = <Name extends keyof typeof GitHubToolkit.tools>(
     name: Name,

@@ -1,3 +1,4 @@
+import * as Access from "../../McpToolAccess.ts";
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -68,8 +69,8 @@ const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (
   return { scope, source };
 });
 
-export const HtmlRenderHandlersLive = HtmlRenderToolkit.toLayer({
-  html_render: (input) =>
+export const HtmlRenderHandlersLive = Access.toLayer(HtmlRenderToolkit, {
+  html_render: Access.actsAsCaller((input) =>
     Effect.gen(function* () {
       const { scope, source } = yield* pageSource(input, true);
       const htmlRender = yield* HtmlRender.HtmlRender;
@@ -82,10 +83,11 @@ export const HtmlRenderHandlersLive = HtmlRenderToolkit.toLayer({
           "Shown to the reader above your reply. Don't mention or describe the page; reply with only what it doesn't already say.",
       };
     }),
+  ),
 });
 
-export const HtmlPreviewHandlersLive = HtmlPreviewToolkit.toLayer({
-  html_preview: (input) =>
+export const HtmlPreviewHandlersLive = Access.toLayer(HtmlPreviewToolkit, {
+  html_preview: Access.readsAsCaller((input) =>
     Effect.gen(function* () {
       const { source } = yield* pageSource(input, false);
       const htmlRender = yield* HtmlRender.HtmlRender;
@@ -102,4 +104,5 @@ export const HtmlPreviewHandlersLive = HtmlPreviewToolkit.toLayer({
         },
       };
     }),
+  ),
 });

@@ -1,3 +1,4 @@
+import * as Access from "../../McpToolAccess.ts";
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as GitWorkflow from "../../../git/GitWorkflowService.ts";
@@ -11,7 +12,7 @@ import * as WorktreeMcpService from "../../WorktreeMcpService.ts";
 import { WorktreeToolkit } from "./tools.ts";
 
 const handlers = {
-  t3_worktree_list: (input) =>
+  t3_worktree_list: Access.reads((input) =>
     Effect.gen(function* () {
       const context = yield* McpInvocationContext.McpInvocationContext;
       if (!context.capabilities.has("worktree"))
@@ -39,18 +40,19 @@ const handlers = {
           : project.value.workspaceRoot;
       return yield* git.listRefs({ ...refs, cwd }).pipe(Effect.mapError(unavailable));
     }),
-  t3_worktree_handoff: (input) =>
+  ),
+  t3_worktree_handoff: Access.actsAsCaller((input, { scope }) =>
     Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* WorktreeMcpService.WorktreeMcpService;
       return yield* service.handoff(scope, input);
     }),
-  t3_worktree_status: () =>
+  ),
+  t3_worktree_status: Access.readsAsCaller((_, scope) =>
     Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* WorktreeMcpService.WorktreeMcpService;
       return yield* service.status(scope);
     }),
-} satisfies Parameters<typeof WorktreeToolkit.toLayer>[0];
+  ),
+} satisfies Access.Handlers<typeof WorktreeToolkit.tools>;
 
-export const WorktreeToolkitHandlersLive = WorktreeToolkit.toLayer(handlers);
+export const WorktreeToolkitHandlersLive = Access.toLayer(WorktreeToolkit, handlers);

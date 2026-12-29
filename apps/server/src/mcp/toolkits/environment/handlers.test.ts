@@ -98,7 +98,7 @@ it.live("MCP preferences cannot enable disabled hosting or excluded ancillary ro
     };
     const parameters = yield* decodePreferences(raw);
     const toolkit = yield* EnvironmentToolkit.pipe(
-      Effect.provide(EnvironmentHandlersLive.pipe(Layer.provide(dependencies))),
+      Effect.provide(EnvironmentHandlersLive.layer.pipe(Layer.provide(dependencies))),
     );
     yield* toolkit
       .handle("t3_environment_preferences_update", parameters)

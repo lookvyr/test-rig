@@ -1,3 +1,6 @@
+import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
+import budget from "../../../provider/agentContextBudget.json" with { type: "json" };
+import { READ_ONLY_T3_MCP_TOOLS } from "../../AppMcpConfig.ts";
 import { ManagedProjectFolders } from "../../../project/ManagedProjectFolders.ts";
 import { PreviewManager } from "../../../preview/Manager.ts";
 import { ServerSecretStore } from "../../../auth/ServerSecretStore.ts";
@@ -31,6 +34,7 @@ import * as ProviderRegistry from "../../../provider/Services/ProviderRegistry.t
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { GitHubApi } from "../../../sourceControl/GitHubApi.ts";
 import { PullRequestService } from "../../../pullRequest/PullRequestService.ts";
+import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import { PullRequestSyncReactor } from "../../../orchestration-v2/PullRequestSyncReactor.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as VcsStatusBroadcaster from "../../../vcs/VcsStatusBroadcaster.ts";
@@ -61,9 +65,6 @@ const StubServicesLive = Layer.mergeAll(
   Layer.mock(EventSink.EventSinkV2)({}),
   Layer.mock(Orchestrator.OrchestratorV2)({}),
   Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
-  Layer.mock(ThreadManagementService.ThreadManagementService)({
-    getThreadShell: () => Effect.succeed(caller),
-  }),
   Layer.mock(ProviderRegistry.ProviderRegistry)({}),
   Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
   Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
@@ -76,13 +77,16 @@ const StubServicesLive = Layer.mergeAll(
   Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
 );
 
+const encodeContext = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const ToolsListPayload = Schema.fromJsonString(
   Schema.Struct({
     result: Schema.Struct({
       tools: Schema.Array(
         Schema.Struct({
           name: Schema.String,
-          inputSchema: Schema.Struct({ type: Schema.optional(Schema.String) }),
+          description: Schema.optional(Schema.String),
+          inputSchema: Schema.Record(Schema.String, Schema.Unknown),
+          _meta: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
           annotations: Schema.optional(
             Schema.Struct({
               readOnlyHint: Schema.optional(Schema.Boolean),
@@ -103,6 +107,7 @@ it.effect(
     Effect.scoped(
       Effect.gen(function* () {
         let agentTools = false;
+        let live = true;
         const settings = yield* ServerSettings.ServerSettingsService;
         const routes = McpHttpServer.layer.pipe(Layer.provide(McpSessionRegistry.layer));
         yield* HttpRouter.serve(routes, {
@@ -127,13 +132,28 @@ it.effect(
                 }),
             }),
           ),
+          Layer.provide(PullRequestWatchService.layer),
+          Layer.provide(
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: (id) =>
+                Effect.succeed({
+                  ...caller,
+                  id,
+                  activeRunId: live ? caller.activeRunId : null,
+                  providerInstanceId:
+                    id === caller.id
+                      ? ProviderInstanceId.make("claudeAgent")
+                      : caller.providerInstanceId,
+                }),
+            }),
+          ),
           Layer.provide(StubServicesLive),
           Layer.provide(Layer.succeed(ServerSettings.ServerSettingsService, settings)),
           Layer.build,
         );
 
         const registry = McpSessionRegistry.issueActiveMcpCredential({
-          threadId: ThreadId.make("thread-scratch"),
+          threadId: caller.id,
           providerInstanceId: ProviderInstanceId.make("claudeAgent"),
           capabilities: new Set(["preview", "background-wait"]),
         });
@@ -165,7 +185,7 @@ it.effect(
                 ...(sessionId ? { "mcp-session-id": sessionId } : {}),
               },
               body: HttpBody.text(
-                JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                encodeContext({ jsonrpc: "2.0", id: 2, method, params }),
                 "application/json",
               ),
             })
@@ -180,7 +200,55 @@ it.effect(
         const tools = yield* list;
         expect(tools.some((tool) => tool.name === "t3_thread_group")).toBe(false);
         yield* settings.updateSettings({ threadGroupsEnabled: true });
-        expect((yield* list).some((tool) => tool.name === "t3_thread_group")).toBe(true);
+        const fullList = yield* list;
+        // Measure the descriptions and input schemas on the wire, including custom registrations.
+        expect(fullList.map(({ name }) => name).sort()).toEqual(budget.mcpToolNames);
+        expect(fullList.filter(({ name }) => !T3_MCP_TOOL_NAMES.has(name))).toEqual([]);
+        const context = fullList.map(({ name, description, inputSchema }) => ({
+          name,
+          description,
+          inputSchema,
+        }));
+        expect(Buffer.byteLength(encodeContext(context), "utf8")).toBe(budget.mcpToolListJsonBytes);
+        expect(
+          fullList
+            .filter((t) => t._meta?.["anthropic/alwaysLoad"] === true)
+            .map((t) => t.name)
+            .sort(),
+        ).toEqual(["request_secret", "send_to_user", "t3_background_wait"]);
+        expect(
+          fullList
+            .filter((t) => t.annotations?.readOnlyHint === true && !t.name.startsWith("preview_"))
+            .map((t) => t.name)
+            .sort(),
+        ).toEqual([...READ_ONLY_T3_MCP_TOOLS].sort());
+        const send = request(auth, "tools/call", {
+          name: "send_to_user",
+          arguments: { message: "live message" },
+        });
+        expect(yield* send).toContain("live message");
+        live = false;
+        expect(yield* send).toContain("parent_not_active");
+        live = true;
+        const noBrowser = yield* McpSessionRegistry.issueActiveMcpCredential({
+          threadId: ThreadId.make("no-browser"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          browserToolsAvailable: false,
+        });
+        const withoutBrowser = noBrowser!.config.authorizationHeader;
+        const browserTools = budget.mcpToolNames.filter(
+          (name) => name.startsWith("preview_") || name.startsWith("t3_preview_"),
+        );
+        expect((yield* listFor(withoutBrowser)).map((tool) => tool.name).sort()).toEqual(
+          budget.mcpToolNames.filter(
+            (name) => !browserTools.includes(name) && name !== "t3_background_wait",
+          ),
+        );
+        for (const name of browserTools) {
+          expect(yield* request(withoutBrowser, "tools/call", { name, arguments: {} })).toContain(
+            `Tool '${name}' not found`,
+          );
+        }
         yield* settings.updateSettings({ threadGroupsEnabled: false });
         expect((yield* list).some((tool) => tool.name === "t3_thread_group")).toBe(false);
         const toolNames = tools.map((tool) => tool.name);
@@ -192,8 +260,17 @@ it.effect(
         });
         const workerAuth = worker!.config.authorizationHeader;
         const workerNames = (yield* listFor(workerAuth)).map((tool) => tool.name);
-        expect(workerNames).toContain("link_pull_request");
-        expect(workerNames).toContain("pull_request_read");
+        expect(workerNames.toSorted()).toEqual(
+          budget.mcpToolNames.filter(
+            (name) =>
+              ![
+                "watch_pull_request",
+                "unwatch_pull_request",
+                "t3_thread_group",
+                "t3_background_wait",
+              ].includes(name),
+          ),
+        );
         // A cached tool name, even on an existing HTTP session, must not bypass discovery.
         for (const name of ["watch_pull_request", "unwatch_pull_request", "t3_background_wait"]) {
           expect(workerNames).not.toContain(name);
@@ -227,6 +304,16 @@ it.effect(
         yield* settings.updateSettings({ sourceControlProviders: { github: false } });
         const localOnly = (yield* list).map((tool) => tool.name);
         for (const name of hostingTools) expect(localOnly).not.toContain(name);
+        for (const name of [
+          "pull_request_merge",
+          "watch_pull_request",
+          "create_issue",
+          "t3_thread_group",
+        ]) {
+          expect(yield* request(auth, "tools/call", { name, arguments: {} })).toContain(
+            `Tool '${name}' not found`,
+          );
+        }
         for (const name of [
           "t3_worktree_status",
           "t3_thread_list",

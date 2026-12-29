@@ -6,6 +6,14 @@
 the upstream revisions, delegation and watch changes, local decisions and
 the work that still belongs with [#67294](https://github.com/pingdotgg/t3code/pull/67294).
 
+Adapted the common base's
+[PR watch service](https://github.com/pingdotgg/t3code/blob/6cadd6aeecf0a98843c777144a0c96f13f7c4ad4/apps/server/src/pullRequest/PullRequestWatchService.ts)
+and [MCP access declarations](https://github.com/pingdotgg/t3code/blob/6cadd6aeecf0a98843c777144a0c96f13f7c4ad4/apps/server/src/mcp/McpToolAccess.ts)
+to local thread ownership and provider sessions. Keep the Test Rig Auto
+and Full access rules and omit linked-environment forwarding. Use the
+[action input](https://github.com/pingdotgg/t3code/blob/6cadd6aeecf0a98843c777144a0c96f13f7c4ad4/packages/client-runtime/src/work-log/presentation.ts#L1093-L1097)
+to distinguish reads from edits in grouped activity.
+
 ## Native fork recovery
 
 Adapted [#27729](https://github.com/pingdotgg/t3code/commit/c3e5bfc027176c17c7d16e0d758eed120656e7b9).

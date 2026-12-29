@@ -135,7 +135,7 @@ const exercise = (options: Options) =>
       }),
     );
     const toolkit = yield* McpServersToolkit.pipe(
-      Effect.provide(McpServersHandlersLive.pipe(Layer.provide(layer))),
+      Effect.provide(McpServersHandlersLive.layer.pipe(Layer.provide(layer))),
     );
     const response = yield* toolkit
       .handle("t3_mcp_server_update", {

@@ -16,6 +16,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as Environment from "../../../environment/ServerEnvironment.ts";
+import { ProviderContinuationRequests } from "../../../orchestration-v2/ProviderContinuationRequests.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as Settings from "../../../serverSettings.ts";
@@ -29,6 +30,7 @@ const threadId = ThreadId.make("theme-parent");
 const setup = Effect.fn(function* (
   overrides: Partial<OrchestrationV2ThreadShell> = {},
   scopeEnvironment = environmentId,
+  executor: Layer.Layer<ThreadCommandExecutor.ThreadCommandExecutor> = ThreadCommandExecutor.layer,
 ) {
   const caller = {
     id: threadId,
@@ -38,14 +40,13 @@ const setup = Effect.fn(function* (
     interactionMode: "default",
     archivedAt: null,
     deletedAt: null,
-    ...overrides,
   } as OrchestrationV2ThreadShell;
   const settings = yield* Settings.ServerSettingsService.pipe(
     Effect.provide(Settings.ServerSettingsService.layerTest()),
   );
   const dependencies = Layer.mergeAll(
     NodeCrypto.layer,
-    ThreadCommandExecutor.layer,
+    executor,
     Layer.succeed(McpInvocationContext.McpInvocationContext, {
       environmentId: scopeEnvironment,
       threadId,
@@ -55,7 +56,7 @@ const setup = Effect.fn(function* (
       capabilities: new Set(["orchestration" as const]),
     }),
     Layer.mock(ThreadManagement.ThreadManagementService)({
-      getThreadShell: () => Effect.succeed(caller),
+      getThreadShell: () => Effect.sync(() => ({ ...caller, ...overrides })),
     }),
     Layer.mock(Environment.ServerEnvironment)({
       getDescriptor: Effect.succeed({
@@ -69,7 +70,7 @@ const setup = Effect.fn(function* (
     Layer.succeed(Settings.ServerSettingsService, settings),
   );
   const toolkit = yield* ThemeToolkit.pipe(
-    Effect.provide(ThemeHandlersLive.pipe(Layer.provide(dependencies))),
+    Effect.provide(ThemeHandlersLive.layer.pipe(Layer.provide(dependencies))),
   );
   const set = (change: ThemeChange) =>
     toolkit.handle("t3_theme_set", change).pipe(
@@ -185,6 +186,38 @@ it.effect(
         code: "capability_denied",
       });
     }),
+);
+
+it.effect("waits for a pending wake before locking and refuses a lost run inside the lock", () =>
+  Effect.gen(function* () {
+    const order: string[] = [];
+    const caller: { activeRunId: RunId | null } = { activeRunId: null };
+    const executor = Layer.mock(ThreadCommandExecutor.ThreadCommandExecutor)({
+      withLock: (_, effect) =>
+        Effect.suspend(() => {
+          order.push("lock");
+          caller.activeRunId = null;
+          return effect;
+        }),
+    });
+    const { set, settings } = yield* setup(caller, environmentId, executor);
+    const result = yield* set({ appearance: "light" }).pipe(
+      Effect.provideService(ProviderContinuationRequests, {
+        offer: () => Effect.void,
+        take: Effect.never,
+        settled: () =>
+          caller.activeRunId === null
+            ? Effect.sync(() => {
+                order.push("wake");
+                caller.activeRunId = RunId.make("new-run");
+              })
+            : undefined,
+      }),
+    );
+    expect(order).toEqual(["wake", "lock"]);
+    expect(result?.result).toMatchObject({ code: "parent_not_active" });
+    expect((yield* settings.getSettings).environmentAppearance).toBeUndefined();
+  }),
 );
 
 const decode = Schema.decodeUnknownSync(ThemeChange, { onExcessProperty: "error" });

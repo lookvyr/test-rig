@@ -20,6 +20,7 @@ import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 import * as ProviderContinuationRequests from "../../../orchestration-v2/ProviderContinuationRequests.ts";
 import { PullRequestService } from "../../../pullRequest/PullRequestService.ts";
+import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -28,7 +29,10 @@ import * as Stream from "effect/Stream";
 import type { Tool } from "effect/unstable/ai";
 
 import { detail as githubDetail } from "../github/testkit.ts";
-import { checkDispatchModeLimit } from "../../../orchestration-v2/DispatchModeLimit.ts";
+import {
+  checkDispatchModeLimit,
+  provideDispatchModeLimit,
+} from "../../../orchestration-v2/DispatchModeLimit.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import {
   type PullRequestTestThread,
@@ -243,17 +247,18 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     }),
     Layer.mock(Orchestrator.OrchestratorV2)({
       getThreadShell: (id) =>
-        Effect.succeed(
-          id === THREAD_ID && thread
-            ? { ...v2PullRequestThread(thread), snoozedUntil: options.snoozedUntil ?? null }
-            : null,
+        getShell(id).pipe(
+          Effect.map((shell) => shell && { ...shell, snoozedUntil: options.snoozedUntil ?? null }),
         ),
       dispatch,
     }),
     Layer.succeed(Crypto.Crypto, testCrypto),
   );
   const handlers = yield* Layer.build(
-    PullRequestsToolkitHandlersLive.pipe(Layer.provide(dependencies)),
+    PullRequestsToolkitHandlersLive.layer.pipe(
+      Layer.provideMerge(PullRequestWatchService.layer),
+      Layer.provide(dependencies),
+    ),
   );
   const toolkit = yield* Effect.provideContext(PullRequestsToolkit, handlers);
   const call = <Name extends keyof typeof PullRequestsToolkit.tools>(
@@ -277,7 +282,11 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       }),
       Effect.provide(dependencies),
     );
-  return { commands, call, syncs, activeRun, provider };
+  const watches = yield* Effect.provideContext(
+    PullRequestWatchService.PullRequestWatchService,
+    handlers,
+  );
+  return { commands, call, syncs, activeRun, provider, watches };
 });
 
 describe("pull request toolkit handlers", () => {
@@ -681,6 +690,48 @@ describe("pull request toolkit handlers", () => {
         });
         expect(bulk.next).toBe(link.next);
       }),
+  );
+
+  it.effect("a toolkit stop supersedes a service start still resolving the same PR", () =>
+    Effect.gen(function* () {
+      const resolving = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const fixture = yield* makeHarness();
+      const caller = v2PullRequestThread(makeThread([]));
+      const start = yield* fixture.watches
+        .setWatching(
+          Effect.gen(function* () {
+            yield* Deferred.succeed(resolving, undefined);
+            yield* Deferred.await(resume);
+            return {
+              caller,
+              thread: caller,
+              guard: provideDispatchModeLimit(invocation([]), caller),
+              target: {
+                host: "github.com",
+                repository: summary.repository,
+                number: summary.number,
+                url: summary.url,
+              },
+              confirmBranch: false,
+              watching: true,
+            };
+          }),
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(resolving);
+      yield* fixture.call("unwatch_pull_request", { url: summary.url });
+      yield* fixture.call("watch_pull_request", {
+        threadId: ThreadId.make("other"),
+        url: summary.url,
+      });
+      yield* Deferred.succeed(resume, undefined);
+      expect(yield* Fiber.join(start)).toMatchObject({ watching: false, wasWatching: false });
+      expect(yield* Ref.get(fixture.commands)).toMatchObject([
+        { threadId: THREAD_ID, watching: false },
+        { threadId: "other", watching: true },
+      ]);
+    }),
   );
 
   it.effect("a later unwatch wins even if the first summary is still in flight", () =>

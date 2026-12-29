@@ -2723,10 +2723,10 @@ it.effect("shared intake preserves durable attachment bytes after a lost launch 
     );
     assert.isDefined(stored);
     assert.notEqual(stored.attachments[0]?.id, attachment.id);
-    assert.equal(
-      (stored.context?.records[0] as { attachmentId: string }).attachmentId,
-      stored.attachments[0]?.id,
-    );
+    assert.include(stored.context?.records[0], {
+      kind: "file",
+      attachmentId: stored.attachments[0]?.id,
+    });
     const userItem = accepted.turnItems.find(
       (item) => item.type === "user_message" && item.messageId === stored.id,
     );
@@ -3290,7 +3290,7 @@ it.effect(
           .getThreadShell(scope.threadId)
           .pipe(Effect.map((thread) => thread?.activeRunId != null)),
       );
-      const toolkit = yield* ProjectToolkit.pipe(Effect.provide(ProjectHandlersLive));
+      const toolkit = yield* ProjectToolkit.pipe(Effect.provide(ProjectHandlersLive.layer));
       const launch = (params: Parameters<typeof toolkit.handle<"t3_thread_launch">>[1]) =>
         toolkit.handle("t3_thread_launch", params).pipe(
           Stream.unwrap,

@@ -123,7 +123,7 @@ const prepare = (name: string, mode: RuntimeMode) =>
         commandId: CommandId.make(`rename:${target}`),
         title: "Renamed",
       })
-      .pipe(Effect.mapError(dispatchFailure));
+      .pipe(Effect.mapError(dispatchFailure), preflight.guard);
     return { caller, target, preflight, scope, updateMode, rename, orchestrator };
   });
 
@@ -138,7 +138,9 @@ it.layer(layer)("MCP writes rechecked inside orchestration dispatch", (it) => {
         Effect.gen(function* () {
           const { scope, target, updateMode, orchestrator } = yield* prepare(`peer-${mode}`, mode);
           yield* updateMode(target, destination);
-          const toolkit = yield* ThreadToolkit.pipe(Effect.provide(ThreadToolkitHandlersLive));
+          const toolkit = yield* ThreadToolkit.pipe(
+            Effect.provide(ThreadToolkitHandlersLive.layer),
+          );
           for (const action of ["pin", "unpin"] as const) {
             const results = yield* toolkit
               .handle("t3_thread_organize", { action, threadId: target })
@@ -205,7 +207,7 @@ it.layer(layer)("MCP writes rechecked inside orchestration dispatch", (it) => {
           additional: [{ threadId: other, expectedGroup: null }],
           change: { kind: "create", group: { id: "review", name: "Review" } },
         })
-        .pipe(Effect.mapError(dispatchFailure), Effect.flip);
+        .pipe(Effect.mapError(dispatchFailure), preflight.guard, Effect.flip);
       assert.equal(error.code, "runtime_mode_escalation_denied");
       assert.isNull((yield* orchestrator.getThreadShell(target))?.group ?? null);
     }),

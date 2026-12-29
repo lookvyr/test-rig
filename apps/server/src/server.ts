@@ -97,6 +97,7 @@ import * as ResourceMonitorBinary from "./resourceTelemetry/ResourceMonitorBinar
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import { OrchestrationV2ProductionLayerLive } from "./orchestration-v2/runtimeLayer.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
+import * as PullRequestWatchService from "./pullRequest/PullRequestWatchService.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestReadCache from "./pullRequest/PullRequestReadCache.ts";
 import * as PullRequestFilesViewed from "./persistence/PullRequestFilesViewed.ts";
@@ -435,6 +436,7 @@ const RuntimeCoreDependenciesLive = Layer.mergeAll(
   );
 
 const RuntimeDependenciesLive = Layer.mergeAll(
+  PullRequestWatchService.layer,
   CheckpointDiffQuery.layer,
   StorageCleanup.layer,
   KeepAwake.layer,

@@ -20,7 +20,12 @@ import * as ProjectService from "../../../project/ProjectService.ts";
 
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
 import { PullRequestSyncReactor } from "../../../orchestration-v2/PullRequestSyncReactor.ts";
-import { PullRequestService } from "../../../pullRequest/PullRequestService.ts";
+import {
+  PullRequestBranchHasNoneError,
+  PullRequestThreadNotFoundError,
+  PullRequestWatchFailedError,
+  PullRequestWatchFromSubagentError,
+} from "../../../pullRequest/PullRequestWatchService.ts";
 import { ServerSettingsService } from "../../../serverSettings.ts";
 
 const dependencies = [
@@ -102,15 +107,6 @@ export class PullRequestHostRequiredError extends Schema.TaggedError<PullRequest
   }
 }
 
-export class PullRequestThreadNotFoundError extends Schema.TaggedError<PullRequestThreadNotFoundError>()(
-  "PullRequestThreadNotFoundError",
-  { threadId: Schema.String },
-) {
-  override get message(): string {
-    return `Thread ${this.threadId} was not found.`;
-  }
-}
-
 export class PullRequestLinkFailedError extends Schema.TaggedError<PullRequestLinkFailedError>()(
   "PullRequestLinkFailedError",
   { cause: Schema.Defect() },
@@ -126,33 +122,6 @@ export class PullRequestUnlinkFailedError extends Schema.TaggedError<PullRequest
 ) {
   override get message(): string {
     return "Could not unlink the pull request.";
-  }
-}
-
-export class PullRequestBranchHasNoneError extends Schema.TaggedError<PullRequestBranchHasNoneError>()(
-  "PullRequestBranchHasNoneError",
-  {},
-) {
-  override get message(): string {
-    return "This thread's branch has no known PR. Pass number, or open one with pull_request_create.";
-  }
-}
-
-export class PullRequestWatchFailedError extends Schema.TaggedError<PullRequestWatchFailedError>()(
-  "PullRequestWatchFailedError",
-  { cause: Schema.Defect() },
-) {
-  override get message(): string {
-    return "Could not change whether the pull request is watched.";
-  }
-}
-
-export class PullRequestWatchFromSubagentError extends Schema.TaggedError<PullRequestWatchFromSubagentError>()(
-  "PullRequestWatchFromSubagentError",
-  {},
-) {
-  override get message(): string {
-    return "This thread is a subagent, so it cannot watch pull requests. Its parent thread owns the pull request: finish your task and report back instead.";
   }
 }
 
@@ -384,7 +353,7 @@ const WatchPullRequestTool = Tool.make("watch_pull_request", {
   parameters: WatchPullRequestInput,
   success: WatchPullRequestResult,
   failure: PullRequestToolError,
-  dependencies: [...dependencies, PullRequestService],
+  dependencies,
 })
   .annotate(Tool.Title, "Watch pull request")
   .annotate(Tool.Readonly, false)
@@ -398,7 +367,7 @@ const UnwatchPullRequestTool = Tool.make("unwatch_pull_request", {
   parameters: PullRequestTargetInput,
   success: WatchPullRequestResult,
   failure: PullRequestToolError,
-  dependencies: [...dependencies, PullRequestService],
+  dependencies,
 })
   .annotate(Tool.Title, "Stop watching pull request")
   .annotate(Tool.Readonly, false)

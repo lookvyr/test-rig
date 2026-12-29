@@ -44,7 +44,7 @@ const harness = Effect.fn("Issues.test")(function* (options: Options = {}) {
   const fixture = dependencies({ graph: () => withIssue(issue), ...options });
   const layer = Layer.merge(fixture.layer, Layer.mock(JiraService)({}));
   const toolkit = yield* IssuesToolkit.pipe(
-    Effect.provide(IssuesHandlersLive.pipe(Layer.provide(layer))),
+    Effect.provide(IssuesHandlersLive.layer.pipe(Layer.provide(layer))),
   );
   const call = <Name extends keyof typeof IssuesToolkit.tools>(
     name: Name,

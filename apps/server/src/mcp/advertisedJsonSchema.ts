@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/unstable/ai";
 
 import type { McpInvocationContext } from "./McpInvocationContext.ts";
+import type { HandlersLayer } from "./McpToolAccess.ts";
 
 /** Compact advertised input schemas without changing the tool's decoder. */
 export function compactJsonSchema(schema: JsonSchema.JsonSchema): JsonSchema.JsonSchema {
@@ -198,9 +199,10 @@ export const decodeAsAdvertised = <Tools extends Record<string, Tool.Any>>(
 // object. Its entries carry those requirements. Keep them in the server layer's
 // type so a missing dependency fails the build, even for infrequently used tools.
 // The auth middleware and MCP transport inject the two request-local services.
-export const compactToolkit = <Tools extends Record<string, Tool.Any>>(
-  toolkit: Toolkit.Toolkit<Tools>,
+export const compactToolkit = <Tools extends Record<string, Tool.Any>, EX, RX>(
+  handlers: HandlersLayer<Tools, EX, RX>,
 ) => {
+  const { toolkit } = handlers;
   const registration = McpServer.registerToolkit(decodeAsAdvertised(toolkit));
   type Services = Exclude<
     Tool.HandlerServices<Tools[keyof Tools]>,
@@ -222,5 +224,5 @@ export const compactToolkit = <Tools extends Record<string, Tool.Any>>(
           }),
       })),
     ),
-  ).pipe(Layer.provide(McpServer.McpServer.layer));
+  ).pipe(Layer.provide(McpServer.McpServer.layer), Layer.provide(handlers.layer));
 };

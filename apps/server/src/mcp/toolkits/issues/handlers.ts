@@ -1,14 +1,13 @@
+import * as Access from "../../McpToolAccess.ts";
 import { PositiveInt, type ThreadId, type ThreadIssueLink } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { provideDispatchModeLimit } from "../../../orchestration-v2/DispatchModeLimit.ts";
 import { OrchestratorV2 } from "../../../orchestration-v2/Orchestrator.ts";
 import { ProjectService } from "../../../project/ProjectService.ts";
 import { requireMcpCapability } from "../../McpInvocationContext.ts";
 import {
   readThread,
-  readWritableThread,
   assertUnattendedCaller,
   dispatchFailure,
   unavailable,
@@ -173,9 +172,8 @@ const listLinks = Effect.fn("GitHubIssues.listLinks")(function* (input: {
 const githubLink = Effect.fn("GitHubIssues.link")(function* (
   input: typeof LinkInput.Type,
   linked: boolean,
-  projection: { thread: import("@t3tools/contracts").OrchestrationV2AppThread },
+  thread: Access.ThreadAccess["thread"],
 ) {
-  const { thread } = projection;
   if (linked) yield* requireGitHubEnabled;
   const links = thread.issues ?? [];
   const projects = yield* ProjectService;
@@ -204,14 +202,13 @@ const githubLink = Effect.fn("GitHubIssues.link")(function* (
 const setLink = Effect.fn("Issues.setLink")(function* (
   input: typeof LinkInput.Type,
   linked: boolean,
+  { caller, thread }: Access.ThreadAccess,
 ) {
-  const scope = yield* requireMcpCapability("pull-requests");
-  const { caller, projection } = yield* readWritableThread(input.threadId);
-  const thread = projection.thread;
+  yield* requireMcpCapability("pull-requests");
   if (thread.id !== caller.id)
     yield* assertUnattendedCaller(caller, "Changes to another thread's issues");
   const resolve = Effect.gen(function* () {
-    if (!Jira.isJira(input)) return yield* githubLink(input, linked, projection);
+    if (!Jira.isJira(input)) return yield* githubLink(input, linked, thread);
     if (caller.projectId !== thread.projectId)
       return yield* denied("Use a thread in the calling Jira project.");
     const issues = thread.issues ?? [];
@@ -234,32 +231,50 @@ const setLink = Effect.fn("Issues.setLink")(function* (
         linked,
         issue,
       })
-      .pipe(provideDispatchModeLimit(scope, caller), Effect.mapError(dispatchFailure));
+      .pipe(Effect.mapError(dispatchFailure));
   }
   return { ref, existed: previous !== undefined };
 });
 
-export const IssuesHandlersLive = IssuesToolkit.toLayer({
-  list_issues: (input) =>
+export const IssuesHandlersLive = Access.toLayer(IssuesToolkit, {
+  list_issues: Access.reads((input) =>
     Effect.gen(function* () {
       return (yield* Jira.useJira(input.tracker))
         ? yield* Jira.list(input)
         : yield* listIssues(input);
     }),
-  read_issue: (input) => (Jira.isJira(input) ? Jira.read(input) : readIssue(input)),
-  create_issue: (input) =>
+  ),
+  read_issue: Access.reads((input) =>
+    Effect.gen(function* () {
+      return Jira.isJira(input) ? yield* Jira.read(input) : yield* readIssue(input);
+    }),
+  ),
+  create_issue: Access.writesWithCapability("pull-requests", (input) =>
     Effect.gen(function* () {
       return (yield* Jira.useJira(input.tracker))
         ? yield* Jira.create(input)
         : yield* createIssue(input);
     }),
-  comment_on_issue: (input) => (Jira.isJira(input) ? Jira.comment(input) : comment(input)),
-  set_issue_state: (input) => (Jira.isJira(input) ? Jira.changeState(input) : changeState(input)),
-  list_thread_issues: listLinks,
-  link_issue: (input) =>
-    setLink(input, true).pipe(
+  ),
+  comment_on_issue: Access.writesWithCapability("pull-requests", (input) =>
+    Effect.gen(function* () {
+      return Jira.isJira(input) ? yield* Jira.comment(input) : yield* comment(input);
+    }),
+  ),
+  set_issue_state: Access.writesWithCapability("pull-requests", (input) =>
+    Effect.gen(function* () {
+      return Jira.isJira(input) ? yield* Jira.changeState(input) : yield* changeState(input);
+    }),
+  ),
+  list_thread_issues: Access.reads(listLinks),
+  link_issue: Access.writesThread((input, access) =>
+    setLink(input, true, access).pipe(
       Effect.map(({ ref, existed }) => ({ ...ref, alreadyLinked: existed })),
     ),
-  unlink_issue: (input) =>
-    setLink(input, false).pipe(Effect.map(({ ref, existed }) => ({ ...ref, wasLinked: existed }))),
+  ),
+  unlink_issue: Access.writesThread((input, access) =>
+    setLink(input, false, access).pipe(
+      Effect.map(({ ref, existed }) => ({ ...ref, wasLinked: existed })),
+    ),
+  ),
 });

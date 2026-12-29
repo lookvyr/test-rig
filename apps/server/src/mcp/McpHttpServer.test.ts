@@ -1,10 +1,12 @@
 import { SecretRequests } from "../secrets/SecretRequests.ts";
+import { v2ThreadShell } from "../orchestration-v2/testkit/fixtures.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { expect, it } from "@effect/vitest";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
+  RunId,
   OrchestratorMcpFailure,
   PreviewTabId,
   ProviderInstanceId,
@@ -20,6 +22,7 @@ import { McpProtocol, McpSchema, McpServer, Toolkit } from "effect/unstable/ai";
 import { HttpBody, HttpClient, HttpRouter, HttpServerResponse } from "effect/unstable/http";
 
 import * as McpHttpServer from "./McpHttpServer.ts";
+import * as Access from "./McpToolAccess.ts";
 import { compactToolkit } from "./advertisedJsonSchema.ts";
 import { OrchestratorMcpService } from "./OrchestratorMcpService.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
@@ -75,7 +78,17 @@ const client = McpSchema.McpServerClient.of({
 });
 const TestLayer = McpHttpServer.PreviewToolkitRegistrationLive.pipe(
   Layer.provide(Layer.mock(SecretRequests)({})),
-  Layer.provide(Layer.mock(ThreadManagementService)({})),
+  Layer.provide(
+    Layer.mock(ThreadManagementService)({
+      getThreadShell: (id) =>
+        Effect.succeed({
+          ...v2ThreadShell,
+          id,
+          activeRunId: RunId.make("preview-run"),
+          providerInstanceId: invocation.providerInstanceId,
+        }),
+    }),
+  ),
   Layer.provideMerge(McpServer.McpServer.layer),
   Layer.provideMerge(PreviewAutomationBroker.layer.pipe(Layer.provide(NodeServices.layer))),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "test-rig-mcp-snapshots-" })),
@@ -89,7 +102,7 @@ const recordingTools = (calls: Array<unknown>) => {
     OrchestratorToolkit.tools.t3_thread_read,
     ThreadToolkit.tools.t3_thread_organize,
   );
-  const record = (input: unknown) =>
+  const record = Access.reads((input: unknown) =>
     Effect.sync(() => calls.push(input)).pipe(
       Effect.andThen(
         Effect.fail(
@@ -99,16 +112,16 @@ const recordingTools = (calls: Array<unknown>) => {
           }),
         ),
       ),
-    );
-  return compactToolkit(toolkit).pipe(
-    Layer.provide(
-      toolkit.toLayer({
-        delegate_task: record,
-        create_threads: record,
-        t3_thread_read: record,
-        t3_thread_organize: record,
-      }),
     ),
+  );
+  return compactToolkit(
+    Access.toLayer(toolkit, {
+      delegate_task: record,
+      create_threads: record,
+      t3_thread_read: record,
+      t3_thread_organize: record,
+    }),
+  ).pipe(
     Layer.provide(Layer.mock(OrchestratorMcpService)({})),
     Layer.provide(Layer.mock(ThreadManagementService)({})),
     Layer.provideMerge(McpServer.McpServer.layer),

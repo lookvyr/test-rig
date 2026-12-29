@@ -65,6 +65,33 @@ Keep the local integration switches, one-time approvals for GitHub and Jira
 writes, and local diagnostics. Exclude cross-machine orchestration, Connect,
 new cloud sign-ins, relays and external telemetry.
 
+## Shared services for the port
+
+The local [PR watch service](../../apps/server/src/pullRequest/PullRequestWatchService.ts)
+owns start and stop ordering for each thread and PR. Pass it the effect that
+resolves the authorized caller and target. This lets it order calls before a
+slow lookup can let an earlier start undo a later stop. It checks ownership,
+reads the baseline, dispatches under the caller's limits and reports the
+saved state. The [MCP handler](../../apps/server/src/mcp/toolkits/pullRequests/handlers.ts)
+parses input and tells the agent what to do next. Ordinary delegates still
+report PRs to their parent. Update the service and tool discovery together
+when the server can identify adopted workers.
+
+Each MCP handler declares its access through
+[McpToolAccess](../../apps/server/src/mcp/McpToolAccess.ts). Register the
+toolkit together with its checked handlers. For tools that both read and
+write, select the rule from the actual action. Wait for any pending provider
+wake before taking the thread lock and recheck ownership inside it. Preserve
+the separate GitHub and Jira write approvals.
+
+The [registration test](../../apps/server/src/mcp/toolkits/worktree/registration.test.ts)
+checks the tools the server actually advertises, their activity labels and
+direct calls with restricted credentials. The [provider tests](../../apps/server/src/provider/AgentContextBudget.test.ts)
+measure the built-in instructions for Claude, Codex and Copilot. Review
+changes to the [context baseline](../../apps/server/src/provider/agentContextBudget.json)
+when adding tools or instructions. The byte counts exclude user content,
+additional MCP servers and workspace-specific prompts.
+
 ## Decisions for the feature port
 
 1. Bring promotion, demotion, launch, assignment, return and cleanup together

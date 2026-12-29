@@ -1,3 +1,4 @@
+import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
 import {
   NonNegativeInt,
   OrchestratorMcpFailure,
@@ -6,7 +7,7 @@ import {
   PreviewTabId,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/unstable/ai";
+import { McpSchema, Tool, Toolkit } from "effect/unstable/ai";
 import * as PreviewManager from "../../../preview/Manager.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
@@ -16,6 +17,7 @@ const shared = {
   failureMode: "return" as const,
   dependencies: [
     McpInvocationContext.McpInvocationContext,
+    ThreadManagementService,
     PreviewManager.PreviewManager,
     PreviewAutomationBroker.PreviewAutomationBroker,
   ],
@@ -41,4 +43,7 @@ const PreviewCloseTool = Tool.make("t3_preview_close", {
   parameters: Schema.Struct({ tabId: PreviewTabId }),
   success: Schema.Struct({}),
 }).annotate(Tool.Destructive, true);
-export const PreviewControlsToolkit = Toolkit.make(PreviewListTool, PreviewCloseTool);
+export const PreviewControlsToolkit = Toolkit.make(
+  PreviewListTool.annotate(McpSchema.EnabledWhen, McpInvocationContext.previewEnabled),
+  PreviewCloseTool.annotate(McpSchema.EnabledWhen, McpInvocationContext.previewEnabled),
+);

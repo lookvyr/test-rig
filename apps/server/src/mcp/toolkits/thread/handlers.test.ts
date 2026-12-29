@@ -163,7 +163,7 @@ function organizeFixture(
       }),
     );
     const toolkit = yield* ThreadToolkit.pipe(
-      Effect.provide(ThreadToolkitHandlersLive.pipe(Layer.provide(dependencies))),
+      Effect.provide(ThreadToolkitHandlersLive.layer.pipe(Layer.provide(dependencies))),
     );
 
     const handle = <Name extends keyof typeof ThreadToolkit.tools>(

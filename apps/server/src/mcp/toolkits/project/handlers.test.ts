@@ -113,7 +113,7 @@ it.effect("attributes a launched thread's first message to the calling thread", 
       ),
     );
     const toolkit = yield* ProjectToolkit.pipe(
-      Effect.provide(ProjectHandlersLive.pipe(Layer.provide(dependencies))),
+      Effect.provide(ProjectHandlersLive.layer.pipe(Layer.provide(dependencies))),
     );
     for (const [selection, code] of [
       [{ ...modelSelection, model: "unknown" }, "model_unavailable"],
@@ -227,7 +227,7 @@ it.effect("launches a scratch thread into the Scratch project", () =>
       ),
     );
     const toolkit = yield* ProjectToolkit.pipe(
-      Effect.provide(ProjectHandlersLive.pipe(Layer.provide(dependencies))),
+      Effect.provide(ProjectHandlersLive.layer.pipe(Layer.provide(dependencies))),
     );
     const handle = (params: Parameters<typeof toolkit.handle<"t3_thread_launch">>[1]) =>
       toolkit
@@ -332,7 +332,7 @@ it.effect("starts a project from just a title when workspaceRoot is omitted", ()
       ),
     );
     const toolkit = yield* ProjectToolkit.pipe(
-      Effect.provide(ProjectHandlersLive.pipe(Layer.provide(dependencies))),
+      Effect.provide(ProjectHandlersLive.layer.pipe(Layer.provide(dependencies))),
     );
     const handle = (params: Parameters<typeof toolkit.handle<"t3_project_create">>[1]) =>
       toolkit
@@ -441,7 +441,7 @@ const launchFrom = (
       ),
     );
     const toolkit = yield* ProjectToolkit.pipe(
-      Effect.provide(ProjectHandlersLive.pipe(Layer.provide(dependencies))),
+      Effect.provide(ProjectHandlersLive.layer.pipe(Layer.provide(dependencies))),
     );
     const result = yield* toolkit
       .handle("t3_thread_launch", {

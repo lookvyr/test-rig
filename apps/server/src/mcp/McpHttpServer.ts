@@ -6,37 +6,25 @@ import {
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
-import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { OrchestratorToolkitHandlersLive } from "./toolkits/orchestrator/handlers.ts";
-import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { ThreadToolkitHandlersLive } from "./toolkits/thread/handlers.ts";
-import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 import { WorktreeToolkitHandlersLive } from "./toolkits/worktree/handlers.ts";
-import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { PreviewControlsHandlersLive } from "./toolkits/previewControls/handlers.ts";
-import { McpServersToolkit } from "./toolkits/mcpServers/tools.ts";
 import { McpServersHandlersLive } from "./toolkits/mcpServers/handlers.ts";
-import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import { ThemeHandlersLive } from "./toolkits/theme/handlers.ts";
-import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import { EnvironmentHandlersLive } from "./toolkits/environment/handlers.ts";
-import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import { ProjectHandlersLive } from "./toolkits/project/handlers.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import type * as ProjectService from "../project/ProjectService.ts";
-import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
+import { HtmlPreviewTool } from "./toolkits/html/tools.ts";
 import { HtmlPreviewHandlersLive, HtmlRenderHandlersLive } from "./toolkits/html/handlers.ts";
-import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import { AttachmentHandlersLive } from "./toolkits/attachment/handlers.ts";
 import { guideStoreLayer } from "./toolkits/github/guideStore.ts";
-import { GitHubToolkit } from "./toolkits/github/tools.ts";
 import { GitHubHandlersLive } from "./toolkits/github/handlers.ts";
 import { JiraService } from "../jira/JiraService.ts";
-import { IssuesToolkit } from "./toolkits/issues/tools.ts";
 import { IssuesHandlersLive } from "./toolkits/issues/handlers.ts";
-import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
 import { PullRequestsToolkitHandlersLive } from "./toolkits/pullRequests/handlers.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -69,11 +57,7 @@ import {
   PreviewSnapshotToolkitHandlersLive,
   PreviewStandardToolkitHandlersLive,
 } from "./toolkits/preview/handlers.ts";
-import {
-  PreviewSnapshotTool,
-  PreviewSnapshotToolkit,
-  PreviewStandardToolkit,
-} from "./toolkits/preview/tools.ts";
+import { PreviewSnapshotTool } from "./toolkits/preview/tools.ts";
 
 const encodeJsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
@@ -232,7 +216,7 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
   const saveServices = yield* Effect.context<
     ServerConfig.ServerConfig | FileSystem.FileSystem | Path.Path | Crypto.Crypto
   >();
-  const built = yield* decodeAsAdvertised(PreviewSnapshotToolkit);
+  const built = yield* decodeAsAdvertised(PreviewSnapshotToolkitHandlersLive.toolkit);
   const tool = PreviewSnapshotTool;
   yield* server.addTool({
     tool: new McpSchema.Tool({
@@ -329,12 +313,10 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
   });
 });
 
-const PreviewStandardToolkitRegistrationLive = compactToolkit(PreviewStandardToolkit).pipe(
-  Layer.provide(PreviewStandardToolkitHandlersLive),
-);
+const PreviewStandardToolkitRegistrationLive = compactToolkit(PreviewStandardToolkitHandlersLive);
 
 const PreviewSnapshotRegistrationLive = Layer.effectDiscard(registerPreviewSnapshot()).pipe(
-  Layer.provide(PreviewSnapshotToolkitHandlersLive),
+  Layer.provide(PreviewSnapshotToolkitHandlersLive.layer),
 );
 
 export const PreviewToolkitRegistrationLive = Layer.mergeAll(
@@ -342,34 +324,23 @@ export const PreviewToolkitRegistrationLive = Layer.mergeAll(
   PreviewSnapshotRegistrationLive,
 );
 
-export const OrchestratorToolkitRegistrationLive = compactToolkit(OrchestratorToolkit).pipe(
-  Layer.provide(OrchestratorToolkitHandlersLive),
-  Layer.provide(OrchestratorMcpService.layer),
-  Layer.provide(ThreadMetadataMcpService.layer),
-);
+export const OrchestratorToolkitRegistrationLive = compactToolkit(
+  OrchestratorToolkitHandlersLive,
+).pipe(Layer.provide(OrchestratorMcpService.layer), Layer.provide(ThreadMetadataMcpService.layer));
 
-export const ThreadToolkitRegistrationLive = compactToolkit(ThreadToolkit).pipe(
-  Layer.provide(ThreadToolkitHandlersLive),
-);
+export const ThreadToolkitRegistrationLive = compactToolkit(ThreadToolkitHandlersLive);
 
-const WorktreeToolkitRegistrationLive = compactToolkit(WorktreeToolkit).pipe(
-  Layer.provide(WorktreeToolkitHandlersLive),
+const WorktreeToolkitRegistrationLive = compactToolkit(WorktreeToolkitHandlersLive).pipe(
   Layer.provide(WorktreeMcpService.layer),
 );
 
-const PreviewControlsRegistrationLive = compactToolkit(PreviewControlsToolkit).pipe(
-  Layer.provide(PreviewControlsHandlersLive),
-);
+const PreviewControlsRegistrationLive = compactToolkit(PreviewControlsHandlersLive);
 
-const ThemeRegistrationLive = compactToolkit(ThemeToolkit).pipe(Layer.provide(ThemeHandlersLive));
+const ThemeRegistrationLive = compactToolkit(ThemeHandlersLive);
 
-const EnvironmentRegistrationLive = compactToolkit(EnvironmentToolkit).pipe(
-  Layer.provide(EnvironmentHandlersLive),
-);
+const EnvironmentRegistrationLive = compactToolkit(EnvironmentHandlersLive);
 
-const ProjectRegistrationLive = compactToolkit(ProjectToolkit).pipe(
-  Layer.provide(ProjectHandlersLive),
-);
+const ProjectRegistrationLive = compactToolkit(ProjectHandlersLive);
 
 // MCP images belong in image content, never base64 inside the text metadata.
 const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(function* () {
@@ -379,7 +350,7 @@ const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(funct
     | ThreadManagementService.ThreadManagementService
     | ProjectService.ProjectService
   >();
-  const built = yield* decodeAsAdvertised(HtmlPreviewToolkit);
+  const built = yield* decodeAsAdvertised(HtmlPreviewHandlersLive.toolkit);
   const tool = HtmlPreviewTool;
   yield* server.addTool({
     tool: new McpSchema.Tool({
@@ -447,21 +418,17 @@ const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(funct
 });
 
 export const HtmlPreviewRegistrationLive = Layer.effectDiscard(registerHtmlPreview()).pipe(
-  Layer.provide(HtmlPreviewHandlersLive),
+  Layer.provide(HtmlPreviewHandlersLive.layer),
 );
 
 const HtmlRenderRegistrationLive = Layer.mergeAll(
-  compactToolkit(HtmlRenderToolkit).pipe(Layer.provide(HtmlRenderHandlersLive)),
+  compactToolkit(HtmlRenderHandlersLive),
   HtmlPreviewRegistrationLive,
 ).pipe(Layer.provide(HtmlRender.layer), Layer.provide(PreviewBrowser.layer));
 
-const AttachmentRegistrationLive = compactToolkit(AttachmentToolkit).pipe(
-  Layer.provide(AttachmentHandlersLive),
-);
+const AttachmentRegistrationLive = compactToolkit(AttachmentHandlersLive);
 
-export const PullRequestsToolkitRegistrationLive = compactToolkit(PullRequestsToolkit).pipe(
-  Layer.provide(PullRequestsToolkitHandlersLive),
-);
+export const PullRequestsToolkitRegistrationLive = compactToolkit(PullRequestsToolkitHandlersLive);
 
 const McpTransportLive = McpServer.layerHttp({
   name: "Test Rig",
@@ -477,15 +444,12 @@ export const layer = Layer.mergeAll(
   WorktreeToolkitRegistrationLive,
   PreviewControlsRegistrationLive,
   EnvironmentRegistrationLive,
-  compactToolkit(McpServersToolkit).pipe(Layer.provide(McpServersHandlersLive)),
+  compactToolkit(McpServersHandlersLive),
   ThemeRegistrationLive,
   ProjectRegistrationLive,
   AttachmentRegistrationLive,
   HtmlRenderRegistrationLive,
   PullRequestsToolkitRegistrationLive,
-  compactToolkit(GitHubToolkit).pipe(
-    Layer.provide(GitHubHandlersLive),
-    Layer.provide(guideStoreLayer),
-  ),
-  compactToolkit(IssuesToolkit).pipe(Layer.provide(IssuesHandlersLive)),
+  compactToolkit(GitHubHandlersLive).pipe(Layer.provide(guideStoreLayer)),
+  compactToolkit(IssuesHandlersLive),
 ).pipe(Layer.provideMerge(McpTransportLive));

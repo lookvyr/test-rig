@@ -1,4 +1,4 @@
-import { withDispatchModeLimit } from "../../dispatchAccess.ts";
+import * as Access from "../../McpToolAccess.ts";
 import {
   type ChatAttachment,
   type CommandId,
@@ -13,12 +13,7 @@ import { requestCommandId, requestDigest } from "../../McpRequestId.ts";
 import * as Upload from "../../../assets/AttachmentUpload.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
-import {
-  newCommandId,
-  readMutationCaller,
-  readWritableThread,
-  unavailable,
-} from "../../threadAccess.ts";
+import { newCommandId, unavailable } from "../../threadAccess.ts";
 import { AttachmentToolkit } from "./tools.ts";
 
 export const assertPendingUploadOwnership = (
@@ -61,20 +56,20 @@ const changedRequest = () =>
     message: "This clientRequestId was used for another send. Use a new key for a new message.",
   });
 
-export const AttachmentHandlersLive = AttachmentToolkit.toLayer(
+export const AttachmentHandlersLive = Access.toLayer(
+  AttachmentToolkit,
   Effect.gen(function* () {
     const sends = yield* makeKeyedSerialExecutor<CommandId>();
-    return AttachmentToolkit.of({
-      t3_attachment_prepare_upload: (input) =>
+    return {
+      t3_attachment_prepare_upload: Access.writes((input, { scope }) =>
         Effect.gen(function* () {
-          const { scope } = yield* readMutationCaller();
           return yield* Upload.issueAttachmentUploadUrl(input.upload, scope.threadId).pipe(
             Effect.mapError(unavailable),
           );
         }),
-      t3_attachment_discard: (input) =>
+      ),
+      t3_attachment_discard: Access.writes((input, { scope }) =>
         Effect.gen(function* () {
-          const { scope } = yield* readMutationCaller();
           yield* Upload.deletePendingAttachment(input.attachmentId, scope.threadId).pipe(
             Effect.mapError(
               (error) =>
@@ -83,16 +78,13 @@ export const AttachmentHandlersLive = AttachmentToolkit.toLayer(
           );
           return {};
         }),
-      t3_thread_send_attachments: (input) =>
+      ),
+      t3_thread_send_attachments: Access.writesThread((input, { threads, thread, scope }) =>
         Effect.gen(function* () {
           // Fresh uploads are checked against their owner. Only a reference to a
           // previously sent attachment needs the destination's message history.
           const pendingOnly = input.attachments.every(Claims.attachmentIsPendingUpload);
-          const { threads, projection, scope, caller } = yield* readWritableThread(
-            input.threadId,
-            pendingOnly ? [] : ["messages"],
-          );
-          if (projection.thread.archivedAt !== null)
+          if (thread.archivedAt !== null)
             return yield* new OrchestratorMcpFailure({
               code: "invalid_request",
               message: "Unarchive the target thread before sending attachments.",
@@ -101,7 +93,7 @@ export const AttachmentHandlersLive = AttachmentToolkit.toLayer(
             input.clientRequestId === undefined
               ? yield* newCommandId()
               : yield* requestCommandId(scope.threadId, "attachments", input.clientRequestId);
-          const target = { projectId: projection.thread.projectId, threadId: projection.thread.id };
+          const target = { projectId: thread.projectId, threadId: thread.id };
           // Hash the unclaimed ids in a fixed field order. Claiming an upload assigns a
           // fresh target id, and the original upload may no longer exist on a retry.
           const messageId =
@@ -166,9 +158,14 @@ export const AttachmentHandlersLive = AttachmentToolkit.toLayer(
                   return accepted;
                 }
               }
+              const messages = pendingOnly
+                ? []
+                : (yield* threads
+                    .getProjectThreadRecords(target, ["messages"])
+                    .pipe(Effect.mapError(unavailable))).messages;
               const attachments = yield* resolveAttachmentReferences(
                 input.attachments,
-                pendingOnly ? [] : projection.messages.flatMap((message) => message.attachments),
+                messages.flatMap((message) => message.attachments),
               );
               yield* assertPendingUploadOwnership(attachments, scope.threadId);
               const result = yield* ThreadMessageIntake.sendToThread({
@@ -184,13 +181,13 @@ export const AttachmentHandlersLive = AttachmentToolkit.toLayer(
                       })
                     : unavailable(),
                 ),
-                withDispatchModeLimit(scope, caller),
               );
               return result.run;
             }),
           );
           return { threadId: target.threadId, messageId, runId: run.id, status: run.status };
         }),
-    });
+      ),
+    } satisfies Access.Handlers<typeof AttachmentToolkit.tools>;
   }),
 );

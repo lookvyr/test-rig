@@ -1571,7 +1571,7 @@ it.layer(TestLayer)("OrchestrationV2LayerLive", (it) => {
       const environmentId = EnvironmentId.make("preference-tool-test");
       const settings = yield* ServerSettings.ServerSettingsService;
       const enabled = !(yield* settings.getSettings).newWorktreesStartFromOrigin;
-      const toolkit = yield* EnvironmentToolkit.pipe(Effect.provide(EnvironmentHandlersLive));
+      const toolkit = yield* EnvironmentToolkit.pipe(Effect.provide(EnvironmentHandlersLive.layer));
       const results = yield* toolkit
         .handle("t3_environment_preferences_update", { newWorktreesStartFromOrigin: enabled })
         .pipe(

@@ -1,3 +1,4 @@
+import * as Access from "../../McpToolAccess.ts";
 import * as Effect from "effect/Effect";
 import * as Preview from "../../../preview/Manager.ts";
 import { requireMcpCapability } from "../../McpInvocationContext.ts";
@@ -10,8 +11,8 @@ const access = Effect.gen(function* () {
   const scope = yield* requireMcpCapability("preview");
   return { scope, manager: yield* Preview.PreviewManager };
 });
-export const PreviewControlsHandlersLive = PreviewControlsToolkit.toLayer({
-  t3_preview_list: (input) =>
+export const PreviewControlsHandlersLive = Access.toLayer(PreviewControlsToolkit, {
+  t3_preview_list: Access.readsAsCaller((input) =>
     Effect.gen(function* () {
       const { scope, manager } = yield* access;
       const result = yield* manager.list({ threadId: scope.threadId });
@@ -23,7 +24,8 @@ export const PreviewControlsHandlersLive = PreviewControlsToolkit.toLayer({
         nextCursor: end < result.sessions.length ? end : null,
       };
     }),
-  t3_preview_close: (input) =>
+  ),
+  t3_preview_close: Access.writesWithCapability("preview", (input) =>
     Effect.gen(function* () {
       const { scope, manager } = yield* access;
       const { sessions } = yield* manager.list({ threadId: scope.threadId });
@@ -40,4 +42,5 @@ export const PreviewControlsHandlersLive = PreviewControlsToolkit.toLayer({
         .pipe(Effect.mapError(unavailable));
       return {};
     }),
+  ),
 });

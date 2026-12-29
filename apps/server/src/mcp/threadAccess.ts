@@ -1,8 +1,10 @@
+import { DispatchModeRefusal } from "../orchestration-v2/DispatchModeLimit.ts";
 import {
-  DispatchModeRefusal,
-  provideDispatchModeLimit,
-} from "../orchestration-v2/DispatchModeLimit.ts";
-import { dispatchRefusal, awaitingCallerRun, loadAfterPendingWake } from "./dispatchAccess.ts";
+  withDispatchModeLimit,
+  dispatchRefusal,
+  awaitingCallerRun,
+  loadAfterPendingWake,
+} from "./dispatchAccess.ts";
 import type {
   ProjectionRecordField,
   ProjectionRecordFilter,
@@ -70,9 +72,11 @@ export const assertUnattendedCaller = (
         }),
       );
 
-export const readCaller = Effect.fn("mcp.readCaller")(function* () {
+export const readCaller = Effect.fn("mcp.readCaller")(function* (
+  capability: McpInvocationContext.McpCapability = "orchestration",
+) {
   const scope = yield* McpInvocationContext.McpInvocationContext;
-  if (!scope.capabilities.has("orchestration")) {
+  if (!scope.capabilities.has(capability)) {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
       message: "This credential cannot control threads.",
@@ -89,7 +93,9 @@ export const readCaller = Effect.fn("mcp.readCaller")(function* () {
   return { scope, threads, caller };
 });
 
-function assertLiveCaller({
+export type Caller = Effect.Success<ReturnType<typeof readCaller>>;
+
+export function assertLiveCaller({
   caller,
   scope,
 }: {
@@ -105,20 +111,21 @@ function assertLiveCaller({
         }),
       );
 }
-export const readMutationCaller = Effect.fn("mcp.readMutationCaller")(function* () {
+export const readMutationCaller = Effect.fn("mcp.readMutationCaller")(function* (
+  capability: McpInvocationContext.McpCapability = "orchestration",
+) {
   const scope = yield* McpInvocationContext.McpInvocationContext;
-  const context = yield* loadAfterPendingWake(scope, readCaller(), ({ caller }) =>
+  const context = yield* loadAfterPendingWake(scope, readCaller(capability), ({ caller }) =>
     awaitingCallerRun(scope, caller),
   );
   yield* assertLiveCaller(context);
   return context;
 });
 
-/** A local thread ID identifies its owning project. Never trust a caller-supplied project ID. */
-export const readThread = Effect.fn("mcp.readThread")(function* <
-  K extends ProjectionRecordField = never,
->(threadId?: ThreadId, fields: ReadonlyArray<K> = [], filter?: ProjectionRecordFilter) {
-  const { scope, threads, caller } = yield* readCaller();
+export const readTarget = Effect.fn("mcp.readTarget")(function* (
+  { caller, threads }: Pick<Caller, "caller" | "threads">,
+  threadId?: ThreadId,
+) {
   const target =
     threadId === undefined || threadId === caller.id
       ? caller
@@ -129,6 +136,15 @@ export const readThread = Effect.fn("mcp.readThread")(function* <
       message: "The target thread was not found.",
     });
   }
+  return target;
+});
+
+/** A local thread ID identifies its owning project. Never trust a caller-supplied project ID. */
+export const readThread = Effect.fn("mcp.readThread")(function* <
+  K extends ProjectionRecordField = never,
+>(threadId?: ThreadId, fields: ReadonlyArray<K> = [], filter?: ProjectionRecordFilter) {
+  const { scope, threads, caller } = yield* readCaller();
+  const target = yield* readTarget({ caller, threads }, threadId);
   const projection = yield* threads
     .getProjectThreadRecords({ projectId: target.projectId, threadId: target.id }, fields, {
       turnItemTypes: ["user_input_request"],
@@ -147,34 +163,24 @@ export const readThread = Effect.fn("mcp.readThread")(function* <
   return { scope, threads, caller, projection };
 });
 
-export const readWritableThread = Effect.fn("mcp.readWritableThread")(function* <
-  K extends ProjectionRecordField = never,
->(threadId?: ThreadId, fields: ReadonlyArray<K> = [], filter?: ProjectionRecordFilter) {
-  const scope = yield* McpInvocationContext.McpInvocationContext;
-  const context = yield* loadAfterPendingWake(
-    scope,
-    readThread(threadId, fields, filter),
-    ({ caller }) => awaitingCallerRun(scope, caller),
-  );
-  yield* assertLiveCaller(context);
-  yield* OrchestrationMcp.resolveRuntimeMode(
-    context.caller.runtimeMode,
-    context.projection.thread.runtimeMode,
-  );
-  yield* OrchestrationMcp.resolveInteractionMode(
-    context.caller.interactionMode,
-    context.projection.thread.interactionMode,
-  );
-  // The target can change after preflight. Carry the original permissions into
-  // every thread-tool write, including a settle deferred to the end of a turn.
-  const guard = provideDispatchModeLimit(context.scope, context.caller);
-  const threads: ThreadManagement.ThreadManagementServiceShape = {
-    ...context.threads,
-    dispatch: (command) => context.threads.dispatch(command).pipe(guard),
-    steerQueuedRun: (input) => context.threads.steerQueuedRun(input).pipe(guard),
-    settleThread: (input) => context.threads.settleThread(input).pipe(guard),
-  };
-  return { ...context, threads };
+type Modes = Pick<OrchestrationV2ThreadShell, "runtimeMode" | "interactionMode">;
+
+export const assertTargetWithinLimits = Effect.fn("mcp.assertTargetWithinLimits")(function* (
+  caller: Modes,
+  target: Modes,
+) {
+  yield* OrchestrationMcp.resolveRuntimeMode(caller.runtimeMode, target.runtimeMode);
+  yield* OrchestrationMcp.resolveInteractionMode(caller.interactionMode, target.interactionMode);
+});
+
+/** A write only needs shell state for preflight. Fetch history separately when an operation uses it. */
+export const readWritableThread = Effect.fn("mcp.readWritableThread")(function* (
+  threadId?: ThreadId,
+) {
+  const context = yield* readMutationCaller();
+  const thread = yield* readTarget(context, threadId);
+  yield* assertTargetWithinLimits(context.caller, thread);
+  return { ...context, thread, guard: withDispatchModeLimit(context.scope, context.caller) };
 });
 
 export const newCommandId = Effect.fn("mcp.newCommandId")(function* () {

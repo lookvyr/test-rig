@@ -1,3 +1,6 @@
+import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
+import { RunId } from "@t3tools/contracts";
+import { v2ThreadShell } from "../../../orchestration-v2/testkit/fixtures.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
@@ -46,6 +49,15 @@ it.effect.each([
       const manager = yield* Preview.make.pipe(Effect.provide(NodeServices.layer));
       const tab = yield* manager.open({ threadId, url: "http://localhost:3000" });
       const dependencies = Layer.mergeAll(
+        Layer.mock(ThreadManagementService)({
+          getThreadShell: (id) =>
+            Effect.succeed({
+              ...v2ThreadShell,
+              id,
+              activeRunId: RunId.make("preview-run"),
+              providerInstanceId: ProviderInstanceId.make("codex"),
+            }),
+        }),
         Layer.succeed(Preview.PreviewManager, manager),
         Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
         // Desktop-runtime tabs close through the manager, so the browser is never reached.
@@ -55,7 +67,7 @@ it.effect.each([
         }),
       );
       const toolkit = yield* PreviewControlsToolkit.pipe(
-        Effect.provide(PreviewControlsHandlersLive.pipe(Layer.provide(dependencies))),
+        Effect.provide(PreviewControlsHandlersLive.layer.pipe(Layer.provide(dependencies))),
       );
       const listed = yield* toolkit
         .handle("t3_preview_list", {})
