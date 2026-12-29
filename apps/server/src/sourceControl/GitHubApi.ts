@@ -528,7 +528,11 @@ export const make = Effect.gen(function* () {
       const context = {
         host,
         operation: input.operation,
-        ...(status === 200 && reply ? { graphQlWriteRejected: graphQlWriteRejected(reply) } : {}),
+        // A request-level quota refusal has no data key. Preserve that classification.
+        // Once execution returned data (even null), inspect it for possible partial writes.
+        ...(status === 200 && reply?.data !== undefined
+          ? { graphQlWriteRejected: graphQlWriteRejected(reply) }
+          : {}),
       };
       return yield* Answer.$match(
         classify({

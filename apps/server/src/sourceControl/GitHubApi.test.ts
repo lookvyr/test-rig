@@ -224,7 +224,14 @@ describe("GitHubApi", () => {
       errors: [{ type: "NOT_FOUND" }],
       rejected: false,
     },
+    { data: undefined, errors: [{ type: "RATE_LIMITED" }], rejected: true },
+    { data: undefined, errors: [{ message: "API rate limit already exceeded" }], rejected: true },
     { data: { mergePullRequest: {} }, errors: [{ type: "RATE_LIMITED" }], rejected: false },
+    {
+      data: { mergePullRequest: {} },
+      errors: [{ message: "API rate limit already exceeded" }],
+      rejected: false,
+    },
   ])(
     "keeps a single mutation's refusal evidence on HTTP 200 (case %#)",
     ({ data, errors, rejected }) => {
