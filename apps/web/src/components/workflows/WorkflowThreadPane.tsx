@@ -1,10 +1,13 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
+import * as Option from "effect/Option";
 import { ComposerHandleContext } from "../../composerHandleContext";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
-import { threadFamilies, useThreadFamily } from "../../state/threads";
+import { environmentThreadDetails, threadFamilies, useThreadFamily } from "../../state/threads";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { resolveThreadSyncPhase } from "../../threadSync";
 import ChatView from "../ChatView";
 import { BackgroundThreadContext } from "../chat/backgroundThread";
 import { useWorkflowThreadOpen } from "./useWorkflowThreadOpen";
@@ -29,7 +32,7 @@ export default function WorkflowThreadPane({
 function ConnectedWorkflowThreadPane({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const { environmentId, threadId } = threadRef;
   const shell = useQuietThreadShell(threadRef);
-  // Workflow threads are omitted from the sidebar snapshot. Keep their own family mounted
+  // Older workflow threads can be omitted from the shell snapshot. Keep their family mounted
   // for the lifetime of this pane, including on reconnect.
   useThreadFamily(environmentId, threadId);
   const family = useEnvironmentQuery(
@@ -54,10 +57,26 @@ function ConnectedWorkflowThreadPane({ threadRef }: { readonly threadRef: Scoped
       ) : (
         <BackgroundThreadContext value>
           <ComposerHandleContext value={null}>
-            <ChatView environmentId={environmentId} threadId={threadId} routeKind="server" />
+            <WorkflowChat threadRef={threadRef} />
           </ComposerHandleContext>
         </BackgroundThreadContext>
       )}
     </div>
+  );
+}
+
+function WorkflowChat({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+  const threadSyncPhase = useAtomValue(
+    environmentThreadDetails.stateAtom(threadRef),
+    ({ data, status }) =>
+      resolveThreadSyncPhase({ shellExists: true, detailExists: Option.isSome(data), status }),
+  );
+  return (
+    <ChatView
+      environmentId={threadRef.environmentId}
+      threadId={threadRef.threadId}
+      routeKind="server"
+      threadSyncPhase={threadSyncPhase}
+    />
   );
 }
