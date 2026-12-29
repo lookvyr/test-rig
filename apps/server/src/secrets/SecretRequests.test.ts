@@ -61,7 +61,7 @@ const withService = <A, E>(
       Layer.succeed(ServerConfig.ServerConfig, {
         secretsDir: "/not-used",
       } as ServerConfig.ServerConfig["Service"]),
-      NodeServices.layer,
+      Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
       FileSystem.layerNoop({
         readDirectory: () =>
           Effect.sync(() => {
@@ -405,7 +405,7 @@ it.effect("drops values nobody used once they expire, and keeps the rest", () =>
         Layer.provideMerge(
           ServerConfig.layerTest(process.cwd(), { prefix: "t3-secret-requests-" }),
         ),
-        Layer.provideMerge(NodeServices.layer),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
     ),
   ),

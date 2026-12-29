@@ -3,7 +3,7 @@ import { layer as shellSnapshotLoaderLayer } from "@t3tools/client-runtime/state
 import { boundedThreadSnapshotLoaderLayer } from "@t3tools/client-runtime/state/boundedThreadSnapshotHttp";
 import * as ThreadHistoryController from "@t3tools/client-runtime/state/threadHistoryController";
 import * as Layer from "effect/Layer";
-import { Atom } from "effect/unstable/reactivity";
+import { Atom } from "effect/reactivity";
 
 import { runtimeContextLayer } from "../lib/runtime";
 import {

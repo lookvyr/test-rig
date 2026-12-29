@@ -2,11 +2,11 @@ import { fetchEnvironmentPullRequestDiff } from "./pullRequestDiffHttp.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { HttpClient } from "effect/unstable/http";
+import { HttpClient } from "effect/http";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import { request } from "../rpc/client.ts";
 import { WS_METHODS, type PullRequestDiffInput } from "@t3tools/contracts";
-import { Atom } from "effect/unstable/reactivity";
+import { Atom } from "effect/reactivity";
 
 import {
   createAtomCommandScheduler,

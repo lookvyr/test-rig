@@ -1,7 +1,7 @@
 import * as NodeAssert from "node:assert/strict";
 import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqliteClient from "../../persistence/NodeSqliteClient.ts";
 import { makeV2SqlitePersistenceLive } from "../../persistence/Layers/V2Sqlite.ts";
 import { runV2Migrations } from "../../persistence/V2Migrations.ts";
@@ -27,6 +27,7 @@ import * as Importer from "../legacy/LegacyV1ThreadImporter.ts";
 import * as Handoff from "../ContextHandoffService.ts";
 import * as IdAllocator from "../IdAllocator.ts";
 import * as NodeSqlite from "node:sqlite";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Verify the wire format against Node crypto.
 import * as NodeCrypto from "node:crypto";
 import { deliverContextHandoffs } from "../ContextHandoffDelivery.ts";
 import { historyCost } from "../ContextHandoffBudget.ts";

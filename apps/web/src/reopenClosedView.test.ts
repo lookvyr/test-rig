@@ -5,7 +5,7 @@ import {
   ThreadId,
   type PreviewSessionSnapshot,
 } from "@t3tools/contracts";
-import { AsyncResult } from "effect/unstable/reactivity";
+import { AsyncResult } from "effect/reactivity";
 import * as Cause from "effect/Cause";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { useClosedViewStore } from "./closedViewStore";

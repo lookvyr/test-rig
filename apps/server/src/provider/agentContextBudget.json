@@ -2,7 +2,7 @@
   "claudeSystemAppendBytes": 10092,
   "codexAdditionalContextBytes": 9745,
   "copilotSystemMessageBytes": 10090,
-  "mcpToolListJsonBytes": 80980,
+  "mcpToolListJsonBytes": 80923,
   "mcpToolNames": [
     "ci_logs",
     "ci_rerun",

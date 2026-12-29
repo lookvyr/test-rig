@@ -17,7 +17,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import { ChildProcessSpawner } from "effect/unstable/process";
+import { ChildProcessSpawner } from "effect/process";
 
 import {
   checkPortAvailabilityOnHosts,
@@ -45,6 +45,10 @@ function mockProcess(exit: number | PlatformError.PlatformError) {
     exitCode:
       typeof exit === "number"
         ? Effect.succeed(ChildProcessSpawner.ExitCode(exit))
+        : Effect.fail(exit),
+    exitStatus:
+      typeof exit === "number"
+        ? Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(exit) })
         : Effect.fail(exit),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,

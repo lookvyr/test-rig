@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
@@ -33,6 +34,7 @@ const serviceWith = (
     Layer.provide(
       Layer.mergeAll(
         NodeServices.layer,
+        NodeCrypto.layer,
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(ProviderInstanceRegistry)({}),
         Layer.mock(ProjectService.ProjectService)({}),

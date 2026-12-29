@@ -5,7 +5,7 @@
  */
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { Tool } from "effect/unstable/ai";
+import { Tool } from "effect/ai";
 
 import * as ServerBrowserPage from "../preview/ServerBrowserPage.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";

@@ -8,7 +8,7 @@ import {
 import { resolveToolsScopeMcpServers } from "@t3tools/shared/projectSettings";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { ToolsProjectScopesService } from "../skills/ToolsProjectScopes.ts";
 import { AppMcpOAuth } from "./AppMcpOAuth.ts";

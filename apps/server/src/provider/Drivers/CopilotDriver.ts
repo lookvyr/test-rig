@@ -5,7 +5,7 @@ import {
   type ServerProviderWorkspaceCatalog,
 } from "@t3tools/contracts";
 import { DateTime, Effect, FileSystem, Path, Schema } from "effect";
-import { ChildProcessSpawner } from "effect/unstable/process";
+import { ChildProcessSpawner } from "effect/process";
 import type * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import { ServerConfig } from "../../config.ts";

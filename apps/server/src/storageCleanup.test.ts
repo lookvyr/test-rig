@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { EffectOutboxV2 } from "./orchestration-v2/EffectOutbox.ts";
 import { PendingSettleScripts } from "./orchestration-v2/PendingSettleScripts.ts";
 import * as NodeChildProcess from "node:child_process";
@@ -15,7 +16,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
-import { ChildProcessSpawner } from "effect/unstable/process";
+import { ChildProcessSpawner } from "effect/process";
 import {
   DEFAULT_SERVER_SETTINGS,
   OrchestrationV2ThreadShell,
@@ -262,7 +263,7 @@ const fixtureWith = (taskFoldersLayer: Layer.Layer<TaskFolders.TaskFolders>) =>
           invalidateStatus: () => Effect.void,
         }),
       ),
-      Layer.provide(NodeServices.layer),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
     const context = yield* Layer.build(layer);
     const service = Context.get(context, Cleanup.StorageCleanup);
@@ -305,7 +306,11 @@ const fixtureWith = (taskFoldersLayer: Layer.Layer<TaskFolders.TaskFolders>) =>
         settings = { ...settings, ...value };
       },
       config: yield* ServerConfig.pipe(
-        Effect.provide(ServerConfig.layerTest(repo, root).pipe(Layer.provide(NodeServices.layer))),
+        Effect.provide(
+          ServerConfig.layerTest(repo, root).pipe(
+            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
       ),
       latestReport: () => service.latestReport,
       setThreads: (value: typeof threads) => {

@@ -20,7 +20,7 @@ import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClient, HttpClientResponse } from "effect/unstable/http";
+import { HttpClient, HttpClientResponse } from "effect/http";
 import { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { makeThreadWireEncoder } from "@t3tools/shared/orchestrationV2ThreadWire";
 import { EMPTY_THREAD_HISTORY_META } from "./threadHistoryMerge.ts";

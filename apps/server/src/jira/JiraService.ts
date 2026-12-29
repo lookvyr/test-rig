@@ -17,7 +17,7 @@ import {
   type ThreadIssueLink,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -25,7 +25,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { HttpClient } from "effect/unstable/http";
+import { HttpClient } from "effect/http";
 
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
@@ -91,8 +91,8 @@ export const make = Effect.gen(function* () {
   const client = yield* HttpClient.HttpClient;
   const projects = yield* ProjectService;
   const threads = yield* ThreadManagementService;
-  const crypto = yield* Crypto.Crypto;
-  const uuid = crypto.randomUUIDv4.pipe(Effect.mapError(storageError));
+  const crypto = yield* SecureRandom.SecureRandom;
+  const uuid = crypto.uuidV4().pipe(Effect.mapError(storageError));
   const lock = yield* Semaphore.make(1);
   const network = yield* Semaphore.make(6);
   const recent = recentWrites();

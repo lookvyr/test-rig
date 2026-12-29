@@ -9,7 +9,7 @@ import {
   type HttpClient,
   HttpClientRequest,
   HttpClientResponse,
-} from "effect/unstable/http";
+} from "effect/http";
 
 export const fail = (reason: JiraError["reason"], message: string) =>
   new JiraError({ reason, message });
@@ -69,7 +69,7 @@ const History = Schema.Struct({
       fromString: nullableText,
       // An omitted display value can resolve to Object.prototype.toString.
       toString: Schema.NullOr(Schema.String).pipe(
-        Schema.catchDecoding(() => Effect.succeed(Option.some(null))),
+        Schema.withDecodingDefaultKey(Effect.succeed(null)),
       ),
     }),
   ),

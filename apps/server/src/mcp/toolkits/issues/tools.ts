@@ -7,7 +7,7 @@ import {
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool, Toolkit } from "effect/unstable/ai";
+import { McpSchema, Tool, Toolkit } from "effect/ai";
 import { JiraService } from "../../../jira/JiraService.ts";
 import { issueEnabled } from "../../McpInvocationContext.ts";
 import { approvalDependencies, gitHubDependencies, gitHubError } from "../github/tools.ts";

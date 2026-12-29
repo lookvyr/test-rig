@@ -91,7 +91,7 @@ function fake(responses: readonly unknown[]) {
       return {
         status: 200,
         headers: {},
-        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        // @effect-diagnostics-next-line globalJsonInEffect:off
         body: JSON.stringify(value),
         truncated: false,
         invalidUtf8: false,

@@ -1,11 +1,13 @@
+import * as Cause from "effect/Cause";
+import * as Exit from "effect/Exit";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { DEFAULT_MODEL, ProviderInstanceId } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as PlatformError from "effect/PlatformError";
 import * as Ref from "effect/Ref";
 
 import * as ServerConfig from "./config.ts";
@@ -120,7 +122,14 @@ it.effect("resolveAutoBootstrapWelcomeTargets returns existing project and threa
       bootstrapProjectId: project.id,
       bootstrapThreadId: v2ThreadShell.id,
     });
-  }).pipe(Effect.provide(Layer.merge(bootstrapLayer({ existing: true }), NodeServices.layer))),
+  }).pipe(
+    Effect.provide(
+      Layer.merge(
+        bootstrapLayer({ existing: true }),
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
+      ),
+    ),
+  ),
 );
 
 it.effect(
@@ -147,25 +156,37 @@ it.effect(
               launches.push(input);
               return { threadId: v2ThreadShell.id, projection: v2Projection, resumed: false };
             }),
-        }).pipe(Layer.provideMerge(NodeServices.layer)),
+        }).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
       ),
     );
   },
 );
 
-it.effect("resolveAutoBootstrapWelcomeTargets preserves typed UUID generation failures", () =>
+it.effect("a failure generating the initial ID prevents a thread launch", () =>
   Effect.gen(function* () {
-    const crypto = yield* Crypto.Crypto;
-    const uuidError = PlatformError.systemError({
-      _tag: "Unknown",
-      module: "Crypto",
-      method: "randomUUIDv4",
-      description: "UUID generation unavailable",
-    });
-    const error = yield* ServerRuntimeStartup.resolveAutoBootstrapWelcomeTargets.pipe(
-      Effect.provideService(Crypto.Crypto, { ...crypto, randomUUIDv4: Effect.fail(uuidError) }),
-      Effect.flip,
+    const failure = new Error("UUID generation unavailable");
+    const launches: ThreadLaunch.ThreadLaunchInput[] = [];
+    const exit = yield* ServerRuntimeStartup.resolveAutoBootstrapWelcomeTargets.pipe(
+      Effect.provide(
+        bootstrapLayer({
+          existing: false,
+          launch: (input) =>
+            Effect.sync(() => {
+              launches.push(input);
+              return { threadId: v2ThreadShell.id, projection: v2Projection, resumed: false };
+            }),
+        }),
+      ),
+      Effect.provideService(
+        SecureRandom.SecureRandom,
+        SecureRandom.make(() => {
+          throw failure;
+        }),
+      ),
+      Effect.exit,
     );
-    assert.strictEqual(error, uuidError);
-  }).pipe(Effect.provide(Layer.merge(bootstrapLayer({ existing: false }), NodeServices.layer))),
+    assert.isTrue(Exit.isFailure(exit));
+    if (Exit.isFailure(exit)) assert.strictEqual(Cause.squash(exit.cause), failure);
+    assert.deepStrictEqual(launches, []);
+  }).pipe(Effect.provide(NodeServices.layer)),
 );

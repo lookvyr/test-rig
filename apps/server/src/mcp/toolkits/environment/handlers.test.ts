@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -52,7 +53,7 @@ it.live("MCP preferences cannot enable disabled hosting or excluded ancillary ro
     const dependencies = Layer.mergeAll(
       ThreadCommandExecutor.layer,
       ServerConfig.layerTest(process.cwd(), { prefix: "mcp-machine-" }).pipe(
-        Layer.provide(NodeServices.layer),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
       Layer.succeed(McpInvocationContext.McpInvocationContext, {
         environmentId,
@@ -136,7 +137,7 @@ it.effect("saved obsolete preferences do not restore excluded services or enrich
   Effect.gen(function* () {
     const configLayer = ServerConfig.layerTest(process.cwd(), {
       prefix: "mcp-preference-boundary-",
-    }).pipe(Layer.provideMerge(NodeServices.layer));
+    }).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
     const settingsLayer = Settings.layer.pipe(
       Layer.provide(ServerSecretStore.layer),
       Layer.provideMerge(configLayer),
@@ -169,5 +170,5 @@ it.effect("saved obsolete preferences do not restore excluded services or enrich
         expect(persisted).not.toHaveProperty(field);
       }
     }).pipe(Effect.provide(settingsLayer));
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

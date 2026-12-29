@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
@@ -20,7 +21,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import { TestClock } from "effect/testing";
-import { ChildProcessSpawner } from "effect/unstable/process";
+import { ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 import type {
   GitActionProgressEvent,
@@ -721,12 +722,12 @@ function makeManager(input?: {
           ),
         ).pipe(
           Layer.provideMerge(VcsProcess.layer),
-          Layer.provideMerge(NodeServices.layer),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
           Layer.provideMerge(serverConfigLayer),
         )
       : GitVcsDriver.layer.pipe(
           Layer.provideMerge(VcsProcess.layer),
-          Layer.provideMerge(NodeServices.layer),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
           Layer.provideMerge(serverConfigLayer),
         );
   const sourceControlRegistryLayer = Layer.effect(
@@ -763,7 +764,10 @@ function makeManager(input?: {
     ),
     vcsDriverLayer,
     serverSettingsLayer,
-  ).pipe(Layer.provideMerge(sourceControlRegistryLayer), Layer.provideMerge(NodeServices.layer));
+  ).pipe(
+    Layer.provideMerge(sourceControlRegistryLayer),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
   // Built into the test's scope: the manager reads these stores after this returns.
   const storesLayer = Layer.merge(ProjectionStore.layer, ProjectStore.layer).pipe(
     Layer.provideMerge(SqlitePersistenceMemory),
@@ -787,7 +791,7 @@ const asThreadId = (threadId: string) => threadId as ThreadId;
 const GitManagerTestLayer = GitVcsDriver.layer.pipe(
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-git-manager-test-" })),
   Layer.provideMerge(VcsProcess.layer),
-  Layer.provideMerge(NodeServices.layer),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
 it.layer(GitManagerTestLayer)("GitManager", (it) => {
@@ -932,7 +936,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
       const { manager } = yield* makeManager({
         ghScenario: {
           prListSequence: [
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 13,
@@ -977,7 +981,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
       const { manager } = yield* makeManager({
         ghScenario: {
           prListSequence: [
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 14,
@@ -1017,7 +1021,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
       const { manager } = yield* makeManager({
         ghScenario: {
           prListSequence: [
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 0,
@@ -1070,7 +1074,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
       const { manager } = yield* makeManager({
         ghScenario: {
           prListSequence: [
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 16,
@@ -1184,7 +1188,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
       };
       const { manager, ghCalls } = yield* makeManager({
         ghScenario: {
-          // @effect-diagnostics-next-line preferSchemaOverJson:off
+          // @effect-diagnostics-next-line globalJsonInEffect:off
           prListSequence: [JSON.stringify([existingPr]), JSON.stringify([existingPr])],
         },
       });
@@ -1237,7 +1241,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         ghScenario: {
           prListSequence: [
             // Fake gh returns raw JSON stdout, matching the CLI boundary under test.
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 217,
@@ -1280,7 +1284,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
           prListSequence: [
             "[]",
             // Fake gh returns raw JSON stdout, matching the CLI boundary under test.
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 114,
@@ -1386,7 +1390,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         ghScenario: {
           prListSequence: [
             // Fake gh returns raw JSON stdout, matching the CLI boundary under test.
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 216,
@@ -1438,7 +1442,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         ghScenario: {
           // Fake gh returns raw JSON stdout, matching the CLI boundary under test.
           prListSequence: [
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 221,
@@ -1489,7 +1493,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         ghScenario: {
           prListSequence: [
             // Fake gh returns raw JSON stdout, matching the CLI boundary under test.
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 217,
@@ -1552,7 +1556,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         ghScenario: {
           prListByHeadSelector: {
             // Fake gh returns raw JSON stdout, matching the CLI boundary under test.
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             "feature/deleted-fork-branch": JSON.stringify([
               {
                 number: 218,
@@ -1634,7 +1638,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         ghScenario: {
           prListSequence: [
             // Fake gh returns raw JSON stdout, matching the CLI boundary under test.
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 219,
@@ -1687,7 +1691,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         ghScenario: {
           prListSequence: [
             // Fake gh returns raw JSON stdout, matching the CLI boundary under test.
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 220,
@@ -1861,7 +1865,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
       const { manager, ghCalls } = yield* makeManager({
         ghScenario: {
           prListSequence: [
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 215,
@@ -1910,7 +1914,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
       const { manager, ghCalls } = yield* makeManager({
         ghScenario: {
           prListSequence: [
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 214,
@@ -2102,7 +2106,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         const { manager } = yield* makeManager({
           ghScenario: {
             prListSequence: [
-              // @effect-diagnostics-next-line preferSchemaOverJson:off
+              // @effect-diagnostics-next-line globalJsonInEffect:off
               JSON.stringify([
                 {
                   number: 1661,
@@ -2156,7 +2160,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         const { manager, ghCalls } = yield* makeManager({
           ghScenario: {
             prListSequence: [
-              // @effect-diagnostics-next-line preferSchemaOverJson:off
+              // @effect-diagnostics-next-line globalJsonInEffect:off
               JSON.stringify([
                 {
                   number: 488,
@@ -2222,7 +2226,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         const { manager, ghCalls } = yield* makeManager({
           ghScenario: {
             prListByHeadSelector: {
-              // @effect-diagnostics-next-line preferSchemaOverJson:off
+              // @effect-diagnostics-next-line globalJsonInEffect:off
               main: JSON.stringify([
                 {
                   number: 777,
@@ -2298,7 +2302,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         const { manager, ghCalls } = yield* makeManager({
           ghScenario: {
             prListByHeadSelector: {
-              // @effect-diagnostics-next-line preferSchemaOverJson:off
+              // @effect-diagnostics-next-line globalJsonInEffect:off
               "effect-atom": JSON.stringify([
                 {
                   number: 1618,
@@ -2310,7 +2314,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
                   updatedAt: "2026-03-01T10:00:00Z",
                 },
               ]),
-              // @effect-diagnostics-next-line preferSchemaOverJson:off
+              // @effect-diagnostics-next-line globalJsonInEffect:off
               "upstream/effect-atom": JSON.stringify([
                 {
                   number: 1518,
@@ -2361,7 +2365,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
       const { manager } = yield* makeManager({
         ghScenario: {
           prListSequence: [
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 22,
@@ -2400,7 +2404,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
       const { manager } = yield* makeManager({
         ghScenario: {
           prListSequence: [
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 23,
@@ -2436,7 +2440,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
       const { manager, ghCalls } = yield* makeManager({
         ghScenario: {
           prListSequence: [
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 54,
@@ -2476,7 +2480,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         ghScenario: {
           prListByHeadSelector: {
             // Fake gh returns raw JSON stdout, matching the CLI boundary under test.
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             "feature/pushed-plain": JSON.stringify([
               {
                 number: 88,
@@ -2531,7 +2535,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
           ghScenario: {
             prListByHeadSelector: {
               // Fake gh returns raw JSON stdout, matching the CLI boundary under test.
-              // @effect-diagnostics-next-line preferSchemaOverJson:off
+              // @effect-diagnostics-next-line globalJsonInEffect:off
               "feature/fork-plain": JSON.stringify([
                 {
                   number: 89,
@@ -2587,7 +2591,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         ghScenario: {
           prListByHeadSelector: {
             // Fake gh returns raw JSON stdout, matching the CLI boundary under test.
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             "feature/fork-settle": JSON.stringify([
               {
                 number: 91,
@@ -2635,7 +2639,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         ghScenario: {
           prListByHeadSelector: {
             // Fake gh returns raw JSON stdout, matching the CLI boundary under test.
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             "feature/sticky-plain": JSON.stringify([
               {
                 number: 90,
@@ -2675,7 +2679,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
       const { manager } = yield* makeManager({
         ghScenario: {
           prListSequence: [
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 45,
@@ -2809,7 +2813,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
       };
       const { manager } = yield* makeManager({
         ghScenario: {
-          // @effect-diagnostics-next-line preferSchemaOverJson:off
+          // @effect-diagnostics-next-line globalJsonInEffect:off
           prListSequence: [JSON.stringify([existingPr])],
           failWith: new GitHubCli.GitHubCliUnavailableError({
             command: "gh",
@@ -2853,7 +2857,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         };
         const { manager } = yield* makeManager({
           ghScenario: {
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             prListSequence: [JSON.stringify([existingPr])],
             failWith: new GitHubCli.GitHubCliUnavailableError({
               command: "gh",
@@ -2902,7 +2906,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
       };
       const { manager } = yield* makeManager({
         ghScenario: {
-          // @effect-diagnostics-next-line preferSchemaOverJson:off
+          // @effect-diagnostics-next-line globalJsonInEffect:off
           prListSequence: [JSON.stringify([existingPr])],
           failWith: new GitHubCli.GitHubCliUnavailableError({
             command: "gh",
@@ -2942,7 +2946,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
       };
       const { manager } = yield* makeManager({
         ghScenario: {
-          // @effect-diagnostics-next-line preferSchemaOverJson:off
+          // @effect-diagnostics-next-line globalJsonInEffect:off
           prListSequence: [JSON.stringify([existingPr])],
           failWith: new GitHubCli.GitHubCliUnavailableError({
             command: "gh",
@@ -2985,7 +2989,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
       };
       const { manager } = yield* makeManager({
         ghScenario: {
-          // @effect-diagnostics-next-line preferSchemaOverJson:off
+          // @effect-diagnostics-next-line globalJsonInEffect:off
           prListSequence: [JSON.stringify([existingPr])],
           failWith: new GitHubCli.GitHubCliUnavailableError({
             command: "gh",
@@ -3633,7 +3637,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
           ghScenario: {
             prListSequence: [
               "[]",
-              // @effect-diagnostics-next-line preferSchemaOverJson:off
+              // @effect-diagnostics-next-line globalJsonInEffect:off
               JSON.stringify([
                 {
                   number: 77,
@@ -3769,7 +3773,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         ghScenario: {
           prListSequence: [
             "[]",
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 303,
@@ -3816,7 +3820,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         ghScenario: {
           prListSequence: [
             "[]",
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 404,
@@ -3868,7 +3872,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
           defaultBranch: "",
           prListSequence: [
             "[]",
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 505,
@@ -3908,7 +3912,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
       const { manager, ghCalls } = yield* makeManager({
         ghScenario: {
           prListSequence: [
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 42,
@@ -3962,7 +3966,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         const { manager, ghCalls } = yield* makeManager({
           ghScenario: {
             prListSequence: [
-              // @effect-diagnostics-next-line preferSchemaOverJson:off
+              // @effect-diagnostics-next-line globalJsonInEffect:off
               JSON.stringify([
                 {
                   number: 142,
@@ -4039,7 +4043,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         const { manager, ghCalls } = yield* makeManager({
           ghScenario: {
             prListByHeadSelector: {
-              // @effect-diagnostics-next-line preferSchemaOverJson:off
+              // @effect-diagnostics-next-line globalJsonInEffect:off
               "effect-atom": JSON.stringify([
                 {
                   number: 1618,
@@ -4049,7 +4053,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
                   headRefName: "effect-atom",
                 },
               ]),
-              // @effect-diagnostics-next-line preferSchemaOverJson:off
+              // @effect-diagnostics-next-line globalJsonInEffect:off
               "upstream/effect-atom": JSON.stringify([
                 {
                   number: 1518,
@@ -4099,9 +4103,9 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         const { manager, ghCalls } = yield* makeManager({
           ghScenario: {
             prListByHeadSelector: {
-              // @effect-diagnostics-next-line preferSchemaOverJson:off
+              // @effect-diagnostics-next-line globalJsonInEffect:off
               "t3code/pr-142/statemachine": JSON.stringify([]),
-              // @effect-diagnostics-next-line preferSchemaOverJson:off
+              // @effect-diagnostics-next-line globalJsonInEffect:off
               statemachine: JSON.stringify([
                 {
                   number: 41,
@@ -4167,7 +4171,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         const { manager, ghCalls } = yield* makeManager({
           ghScenario: {
             prListByHeadSelector: {
-              // @effect-diagnostics-next-line preferSchemaOverJson:off
+              // @effect-diagnostics-next-line globalJsonInEffect:off
               statemachine: JSON.stringify([
                 {
                   number: 142,
@@ -4185,7 +4189,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
                   },
                 },
               ]),
-              // @effect-diagnostics-next-line preferSchemaOverJson:off
+              // @effect-diagnostics-next-line globalJsonInEffect:off
               "t3code/pr-142/statemachine": JSON.stringify([]),
             },
           },
@@ -4337,7 +4341,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         sourceControlProviderEnabled: Ref.get(enabled),
         ghScenario: {
           prListSequence: [
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 215,
@@ -4398,7 +4402,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         ),
         ghScenario: {
           prListSequence: [
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 215,
@@ -4573,7 +4577,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
           ghScenario: {
             prListSequence: [
               "[]",
-              // @effect-diagnostics-next-line preferSchemaOverJson:off
+              // @effect-diagnostics-next-line globalJsonInEffect:off
               JSON.stringify([
                 {
                   number: 88,
@@ -4794,7 +4798,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         const { manager, ghCalls } = yield* makeManager({
           ghScenario: {
             prListSequence: [
-              // @effect-diagnostics-next-line preferSchemaOverJson:off
+              // @effect-diagnostics-next-line globalJsonInEffect:off
               JSON.stringify([
                 {
                   number: 1661,
@@ -4812,7 +4816,7 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
                   },
                 },
               ]),
-              // @effect-diagnostics-next-line preferSchemaOverJson:off
+              // @effect-diagnostics-next-line globalJsonInEffect:off
               JSON.stringify([
                 {
                   number: 188,
@@ -4875,9 +4879,9 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         ghScenario: {
           prListSequenceByHeadSelector: {
             statemachine: [
-              // @effect-diagnostics-next-line preferSchemaOverJson:off
+              // @effect-diagnostics-next-line globalJsonInEffect:off
               JSON.stringify([]),
-              // @effect-diagnostics-next-line preferSchemaOverJson:off
+              // @effect-diagnostics-next-line globalJsonInEffect:off
               JSON.stringify([
                 {
                   number: 188,
@@ -6582,9 +6586,9 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
       const { manager } = yield* makeManager({
         ghScenario: {
           prListSequence: [
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([]),
-            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            // @effect-diagnostics-next-line globalJsonInEffect:off
             JSON.stringify([
               {
                 number: 201,

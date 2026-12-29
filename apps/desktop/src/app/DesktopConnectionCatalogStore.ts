@@ -10,9 +10,9 @@ import {
 import { EnvironmentId } from "@t3tools/contracts";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
-import * as Encoding from "effect/Encoding";
+import * as Base64 from "effect/encoding/Base64";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -197,7 +197,7 @@ function decodeSecretBytes(
   catalogPath: string,
   encoded: string,
 ): Effect.Effect<Uint8Array, DesktopConnectionCatalogStoreDecodeError> {
-  return Effect.fromResult(Encoding.decodeBase64(encoded)).pipe(
+  return Effect.fromResult(Base64.decode(encoded)).pipe(
     Effect.mapError(
       (cause) =>
         new DesktopConnectionCatalogStoreDecodeError({
@@ -343,7 +343,7 @@ const migrateSavedEnvironmentRecords = Effect.fn(
     );
     if (record.encryptedBearerToken !== undefined) {
       const encryptedToken = yield* Effect.fromResult(
-        Encoding.decodeBase64(record.encryptedBearerToken),
+        Base64.decode(record.encryptedBearerToken),
       ).pipe(
         Effect.mapError(
           (cause) =>
@@ -386,7 +386,7 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const safeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const catalogPath = path.join(environment.stateDir, "connection-catalog.json");
   const legacyRegistryPath = path.join(environment.stateDir, "saved-environments.json");
   const encryptionAvailable = safeStorage.isEncryptionAvailable.pipe(
@@ -403,7 +403,7 @@ export const make = Effect.gen(function* () {
   const writeCatalog = Effect.fn("desktop.connectionCatalogStore.writeCatalog")(function* (
     catalog: string,
   ) {
-    const encryptedCatalog = Encoding.encodeBase64(
+    const encryptedCatalog = Base64.encode(
       yield* safeStorage.encryptString(catalog).pipe(
         Effect.mapError(
           (cause) =>
@@ -415,7 +415,7 @@ export const make = Effect.gen(function* () {
         ),
       ),
     );
-    const suffix = (yield* crypto.randomUUIDv4.pipe(
+    const suffix = (yield* crypto.uuidV4().pipe(
       Effect.mapError(
         (cause) =>
           new DesktopConnectionCatalogStoreWriteError({

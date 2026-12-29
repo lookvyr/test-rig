@@ -1,8 +1,8 @@
 import * as NodeUtil from "node:util";
 import { PositiveInt } from "@t3tools/contracts";
-import * as Crypto from "effect/Crypto";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
-import * as Encoding from "effect/Encoding";
+import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -129,9 +129,9 @@ const inspectPush = Effect.fn("GitHubTools.inspectPush")(function* (
   if (!hookPath || !hookPath.startsWith("/")) return yield* failure();
   if (!(yield* fs.exists(hookPath).pipe(Effect.mapError(failure)))) return null;
   const hook = yield* fs.readFile(hookPath).pipe(Effect.mapError(failure));
-  const crypto = yield* Crypto.Crypto;
-  const digest = yield* crypto.digest("SHA-256", hook).pipe(Effect.mapError(failure));
-  return { path: hookPath, sha256: Encoding.encodeHex(digest) };
+  const crypto = yield* Digest.Digest;
+  const digest = yield* crypto.digest(Digest.sha256, hook).pipe(Effect.mapError(failure));
+  return { path: hookPath, sha256: Hex.encode(digest) };
 });
 
 const publish = Effect.fn("GitHubTools.publish")(function* (

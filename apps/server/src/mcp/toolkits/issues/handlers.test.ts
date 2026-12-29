@@ -4,7 +4,7 @@ import { ProjectId, ThreadId, type ThreadIssueLink } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
-import { type Tool } from "effect/unstable/ai";
+import { type Tool } from "effect/ai";
 import { caller, dependencies, projectId, type Options } from "../github/testkit.ts";
 import { IssuesHandlersLive } from "./handlers.ts";
 import { IssuesToolkit } from "./tools.ts";

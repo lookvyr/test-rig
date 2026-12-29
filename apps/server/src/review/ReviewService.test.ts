@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -18,7 +19,7 @@ const makeLayer = (workspaceRoot: string, baseDir: string) =>
     Layer.provideMerge(GitVcsDriver.layer),
     Layer.provide(VcsProcess.layer),
     Layer.provide(ServerConfig.layerTest(workspaceRoot, baseDir)),
-    Layer.provideMerge(NodeServices.layer),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 
 const git = Effect.fn("ReviewService.test.git")(function* (
@@ -97,7 +98,7 @@ describe("ReviewService", () => {
           );
           assert.equal((yield* git(startup, ["diff", "--cached", "--name-only"])).stdout, "");
         }).pipe(Effect.provide(makeLayer(startup, baseDir)));
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect("stages literal filenames, additions, deletions, and both sides of a rename", () =>
@@ -148,7 +149,7 @@ describe("ReviewService", () => {
           "unstaged project change\n",
         );
       }).pipe(Effect.provide(makeLayer(startup, baseDir)));
-    }).pipe(Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect(
@@ -168,7 +169,7 @@ describe("ReviewService", () => {
           assert.equal((yield* git(project, ["ls-files"])).stdout, "");
           assert.equal(yield* fs.readFileString(path.join(project, "new.txt")), "newer\n");
         }).pipe(Effect.provide(makeLayer(startup, baseDir)));
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect("rejects whole-repository and escaping paths before changing the index", () =>
@@ -194,7 +195,7 @@ describe("ReviewService", () => {
           "staged.txt\n",
         );
       }).pipe(Effect.provide(makeLayer(startup, baseDir)));
-    }).pipe(Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect(
@@ -218,7 +219,7 @@ describe("ReviewService", () => {
           assert.notInclude(branch?.diff ?? "", "unstaged project change");
           for (const source of preview.sources) assert.notInclude(source.diff, "startup-only.txt");
         }).pipe(Effect.provide(makeLayer(startup, baseDir)));
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect("expands both diff sources using files from the requested external project", () =>
@@ -254,7 +255,7 @@ describe("ReviewService", () => {
           newContents: "committed project change\n",
         });
       }).pipe(Effect.provide(makeLayer(startup, baseDir)));
-    }).pipe(Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect(
@@ -269,7 +270,7 @@ describe("ReviewService", () => {
           assert.equal(preview.cwd, project);
           assert.deepStrictEqual(preview.sources, []);
         }).pipe(Effect.provide(makeLayer(startup, baseDir)));
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect("preserves detection failures for the requested repository", () => {

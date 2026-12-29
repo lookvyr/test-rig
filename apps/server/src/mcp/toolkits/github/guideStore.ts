@@ -1,4 +1,4 @@
-import * as NodeCrypto from "node:crypto";
+import { sha256 } from "../../../sha256.ts";
 
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -46,8 +46,7 @@ export const guideStoreLayer = Layer.effect(
     const path = yield* Path.Path;
     const scope = yield* Effect.scope;
     const home = path.join((yield* ServerConfig).stateDir, "review-guides");
-    const file = (key: string) =>
-      path.join(home, NodeCrypto.createHash("sha256").update(key).digest("hex") + ".json");
+    const file = (key: string) => path.join(home, sha256(key) + ".json");
     const workers = yield* Semaphore.make(2);
     const lock = yield* Semaphore.make(1);
     const active = new Map<string, string>();

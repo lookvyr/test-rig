@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
@@ -14,14 +15,16 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import { V2SqlitePersistenceMemory } from "../persistence/Layers/V2Sqlite.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { ToolsProjectScopesService, layer } from "./ToolsProjectScopes.ts";
 
 const services = Layer.merge(
-  ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer)),
+  ProcessRunner.layer.pipe(
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  ),
   ProjectStore.layer.pipe(Layer.provideMerge(V2SqlitePersistenceMemory)),
 );
 it.layer(layer.pipe(Layer.provideMerge(services)))("repository tools scopes", (it) => {

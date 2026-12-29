@@ -1,3 +1,4 @@
+import * as Context from "effect/Context";
 import {
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
   OrchestratorMcpCreateThreadRequest,
@@ -9,7 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as JsonSchema from "effect/JsonSchema";
 import * as Schema from "effect/Schema";
-import { McpSchema, McpServer, Tool, Toolkit } from "effect/unstable/ai";
+import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 
 import type { McpInvocationContext } from "./McpInvocationContext.ts";
 import type { HandlersLayer } from "./McpToolAccess.ts";
@@ -21,6 +22,8 @@ export function compactJsonSchema(schema: JsonSchema.JsonSchema): JsonSchema.Jso
     if (!Predicate.isObject(value)) return value;
     const result: Record<string, unknown> = {};
     for (const [key, field] of Object.entries(value)) {
+      // JSON-string fallbacks already advertise the same schema as a native object.
+      if (key === "contentSchema" && value.contentMediaType === "application/json") continue;
       if (key === "additionalProperties" && field === true) continue;
       if (key === "minimum" && field === Number.MIN_SAFE_INTEGER) continue;
       if (key === "maximum" && field === Number.MAX_SAFE_INTEGER) continue;
@@ -195,23 +198,24 @@ export const decodeAsAdvertised = <Tools extends Record<string, Tool.Any>>(
     ),
   ) as unknown as Toolkit.Toolkit<Tools>;
 
-// registerToolkit in this Effect version applies HandlerServices to the registry
-// object. Its entries carry those requirements. Keep them in the server layer's
-// type so a missing dependency fails the build, even for infrequently used tools.
-// The auth middleware and MCP transport inject the two request-local services.
+/** Hands each call the services its registration was built with; the request's own still win. */
+const provideRegistrationServices = <Services>() =>
+  McpServer.middleware<{ provides: Services }>()(
+    Effect.map(
+      Effect.context<Services>(),
+      (services) => (effect) =>
+        Effect.updateContext(effect, (request: Context.Context<never>) =>
+          Context.merge(services, request),
+        ),
+    ),
+  );
+
 export const compactToolkit = <Tools extends Record<string, Tool.Any>, EX, RX>(
   handlers: HandlersLayer<Tools, EX, RX>,
 ) => {
   const { toolkit } = handlers;
-  const registration = McpServer.registerToolkit(decodeAsAdvertised(toolkit));
-  type Services = Exclude<
-    Tool.HandlerServices<Tools[keyof Tools]>,
-    McpInvocationContext | McpSchema.McpServerClient
-  >;
-  const register: Effect.Effect<void, never, Effect.Services<typeof registration> | Services> =
-    registration;
   return Layer.effectDiscard(
-    register.pipe(
+    McpServer.registerToolkit(decodeAsAdvertised(toolkit)).pipe(
       Effect.updateService(McpServer.McpServer, (server) => ({
         ...server,
         addTool: (registration) =>
@@ -224,5 +228,13 @@ export const compactToolkit = <Tools extends Record<string, Tool.Any>, EX, RX>(
           }),
       })),
     ),
-  ).pipe(Layer.provide(McpServer.McpServer.layer), Layer.provide(handlers.layer));
+  ).pipe(
+    Layer.provide(
+      provideRegistrationServices<
+        Exclude<Tool.Requirements<Tools[keyof Tools]>, McpInvocationContext>
+      >().layer,
+    ),
+    Layer.provide(McpServer.McpServer.layer),
+    Layer.provide(handlers.layer),
+  );
 };

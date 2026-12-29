@@ -2,7 +2,7 @@ import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { McpSchema, McpServer, Tool, Toolkit } from "effect/unstable/ai";
+import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as Access from "./McpToolAccess.ts";
@@ -90,9 +90,9 @@ it.effect(
         server.callTool({ name: "compact_probe", arguments: args as Record<string, unknown> });
       expect((yield* call({ count: 1, label: null })).isError).toBe(false);
       expect(calls).toEqual([{ count: 1, label: null }]);
-      expect((yield* call({ count: 1.5 }).pipe(Effect.flip))._tag).toBe("InvalidParams");
-      expect((yield* call({ count: Number.MAX_SAFE_INTEGER + 1 }).pipe(Effect.flip))._tag).toBe(
-        "InvalidParams",
+      expect(yield* call({ count: 1.5 }).pipe(Effect.flip)).toBeInstanceOf(McpSchema.InvalidParams);
+      expect(yield* call({ count: Number.MAX_SAFE_INTEGER + 1 }).pipe(Effect.flip)).toBeInstanceOf(
+        McpSchema.InvalidParams,
       );
       const unknown = yield* call({
         count: 1,
@@ -103,7 +103,7 @@ it.effect(
         c: 1,
         d: 1,
       }).pipe(Effect.flip);
-      expect(unknown._tag).toBe("InvalidParams");
+      expect(unknown).toBeInstanceOf(McpSchema.InvalidParams);
       expect(unknown.message).toContain('"__proto__"');
       expect(unknown.message).toContain("and 1 more");
       expect(unknown.message).not.toContain("secret");

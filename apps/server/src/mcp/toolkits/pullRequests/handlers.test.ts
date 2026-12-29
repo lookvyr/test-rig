@@ -13,7 +13,7 @@ import {
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -26,7 +26,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import type { Tool } from "effect/unstable/ai";
+import type { Tool } from "effect/ai";
 
 import { detail as githubDetail } from "../github/testkit.ts";
 import {
@@ -49,10 +49,7 @@ import { PullRequestLinkFailedError, PullRequestsToolkit } from "./tools.ts";
 const PROJECT_ID = ProjectId.make("project-1");
 const THREAD_ID = ThreadId.make("thread-1");
 
-const testCrypto = Crypto.make({
-  randomBytes: (size) => new Uint8Array(size).fill(7),
-  digest: (_algorithm, data) => Effect.succeed(data),
-});
+const testCrypto = SecureRandom.make((size) => new Uint8Array(size).fill(7));
 
 const invocation = (
   capabilities: ReadonlyArray<McpInvocationContext.McpCapability>,
@@ -252,7 +249,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
         ),
       dispatch,
     }),
-    Layer.succeed(Crypto.Crypto, testCrypto),
+    Layer.succeed(SecureRandom.SecureRandom, testCrypto),
   );
   const handlers = yield* Layer.build(
     PullRequestsToolkitHandlersLive.layer.pipe(
@@ -583,7 +580,7 @@ describe("pull request toolkit handlers", () => {
             ),
         });
         const watch = yield* fixture
-          .call("watch_pull_request", { url: summary.url, threadId })
+          .call("watch_pull_request", { url: summary.url, ...(threadId ? { threadId } : {}) })
           .pipe(Effect.flip, Effect.forkChild);
         yield* Deferred.await(reading);
         yield* Ref.set(fixture.activeRun, null);
@@ -591,7 +588,10 @@ describe("pull request toolkit handlers", () => {
         yield* Deferred.succeed(resume, undefined);
         expect(yield* Fiber.join(watch)).toMatchObject({ _tag: "PullRequestWatchFailedError" });
         expect(yield* Ref.get(fixture.commands)).toEqual([]);
-        yield* fixture.call("watch_pull_request", { url: summary.url, threadId });
+        yield* fixture.call("watch_pull_request", {
+          url: summary.url,
+          ...(threadId ? { threadId } : {}),
+        });
         expect(yield* Ref.get(fixture.commands)).toHaveLength(1);
       }),
   );

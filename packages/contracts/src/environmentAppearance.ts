@@ -12,10 +12,10 @@ export const BUILT_IN_THEME_IDS = [
 export const MAX_PUBLISHED_THEMES = 16;
 export const ThemeAppearanceMode = Schema.Literals(["system", "dark", "light"]);
 export const EnvironmentThemeId = Schema.String.check(
-  Schema.isPattern(/^(?!(?:system|light|dark)$)[a-z0-9][a-z0-9-]{0,47}$/),
+  Schema.isPattern(/^(?!(?:system|light|dark)$)[a-z0-9][a-z0-9-]{0,47}$/u),
 );
 const hex = Schema.String.check(
-  Schema.isPattern(/^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i),
+  Schema.isPattern(/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/u),
 );
 const colors = Schema.Record(Schema.String, hex).check(
   Schema.makeFilter((entries) => {

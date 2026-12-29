@@ -25,7 +25,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { makeDelegateLaunches } from "./DelegateLaunches.ts";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 
 export const OrchestrationEffectRequestV2 = Schema.Union([
   /** Retired with temporary side chats. Kept so old outbox rows still decode. */

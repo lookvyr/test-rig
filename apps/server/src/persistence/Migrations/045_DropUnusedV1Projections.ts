@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 
 /** V2 never reads these copied projections. Lazy transcript sources and historical checkpoint metadata/diffs stay. */
 export default Effect.gen(function* () {

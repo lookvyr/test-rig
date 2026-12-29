@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 
 // Only live settlement events enqueue work. Historical settlements must not
 // launch user scripts on upgrade or when projections are rebuilt.

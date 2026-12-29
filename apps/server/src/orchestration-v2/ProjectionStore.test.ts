@@ -1,3 +1,4 @@
+import * as Arr from "effect/Array";
 import { assert, it, vi } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -33,7 +34,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 
 import { V2SqlitePersistenceMemory as SqlitePersistenceMemory } from "../persistence/Layers/V2Sqlite.ts";
@@ -1512,7 +1513,7 @@ it.layer(TestLayer)("ProjectionStoreV2", (it) => {
       const allIds: string[] = [];
       let lastToolPayload = "";
       for (let turn = 1; turn <= 45; turn += 1) {
-        const rows = Array.from({ length: 102 }, (_, offset) => {
+        const rows = Arr.makeBy(102, (offset) => {
           const ordinal = (turn - 1) * 102 + offset + 1;
           const id = `item:user-turn-pages:${ordinal}`;
           allIds.push(id);

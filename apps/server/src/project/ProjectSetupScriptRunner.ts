@@ -6,7 +6,7 @@ import {
   settleProjectScript,
   setupProjectScript,
 } from "@t3tools/shared/projectScripts";
-import * as NodeCrypto from "node:crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -374,7 +374,7 @@ export const make = Effect.gen(function* () {
     const terminalId =
       input.preferredTerminalId ??
       (trigger === "settle"
-        ? `settle-${script.id}-${NodeCrypto.randomUUID().slice(0, 8)}`
+        ? `settle-${script.id}-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
         : `setup-${script.id}`);
     const cwd = input.worktreePath;
     const env = {
@@ -388,7 +388,7 @@ export const make = Effect.gen(function* () {
       COLORTERM: "",
     };
     const observe = input.observeCompletion;
-    const completionToken = observe ? NodeCrypto.randomUUID().replaceAll("-", "") : null;
+    const completionToken = observe ? SecureRandom.uuidV4Unsafe().replaceAll("-", "") : null;
     const commandLine =
       observe && completionToken
         ? wrapCommandForCompletion(

@@ -1,4 +1,4 @@
-import * as NodeCrypto from "node:crypto";
+import { sha256 } from "../sha256.ts";
 import type { ThreadId } from "@t3tools/contracts";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as Effect from "effect/Effect";
@@ -26,10 +26,7 @@ export const makePrepareScratchWorkspace = Effect.gen(function* () {
       return input.worktreePath;
     }
     // Hash the full id so arbitrary ids cannot escape or collide after sanitizing.
-    const folder = path.join(
-      scratchRoot,
-      NodeCrypto.createHash("sha256").update(input.threadId).digest("hex").slice(0, 24),
-    );
+    const folder = path.join(scratchRoot, sha256(input.threadId).slice(0, 24));
     yield* fs.makeDirectory(folder, { recursive: true });
     return folder;
   });

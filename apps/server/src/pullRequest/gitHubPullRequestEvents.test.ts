@@ -7,7 +7,7 @@ import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
-import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/unstable/http";
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import * as GitHubPullRequestEvents from "./gitHubPullRequestEvents.ts";
 import {
   GitHubApi,

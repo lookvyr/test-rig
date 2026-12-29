@@ -3,7 +3,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { SqlitePersistenceMemory } from "./Sqlite.ts";
 import { ProjectionProjectRepositoryLive } from "./ProjectionProjects.ts";
@@ -53,7 +53,7 @@ projectionRepositoriesLayer("Projection repositories", (it) => {
 
       assert.strictEqual(
         row.defaultModelSelection,
-        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        // @effect-diagnostics-next-line globalJsonInEffect:off
         JSON.stringify({
           instanceId: ProviderInstanceId.make("codex"),
           model: "gpt-5.4",
@@ -117,7 +117,7 @@ projectionRepositoriesLayer("Projection repositories", (it) => {
 
       assert.strictEqual(
         row.modelSelection,
-        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        // @effect-diagnostics-next-line globalJsonInEffect:off
         JSON.stringify({
           instanceId: ProviderInstanceId.make("claudeAgent"),
           model: "claude-opus-4-6",

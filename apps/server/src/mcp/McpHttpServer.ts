@@ -28,7 +28,7 @@ import { IssuesHandlersLive } from "./toolkits/issues/handlers.ts";
 import { PullRequestsToolkitHandlersLive } from "./toolkits/pullRequests/handlers.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
-import type * as Crypto from "effect/Crypto";
+import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -38,8 +38,8 @@ import type * as Path from "effect/Path";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import type * as Types from "effect/Types";
-import { AiError, McpProtocol, McpSchema, McpServer, Tool } from "effect/unstable/ai";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
+import { AiError, McpProtocol, McpSchema, McpServer, Tool } from "effect/ai";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
   OrchestratorMcpFailure,
   type PreviewAutomationSnapshot,
@@ -214,7 +214,7 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
   const server = yield* McpServer.McpServer;
   const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
   const saveServices = yield* Effect.context<
-    ServerConfig.ServerConfig | FileSystem.FileSystem | Path.Path | Crypto.Crypto
+    ServerConfig.ServerConfig | FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom
   >();
   const built = yield* decodeAsAdvertised(PreviewSnapshotToolkitHandlersLive.toolkit);
   const tool = PreviewSnapshotTool;
@@ -430,14 +430,7 @@ const AttachmentRegistrationLive = compactToolkit(AttachmentHandlersLive);
 
 export const PullRequestsToolkitRegistrationLive = compactToolkit(PullRequestsToolkitHandlersLive);
 
-const McpTransportLive = McpServer.layerHttp({
-  name: "Test Rig",
-  version: packageJson.version,
-  path: "/mcp",
-  protocols: [McpProtocol.v2025_06_18],
-}).pipe(Layer.provide(McpAuthMiddlewareLive));
-
-export const layer = Layer.mergeAll(
+const registrations = Layer.mergeAll(
   PreviewToolkitRegistrationLive,
   OrchestratorToolkitRegistrationLive,
   ThreadToolkitRegistrationLive,
@@ -452,4 +445,12 @@ export const layer = Layer.mergeAll(
   PullRequestsToolkitRegistrationLive,
   compactToolkit(GitHubHandlersLive).pipe(Layer.provide(guideStoreLayer)),
   compactToolkit(IssuesHandlersLive),
-).pipe(Layer.provideMerge(McpTransportLive));
+);
+export const layer = McpServer.layerHttp({
+  name: "Test Rig",
+  version: packageJson.version,
+  path: "/mcp",
+  protocols: [McpProtocol.v2025_06_18],
+  allowSessionTermination: true,
+  registrations,
+}).pipe(Layer.provide(McpAuthMiddlewareLive));

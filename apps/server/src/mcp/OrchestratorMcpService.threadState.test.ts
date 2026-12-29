@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId, ThreadId, type ThreadPullRequestLink } from "@t3tools/contracts";
@@ -115,6 +116,7 @@ it.effect(
       };
       const dependencies = Layer.mergeAll(
         NodeServices.layer,
+        NodeCrypto.layer,
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(ProviderInstanceRegistry)({ getInstance: () => Effect.succeed(undefined) }),
         Layer.mock(ProjectService.ProjectService)({}),

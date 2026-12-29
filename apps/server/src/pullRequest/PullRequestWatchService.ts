@@ -15,7 +15,7 @@ import {
 } from "@t3tools/shared/threadPullRequests";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -131,7 +131,7 @@ function verifiedChecksState(detail: PullRequestDetail): PullRequestChecksState 
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const pullRequests = yield* PullRequestService;
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
 
   // Calls are ordered as they arrive. A start must not register its watch after a later stop
   // for the same thread and pull request, or it would undo a stop that already returned.
@@ -235,7 +235,7 @@ const make = Effect.gen(function* () {
       checksPendingAtStart =
         checksStateAtStart === undefined ? undefined : checksStateAtStart === "pending";
     }
-    const uuid = yield* crypto.randomUUIDv4.pipe(Effect.orDie);
+    const uuid = yield* crypto.uuidV4().pipe(Effect.orDie);
     const update = Effect.gen(function* () {
       if (watching && (stoppedBy.get(callKey) ?? 0) > call) {
         checksStateAtStart = undefined;

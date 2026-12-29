@@ -7,7 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { ChildProcessSpawner } from "effect/unstable/process";
+import { ChildProcessSpawner } from "effect/process";
 
 import {
   buildWslNodeEnvPreamble,
@@ -33,6 +33,13 @@ const makeDistroListSpawner = (result: { readonly stdout?: string; readonly exit
           result.exitCode === undefined
             ? Effect.never
             : Effect.succeed(ChildProcessSpawner.ExitCode(result.exitCode)),
+        exitStatus:
+          result.exitCode === undefined
+            ? Effect.never
+            : Effect.succeed({
+                _tag: "Exited",
+                code: ChildProcessSpawner.ExitCode(result.exitCode),
+              }),
         isRunning: Effect.succeed(result.exitCode === undefined),
         kill: () => Effect.void,
         unref: Effect.succeed(Effect.void),

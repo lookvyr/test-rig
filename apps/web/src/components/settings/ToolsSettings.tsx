@@ -19,7 +19,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
-import { AtomRegistry } from "effect/unstable/reactivity";
+import { AtomRegistry } from "effect/reactivity";
 import {
   useEnvironment,
   useEnvironmentHttpBaseUrl,

@@ -1,6 +1,6 @@
 import { type EnvironmentId, type ProjectReadFileResult, WS_METHODS } from "@t3tools/contracts";
-import * as Crypto from "effect/Crypto";
-import { Atom } from "effect/unstable/reactivity";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import { Atom } from "effect/reactivity";
 
 import {
   createAtomCommandScheduler,
@@ -40,7 +40,7 @@ function optimisticProjectFileKey(target: OptimisticProjectFileTarget): string {
 }
 
 export function createProjectEnvironmentAtoms<R, E>(
-  runtime: Atom.AtomRuntime<EnvironmentRegistry | Crypto.Crypto | R, E>,
+  runtime: Atom.AtomRuntime<EnvironmentRegistry | SecureRandom.SecureRandom | R, E>,
 ) {
   const projectScheduler = createAtomCommandScheduler();
   const fileScheduler = createAtomCommandScheduler();

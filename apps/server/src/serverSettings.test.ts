@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -33,7 +34,7 @@ const decodeSavedServerSettings = Schema.decodeUnknownEffect(Schema.fromJsonStri
 const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);
 const decodeMcpServerConfig = Schema.decodeEffect(McpServerConfig);
 
-it.layer(NodeServices.layer)("MCP secret persistence", (it) => {
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("MCP secret persistence", (it) => {
   it.effect(
     "cannot replace an MCP entry edited while its previous configuration was under review",
     () =>
@@ -418,7 +419,7 @@ const makeFailingSecretStoreLayer = (cause: ServerSecretStore.SecretStoreError) 
     }),
   );
 
-it.layer(NodeServices.layer)("server settings", (it) => {
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
   it.effect("stores per-project Codex grants atomically and lets clients revoke only", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;
@@ -847,7 +848,7 @@ it.layer(NodeServices.layer)("server settings", (it) => {
       });
 
       const persisted = yield* fileSystem.readFileString(serverConfig.settingsPath);
-      // @effect-diagnostics-next-line preferSchemaOverJson:off
+      // @effect-diagnostics-next-line globalJsonInEffect:off
       const roundTripped = yield* decodeServerSettings(JSON.parse(persisted));
       assert.deepEqual(roundTripped.providers.cursor, next.providers.cursor);
       assert.deepEqual(roundTripped.providers.grok, next.providers.grok);
@@ -1101,7 +1102,7 @@ it.layer(NodeServices.layer)("server settings", (it) => {
 
         const raw = yield* fileSystem.readFileString(serverConfig.settingsPath);
         assert.deepEqual(
-          // @effect-diagnostics-next-line preferSchemaOverJson:off
+          // @effect-diagnostics-next-line globalJsonInEffect:off
           JSON.parse(raw).sourceControlWriterModelSelection,
           sourceControlWriterModelSelection,
         );
@@ -1290,7 +1291,7 @@ it.layer(NodeServices.layer)("server settings", (it) => {
       assert.equal(next.providers.codex.binaryPath, "/opt/homebrew/bin/codex");
 
       const raw = yield* fileSystem.readFileString(serverConfig.settingsPath);
-      // @effect-diagnostics-next-line preferSchemaOverJson:off
+      // @effect-diagnostics-next-line globalJsonInEffect:off
       assert.deepEqual(JSON.parse(raw), {
         addProjectBaseDirectory: "~/Development",
         observability: {
@@ -1347,7 +1348,7 @@ it.layer(NodeServices.layer)("server settings", (it) => {
 
       const raw = yield* fileSystem.readFileString(serverConfig.settingsPath);
       assert.notInclude(raw, "sk-or-secret");
-      // @effect-diagnostics-next-line preferSchemaOverJson:off
+      // @effect-diagnostics-next-line globalJsonInEffect:off
       assert.deepEqual(JSON.parse(raw).providerInstances.codex_personal.environment, [
         {
           name: "OPENROUTER_API_KEY",

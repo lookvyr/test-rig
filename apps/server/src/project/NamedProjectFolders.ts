@@ -1,6 +1,6 @@
 import { CommandId, ProjectId } from "@t3tools/contracts";
 import { newProjectFolderName } from "@t3tools/shared/path";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -122,7 +122,7 @@ export const makeNamedProjectFolders = Effect.gen(function* () {
   const path = yield* Path.Path;
   const git = yield* GitVcsDriver.GitVcsDriver;
   const projects = yield* ProjectService.ProjectService;
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const namedProjectsRoot = path.resolve(config.baseDir, "projects");
   const claimNamedFolder = Effect.fn("NamedProjectFolders.claimNamedFolder")(function* (
     name: string,
@@ -212,9 +212,9 @@ export const makeNamedProjectFolders = Effect.gen(function* () {
       scaffoldRepository(workspaceRoot, input.name).pipe(
         Effect.mapError((cause) => new NamedProjectFolderError({ folder: workspaceRoot, cause })),
       ),
-      crypto.randomUUIDv4.pipe(
-        Effect.mapError((cause) => new NamedProjectCreateError({ workspaceRoot, cause })),
-      ),
+      crypto
+        .uuidV4()
+        .pipe(Effect.mapError((cause) => new NamedProjectCreateError({ workspaceRoot, cause }))),
     ]).pipe(Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : removeFolder)));
     const [commitError, id] = prepared;
     const project = yield* projects

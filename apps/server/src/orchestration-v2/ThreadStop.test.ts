@@ -30,7 +30,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import { V2SqlitePersistenceMemory as SqlitePersistenceMemory } from "../persistence/Layers/V2Sqlite.ts";
@@ -1893,6 +1893,9 @@ it.effect.each([
     const original = (yield* store.getThreadRecords(parentId, ["subagents"])).subagents[0]!;
     assert.equal(original.result, "Done");
     yield* send(childId, "Follow up", "start_immediately");
+    // Drain the start event's parent sync before simulating an old projection
+    // directly. Otherwise it can observe our artificial completion and repair it.
+    yield* TestClock.adjust(0);
     const child = yield* store.getThreadRecords(childId, ["runs", "providerThreads"]);
     const followup = child.runs.at(-1)!;
     const taskId = followup.delegatedTaskId!;

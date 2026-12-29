@@ -302,7 +302,7 @@ function makeHarness(options: HarnessOptions = {}) {
     ).pipe(
       Layer.provideMerge(projectedProjects),
       Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-thread-launch-" })),
-      Layer.provideMerge(NodeServices.layer),
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     ),
     createWorktree,
     currentBranch,
@@ -2652,7 +2652,7 @@ it.effect("creates a strong provider-thread mapping for an imported native sessi
 it.effect("shared intake preserves durable attachment bytes after a lost launch result", () => {
   const harness = makeHarness();
   const files = ServerConfig.layerTest(process.cwd(), { prefix: "t3-message-intake-" }).pipe(
-    Layer.provideMerge(NodeServices.layer),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
   return Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
@@ -3267,7 +3267,7 @@ it.effect(
       harness.layer,
       NodeCrypto.layer,
       ServerConfig.layerTest(process.cwd(), { prefix: "mcp-launch-retry-" }).pipe(
-        Layer.provide(NodeServices.layer),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
       Layer.succeed(McpInvocation.McpInvocationContext, scope),
       Layer.mock(GitVcsDriver.GitVcsDriver)({}),
@@ -3923,7 +3923,7 @@ it.effect(
         GitVcsDriver.layer.pipe(
           Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "delegation-git-" })),
           Layer.provide(VcsProcess.layer),
-          Layer.provideMerge(NodeServices.layer),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         ),
       ),
     ),

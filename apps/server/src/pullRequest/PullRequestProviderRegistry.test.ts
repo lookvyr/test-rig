@@ -1,4 +1,4 @@
-import { HttpClient } from "effect/unstable/http";
+import { HttpClient } from "effect/http";
 import { GitHubApi } from "../sourceControl/GitHubApi.ts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";

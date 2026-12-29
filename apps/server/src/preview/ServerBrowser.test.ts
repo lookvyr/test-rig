@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeEvents from "node:events";
 import * as NodeVM from "node:vm";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Playwright download mocks perform real file operations outside the Effect runtime.
@@ -393,7 +394,7 @@ const dependencies = Layer.mergeAll(
   PreviewAgentActivity.layer,
 ).pipe(
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-server-browser-" })),
-  Layer.provideMerge(NodeServices.layer),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 const layer = ServerBrowser.layer.pipe(Layer.provideMerge(dependencies));
 const ready = Effect.gen(function* () {
@@ -1580,7 +1581,7 @@ it.effect("a tab showing a data: page reports its URL without the content", () =
       expect(status.tabs?.find((entry) => entry.tabId === sibling.tabId)?.url).toBe(
         "data:text/html,…",
       );
-      // @effect-diagnostics-next-line preferSchemaOverJson:off
+      // @effect-diagnostics-next-line globalJsonInEffect:off
       const serialized = JSON.stringify([event, status]);
       expect(serialized).not.toContain("SECRET-KEY");
       expect(serialized).not.toContain("SIBLING-SECRET");

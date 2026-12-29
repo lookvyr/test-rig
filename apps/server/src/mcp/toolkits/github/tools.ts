@@ -1,3 +1,4 @@
+import * as Digest from "effect/crypto/Digest";
 import {
   McpCapabilityUnavailableError,
   OrchestratorMcpFailure,
@@ -17,11 +18,11 @@ import {
   PullRequestState,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool, Toolkit } from "effect/unstable/ai";
+import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import { EventSinkV2 } from "../../../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../../../orchestration-v2/Orchestrator.ts";
@@ -45,7 +46,12 @@ export const gitHubDependencies = [
   ServerSettingsService,
   GitHubApi,
 ];
-export const approvalDependencies = [Crypto.Crypto, OrchestratorV2, ProjectionStoreV2, EventSinkV2];
+export const approvalDependencies = [
+  SecureRandom.SecureRandom,
+  OrchestratorV2,
+  ProjectionStoreV2,
+  EventSinkV2,
+];
 export const gitHubError = Schema.Union([McpCapabilityUnavailableError, OrchestratorMcpFailure]);
 const reads = [...gitHubDependencies, PullRequestService];
 const writes = [...reads, ...approvalDependencies, PullRequestSyncReactor];
@@ -334,7 +340,7 @@ const create = Tool.make("pull_request_create", {
     note: Schema.optional(Schema.String),
   }),
   failure: gitHubError,
-  dependencies: [...writes, GitVcsDriver, FileSystem.FileSystem],
+  dependencies: [...writes, GitVcsDriver, FileSystem.FileSystem, Digest.Digest],
 })
   .annotate(Tool.Title, "Open GitHub pull request")
   .annotate(Tool.Readonly, false)

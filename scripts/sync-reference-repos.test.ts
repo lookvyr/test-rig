@@ -6,7 +6,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import { ChildProcessSpawner } from "effect/unstable/process";
+import { ChildProcessSpawner } from "effect/process";
 
 import { referenceRepos } from "./lib/reference-repos.ts";
 import {
@@ -28,6 +28,10 @@ function mockHandle(
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(options.exitCode ?? 0)),
+    exitStatus: Effect.succeed({
+      _tag: "Exited",
+      code: ChildProcessSpawner.ExitCode(options.exitCode ?? 0),
+    }),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     unref: Effect.succeed(Effect.void),
@@ -113,7 +117,7 @@ it.layer(NodeServices.layer)("sync-reference-repos", (it) => {
     }),
   );
 
-  it.effect("plans an add for a missing subtree and a pull for an existing subtree", () =>
+  it.effect("plans a shallow clone at the requested tag for a missing or existing reference", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -126,51 +130,40 @@ it.layer(NodeServices.layer)("sync-reference-repos", (it) => {
       );
 
       const addPlan = yield* planReferenceRepoSync(effectSmol, rootDir, false);
-      assert.equal(addPlan.action, "add");
-      assert.deepStrictEqual(addPlan.args, [
-        "subtree",
-        "add",
-        "--prefix=.repos/effect-smol",
+      assert.deepStrictEqual(addPlan.cloneArgs, [
+        "clone",
+        "--quiet",
+        "--depth=1",
+        "--no-tags",
+        "--single-branch",
+        "--branch=effect@4.0.0-beta.73",
         "https://github.com/Effect-TS/effect.git",
-        "effect@4.0.0-beta.73",
-        "--squash",
       ]);
-
       yield* fs.makeDirectory(path.join(rootDir, effectSmol.prefix), { recursive: true });
-      assert.equal((yield* planReferenceRepoSync(effectSmol, rootDir, false)).action, "pull");
+      assert.deepStrictEqual(yield* planReferenceRepoSync(effectSmol, rootDir, false), addPlan);
     }),
   );
 
-  it.effect("runs the planned git subtree command through the process service", () => {
+  it.effect("refuses to replace a reference with local changes", () => {
     const commands: Array<{ readonly command: string; readonly args: ReadonlyArray<string> }> = [];
-
     return Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const rootDir = yield* fs.makeTempDirectoryScoped({
-        prefix: "sync-reference-repos-run-",
-      });
-      yield* fs.writeFileString(
-        path.join(rootDir, "pnpm-workspace.yaml"),
-        "catalog:\n  effect: 4.0.0-beta.73\n",
+      const rootDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const error = yield* syncReferenceRepos({
+        rootDir,
+        repoId: "effect-smol",
+        latest: true,
+      }).pipe(
+        Effect.provide(
+          mockSpawnerLayer(
+            commands,
+            mockHandle({ stdout: " M .repos/effect-smol/package.json\n" }),
+          ),
+        ),
+        Effect.flip,
       );
-
-      yield* syncReferenceRepos({ rootDir, repoId: "effect-smol" }).pipe(
-        Effect.provide(mockSpawnerLayer(commands)),
-      );
-
+      assert.equal(error._tag, "ReferenceRepoDirtyError");
       assert.deepStrictEqual(commands, [
-        {
-          command: "git",
-          args: [
-            "subtree",
-            "add",
-            "--prefix=.repos/effect-smol",
-            "https://github.com/Effect-TS/effect.git",
-            "effect@4.0.0-beta.73",
-            "--squash",
-          ],
-        },
+        { command: "git", args: ["status", "--porcelain", "--", effectSmol.prefix] },
       ]);
     });
   });
@@ -215,16 +208,14 @@ it.layer(NodeServices.layer)("sync-reference-repos", (it) => {
         Effect.flip,
       );
 
-      if (error._tag !== "ReferenceRepoGitSubtreeError") {
+      if (error._tag !== "ReferenceRepoGitError") {
         assert.fail(`Unexpected error: ${error._tag}`);
       }
       assert.equal(error.operation, "exit");
       assert.equal(error.repoId, effectSmol.id);
-      assert.equal(error.action, "add");
-      assert.equal(error.repository, effectSmol.repository);
+      assert.equal(error.command, "status");
       assert.equal(error.ref, "effect@4.0.0-beta.73");
-      assert.equal(error.rootDir, rootDir);
-      assert.equal(error.argumentCount, commands[0]?.args.length);
+      assert.equal(error.cwd, rootDir);
       assert.equal(error.exitCode, 23);
       assert.equal(error.stdoutLength, 5);
       assert.equal(error.stderrLength, 34);

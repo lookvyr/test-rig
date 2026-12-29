@@ -1,4 +1,4 @@
-import * as NodeCrypto from "node:crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
   SKILL_LIBRARY_MAX_IMPORT_BYTES,
   SKILL_LIBRARY_MAX_SKILLS,
@@ -263,7 +263,7 @@ export const layer = Layer.effect(
             const skills = (yield* list).skills;
             if (existing === undefined && skills.length >= SKILL_LIBRARY_MAX_SKILLS)
               return yield* fail("The skill library is full.");
-            const id = existing?.summary.id ?? NodeCrypto.randomUUID();
+            const id = existing?.summary.id ?? SecureRandom.uuidV4Unsafe();
             const root = yield* rootDirectory(true);
             const now = DateTime.formatIso(yield* DateTime.now);
             const summary = yield* Schema.decodeUnknownEffect(SkillLibrarySummary)({
@@ -362,7 +362,7 @@ export const layer = Layer.effect(
                 yield* fs.copyFile(path.join(sourceData.directory, file.relativePath), destination);
                 yield* fs.chmod(destination, 0o644 | (file.mode & 0o111));
               }
-              const id = NodeCrypto.randomUUID();
+              const id = SecureRandom.uuidV4Unsafe();
               const now = DateTime.formatIso(yield* DateTime.now);
               const summary: SkillLibrarySummary = {
                 id,

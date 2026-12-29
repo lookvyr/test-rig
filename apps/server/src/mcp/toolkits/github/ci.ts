@@ -1,5 +1,5 @@
 import { PositiveInt, type PullRequestCheck } from "@t3tools/contracts";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -170,7 +170,7 @@ export const rerun = Effect.fn("GitHubTools.rerun")(function* (input: typeof Ret
         const sync = yield* PullRequestSyncReactor;
         yield* sync.reopenChecks(
           ctx.caller.id,
-          yield* (yield* Crypto.Crypto).randomUUIDv4.pipe(Effect.orDie),
+          yield* (yield* SecureRandom.SecureRandom).uuidV4().pipe(Effect.orDie),
           pr,
         );
         yield* sync.requestSync(pr);

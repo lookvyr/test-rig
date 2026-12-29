@@ -1,4 +1,4 @@
-import * as NodeSocket from "@effect/platform-node/NodeSocket";
+import * as NodeWS from "@effect/platform-node/NodeWS";
 import {
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
@@ -14,9 +14,9 @@ import * as Option from "effect/Option";
 import * as References from "effect/References";
 import * as Runtime from "effect/Runtime";
 import * as Schedule from "effect/Schedule";
-import { GlobalFlag } from "effect/unstable/cli";
-import { RpcClient, RpcSerialization } from "effect/unstable/rpc";
-import * as Socket from "effect/unstable/socket/Socket";
+import { GlobalFlag } from "effect/cli";
+import { RpcClient, RpcSerialization } from "effect/rpc";
+import * as Socket from "effect/socket/Socket";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
@@ -54,6 +54,8 @@ const protocol = (url: string, token: string) =>
   Layer.effect(
     RpcClient.Protocol,
     RpcClient.makeProtocolSocket({
+      // Preserve the three missed 5-second ping windows allowed before the Effect upgrade.
+      pingTimeout: "15 seconds",
       retryTransientErrors: false,
       retryPolicy: Schedule.recurs(0),
     }),
@@ -64,7 +66,7 @@ const protocol = (url: string, token: string) =>
           Layer.succeed(
             Socket.WebSocketConstructor,
             (socketUrl, protocols) =>
-              new NodeSocket.NodeWS.WebSocket(
+              new NodeWS.WebSocket(
                 socketUrl,
                 typeof protocols === "string" || Array.isArray(protocols) ? protocols : undefined,
                 {

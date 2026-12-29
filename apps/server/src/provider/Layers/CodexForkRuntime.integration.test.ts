@@ -1,4 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as Layer from "effect/Layer";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -29,7 +31,7 @@ describe("Codex native fork runtime", () => {
         // after initialization, where a strict marker must not be discarded.
         NodeFS.writeFileSync(
           scriptPath,
-          // @effect-diagnostics-next-line preferSchemaOverJson:off
+          // @effect-diagnostics-next-line globalJsonInEffect:off
           JSON.stringify({
             rootThreadId: wireFixture.rootThreadId,
             recordRequests: true,
@@ -121,6 +123,6 @@ describe("Codex native fork runtime", () => {
         assert.include(sideInstructions, "<side_chat>");
         assert.notInclude(keptInstructions, "<side_chat>");
         assert.include(keptInstructions, "Collaboration Mode: Default");
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });

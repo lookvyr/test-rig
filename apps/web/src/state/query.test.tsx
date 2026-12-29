@@ -3,7 +3,7 @@ import { create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import * as Option from "effect/Option";
 import * as Cause from "effect/Cause";
-import { AsyncResult, Atom } from "effect/unstable/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { useEnvironmentQuery } from "./query";
 
 const state = vi.hoisted(() => ({ result: null as unknown, refresh: vi.fn() }));

@@ -1,4 +1,6 @@
-import * as NodeCrypto from "node:crypto";
+import { sha256 } from "../sha256.ts";
+import * as Base64Url from "effect/encoding/Base64Url";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
   auth,
   discoverOAuthServerInfo,
@@ -101,8 +103,7 @@ const canonicalUrl = (value: string) =>
     },
     catch: () => failure("MCP sign-in requires an HTTP or HTTPS URL without embedded credentials."),
   });
-const secretName = (url: string) =>
-  `mcp-oauth-${NodeCrypto.createHash("sha256").update(url).digest("hex")}`;
+const secretName = (url: string) => `mcp-oauth-${sha256(url)}`;
 const FLOW_LIFETIME_MS = 10 * 60 * 1_000;
 
 const discoverChallenge = async (url: string, fetchFn: FetchLike) => {
@@ -208,7 +209,7 @@ export const makeWithOptions = Effect.fn("AppMcpOAuth.make")(function* (
         const now = yield* Clock.currentTimeMillis;
         prune(now);
         const record = yield* load(serverUrl);
-        const state = NodeCrypto.randomBytes(32).toString("base64url");
+        const state = Base64Url.encode(SecureRandom.randomBytesUnsafe(32));
         const flow: PendingFlow = {
           serverUrl,
           callbackUrl,

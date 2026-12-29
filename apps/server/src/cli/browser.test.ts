@@ -8,8 +8,8 @@ import {
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import { Command } from "effect/unstable/cli";
-import { ChildProcessSpawner } from "effect/unstable/process";
+import { Command } from "effect/cli";
+import { ChildProcessSpawner } from "effect/process";
 import { browserCommand } from "./browser.ts";
 import { APPARMOR_PROFILE_PATH } from "../preview/PreviewBrowserHost.ts";
 

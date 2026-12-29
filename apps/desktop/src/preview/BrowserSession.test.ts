@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
@@ -47,7 +48,7 @@ const layerDialog = Layer.succeed(ElectronDialog.ElectronDialog, {
   showErrorBox: () => Effect.void,
 });
 const layer = BrowserSession.layer.pipe(
-  Layer.provide(Layer.merge(NodeServices.layer, layerDialog)),
+  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, layerDialog)),
 );
 
 describe("BrowserSession", () => {
@@ -91,14 +92,14 @@ describe("BrowserSession", () => {
         "persist:test-rig-preview-61ddabbff1eb14c79498",
       );
       assert.strictEqual(
-        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        // @effect-diagnostics-next-line globalJsonInEffect:off
         yield* browserSessions.getPartition(JSON.stringify(["env-1", "work"]), true, "profile"),
         "persist:test-rig-preview-profile-48c5cc032afae6043eb3",
       );
       // Ids with characters JSON escapes keep their earlier names too.
       assert.strictEqual(
         yield* browserSessions.getPartition(
-          // @effect-diagnostics-next-line preferSchemaOverJson:off
+          // @effect-diagnostics-next-line globalJsonInEffect:off
           JSON.stringify(["env-1", 'work"special\\x']),
           true,
           "profile",

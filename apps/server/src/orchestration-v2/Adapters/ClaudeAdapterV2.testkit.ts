@@ -1,3 +1,4 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off - The Claude SDK requires Node crypto’s UUID string type.
 import * as NodeCrypto from "node:crypto";
 import {
   forkSession,

@@ -15,7 +15,7 @@ import {
   threadPullRequestsOf,
 } from "@t3tools/shared/threadPullRequests";
 import { graphemePrefix } from "../utils/graphemePrefix.ts";
-import * as NodeCrypto from "node:crypto";
+import { sha256 } from "../sha256.ts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -138,7 +138,7 @@ function preMergeFailuresDigest(body: string): string | null {
   // The heading carries a count; a passed check's explanation can quote the bare words.
   const failures = section.search(/Failed checks(?:: | \()\d/);
   if (failures === -1) return null;
-  return NodeCrypto.createHash("sha256").update(section.slice(failures)).digest("base64url");
+  return sha256(section.slice(failures), "base64url");
 }
 
 const vercelProject =

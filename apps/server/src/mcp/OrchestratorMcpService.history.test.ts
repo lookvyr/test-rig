@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { ProviderInstanceRegistry } from "../provider/Services/ProviderInstanceRegistry.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -132,7 +133,7 @@ it.effect.each(["sqlite", "memory"] as const)(
       const dependencies = Layer.mergeAll(
         Layer.mock(ProviderInstanceRegistry)({ getInstance: () => Effect.succeed(undefined) }),
         Layer.mock(ProjectService.ProjectService)({}),
-        NodeServices.layer,
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getRunCount: (id) => store.getRunCount(id).pipe(Effect.orDie),
           getThreadRecords: (id, fields, filter) =>

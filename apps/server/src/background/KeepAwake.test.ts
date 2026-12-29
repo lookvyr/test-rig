@@ -4,7 +4,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import { V2SqlitePersistenceMemory } from "../persistence/Layers/V2Sqlite.ts";
 import * as KeepAwake from "./KeepAwake.ts";
 

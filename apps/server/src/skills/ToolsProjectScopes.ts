@@ -7,7 +7,7 @@ import {
 } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as Digest from "effect/crypto/Digest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -42,7 +42,7 @@ export const layer = Layer.effect(
     const projects = yield* ProjectStoreV2;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* Digest.Digest;
     const runner = yield* ProcessRunner;
     const protect = <A, E>(effect: Effect.Effect<A, E>) =>
       effect.pipe(
@@ -92,7 +92,7 @@ export const layer = Layer.effect(
               path.resolve(workspaceRoot, commonDirectory),
             );
             const digest = yield* crypto.digest(
-              "SHA-256",
+              Digest.sha256,
               new TextEncoder().encode(canonicalDirectory),
             );
             return ToolsScopeId.make(`git:${Buffer.from(digest).toString("hex")}`);

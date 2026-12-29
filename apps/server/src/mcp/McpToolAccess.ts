@@ -4,7 +4,7 @@ import type * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
-import type { Tool, Toolkit } from "effect/unstable/ai";
+import type { Tool, Toolkit } from "effect/ai";
 
 import * as Invocation from "./McpInvocationContext.ts";
 import {

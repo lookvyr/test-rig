@@ -15,7 +15,7 @@ import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -146,7 +146,7 @@ export const make = Effect.gen(function* () {
   const outbox = yield* EffectOutboxV2;
   const pendingScripts = yield* PendingSettleScripts;
   const config = yield* ServerConfig;
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const settingsService = yield* ServerSettingsService;
   const projects = yield* ProjectStoreV2;
   const engine = yield* ThreadManagementService;
@@ -210,7 +210,7 @@ export const make = Effect.gen(function* () {
       return;
     yield* engine.dispatch({
       type: "thread.worktree-cleanup.set",
-      commandId: CommandId.make(yield* crypto.randomUUIDv4),
+      commandId: CommandId.make(yield* crypto.uuidV4()),
       threadId: thread.id,
       status,
     });

@@ -1,4 +1,4 @@
-import * as NodeCrypto from "node:crypto";
+import { sha256 } from "../sha256.ts";
 import { mcpServerVariableRecord, type ResolvedMcpServer } from "@t3tools/contracts";
 import type { McpProviderSessionConfig } from "./McpProviderSession.ts";
 
@@ -46,7 +46,7 @@ export function claudeAppMcpConfig(servers: ReadonlyArray<ResolvedMcpServer>) {
       const references = (variables: Readonly<Record<string, string>>) =>
         Object.fromEntries(
           Object.entries(variables).map(([key, value], index) => {
-            const envName = `TEST_RIG_MCP_${NodeCrypto.createHash("sha256").update(name).digest("hex").slice(0, 16).toUpperCase()}_${index}`;
+            const envName = `TEST_RIG_MCP_${sha256(name).slice(0, 16).toUpperCase()}_${index}`;
             environment[envName] = value;
             return [key, "${" + envName + "}"];
           }),

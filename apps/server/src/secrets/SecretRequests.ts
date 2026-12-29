@@ -21,6 +21,7 @@ import {
   type SecretRequestAnswerInput,
   type ThreadId,
 } from "@t3tools/contracts";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Session and secret references require synchronous HMAC.
 import * as NodeCrypto from "node:crypto";
 
 import * as Clock from "effect/Clock";

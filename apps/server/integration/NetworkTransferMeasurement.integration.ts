@@ -2,13 +2,13 @@
 import * as NodeHttp from "node:http";
 import * as NodeZlib from "node:zlib";
 
-import * as NodeSocket from "@effect/platform-node/NodeSocket";
+import * as NodeWS from "@effect/platform-node/NodeWS";
 import { WsRpcGroup } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { RpcClient, RpcSerialization } from "effect/unstable/rpc";
-import * as Socket from "effect/unstable/socket/Socket";
+import { RpcClient, RpcSerialization } from "effect/rpc";
+import * as Socket from "effect/socket/Socket";
 
 export class TransferHttpRequestError extends Schema.TaggedError<TransferHttpRequestError>()(
   "TransferHttpRequestError",
@@ -103,13 +103,13 @@ export interface WebSocketTransferRecorder {
   readonly negotiatedExtensions: () => string;
 }
 
-interface NodeWebSocketWithTransport extends NodeSocket.NodeWS.WebSocket {
+interface NodeWebSocketWithTransport extends NodeWS.WebSocket {
   readonly _socket?: {
     readonly bytesRead: number;
   };
 }
 
-function rawDataBytes(data: NodeSocket.NodeWS.RawData): number {
+function rawDataBytes(data: NodeWS.RawData): number {
   if (Array.isArray(data)) {
     return data.reduce((total, chunk) => total + chunk.byteLength, 0);
   }
@@ -123,7 +123,7 @@ export function makeWebSocketTransferRecorder(): WebSocketTransferRecorder {
 
   return {
     connect: (url, protocols, cookie) => {
-      const nextSocket = new NodeSocket.NodeWS.WebSocket(url, protocols, {
+      const nextSocket = new NodeWS.WebSocket(url, protocols, {
         headers: { cookie },
         perMessageDeflate: true,
       }) as NodeWebSocketWithTransport;

@@ -17,7 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
-import { HttpRouter, HttpServer } from "effect/unstable/http";
+import { HttpRouter, HttpServer } from "effect/http";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
@@ -156,7 +156,7 @@ it.effect.each([
         canOperate,
       },
     ]);
-    expect(auth.requests).toEqual([resource]);
+    expect(auth.requests).toEqual([`${HttpServer.formatAddress(server.address)}${resource}`]);
   }).pipe(Effect.scoped),
 );
 
@@ -226,7 +226,7 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
     expect(released).toEqual([2, 3]);
 
     next = Promise.withResolvers();
-    // @effect-diagnostics-next-line preferSchemaOverJson:off
+    // @effect-diagnostics-next-line globalJsonInEffect:off
     socket.send(JSON.stringify({ type: "ack" }));
     yield* Effect.promise(() => next.promise);
     expect(received).toEqual([1, "probe", 4]);

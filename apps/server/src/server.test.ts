@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { ManagedProjectFolders } from "./project/ManagedProjectFolders.ts";
 import { layer as ThreadCommandExecutorLayer } from "./orchestration-v2/ThreadCommandExecutor.ts";
 import { GitHubApi } from "./sourceControl/GitHubApi.ts";
@@ -11,7 +12,7 @@ import * as ProviderSessionManagerV2 from "./orchestration-v2/ProviderSessionMan
 import * as ProviderAdapterRegistryV2 from "./orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ScheduledTaskService from "./scheduledTasks/ScheduledTaskService.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
-import * as NodeSocket from "@effect/platform-node/NodeSocket";
+import * as NodeWS from "@effect/platform-node/NodeWS";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 
@@ -61,7 +62,7 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { ChildProcessSpawner } from "effect/unstable/process";
+import { ChildProcessSpawner } from "effect/process";
 import {
   FetchHttpClient,
   HttpBody,
@@ -70,10 +71,10 @@ import {
   HttpClientResponse,
   HttpRouter,
   HttpServer,
-} from "effect/unstable/http";
-import { OtlpSerialization, OtlpTracer } from "effect/unstable/observability";
-import { RpcClient, RpcSerialization } from "effect/unstable/rpc";
-import * as Socket from "effect/unstable/socket/Socket";
+} from "effect/http";
+import { OtlpSerialization, OtlpTracer } from "effect/observability";
+import { RpcClient, RpcSerialization } from "effect/rpc";
+import * as Socket from "effect/socket/Socket";
 
 const TEST_EPOCH = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
 
@@ -276,7 +277,7 @@ const makeBrowserOtlpPayload = (spanName: string) =>
         Effect.andThen(Effect.die(new Error("Timed out waiting for OTLP trace export"))),
       ),
     );
-    // @effect-diagnostics-next-line preferSchemaOverJson:off
+    // @effect-diagnostics-next-line globalJsonInEffect:off
     return JSON.parse(request.body) as OtlpTracer.TraceData;
   });
 
@@ -921,7 +922,7 @@ const wsRpcProtocolLayer = (wsUrl: string) => {
   const webSocketConstructorLayer = Layer.succeed(
     Socket.WebSocketConstructor,
     (socketUrl, protocols) =>
-      new NodeSocket.NodeWS.WebSocket(
+      new NodeWS.WebSocket(
         socketUrl,
         typeof protocols === "string" || Array.isArray(protocols) ? protocols : undefined,
         cookie ? { headers: { cookie } } : undefined,
@@ -1226,7 +1227,7 @@ const NodeHttpServerTestWithWsDeflate = HttpServer.layerTestClient.pipe(
   ),
 );
 
-it.layer(NodeServices.layer)("server router seam", (it) => {
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server router seam", (it) => {
   it.effect("rejects read-only Tools mutations and undiscovered skill imports over RPC", () =>
     Effect.gen(function* () {
       yield* buildAppUnderTest();
@@ -1947,8 +1948,8 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       const { cookie, url } = parseSessionCookieFromWsUrl(yield* getWsServerUrl("/ws"));
       const openSocket = (perMessageDeflate: boolean) =>
         Effect.acquireRelease(
-          Effect.callback<NodeSocket.NodeWS.WebSocket, Error>((resume) => {
-            const socket = new NodeSocket.NodeWS.WebSocket(url, {
+          Effect.callback<NodeWS.WebSocket, Error>((resume) => {
+            const socket = new NodeWS.WebSocket(url, {
               perMessageDeflate,
               ...(cookie ? { headers: { cookie } } : {}),
             });
@@ -2857,7 +2858,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
           "content-type": "application/json",
           origin: "http://localhost:5733",
         },
-        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        // @effect-diagnostics-next-line globalJsonInEffect:off
         body: HttpBody.text(JSON.stringify(payload), "application/json"),
       });
 
@@ -2967,7 +2968,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             cookie: yield* getAuthenticatedSessionCookieHeader(),
             "content-type": "application/json",
           },
-          // @effect-diagnostics-next-line preferSchemaOverJson:off
+          // @effect-diagnostics-next-line globalJsonInEffect:off
           body: HttpBody.text(JSON.stringify(payload), "application/json"),
         });
 

@@ -21,7 +21,7 @@ import type {
 import { type EnvironmentThreadStatus } from "@t3tools/client-runtime/state/threads";
 import type { ScopedProjectRef, ScopedThreadRef, ServerConfig } from "@t3tools/contracts";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { Atom } from "effect/unstable/reactivity";
+import { Atom } from "effect/reactivity";
 import { useMemo } from "react";
 import type { Thread } from "../types";
 import { appAtomRegistry } from "../rpc/atomRegistry";

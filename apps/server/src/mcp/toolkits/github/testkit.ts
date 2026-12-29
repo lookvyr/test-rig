@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   EnvironmentId,
   NodeId,
@@ -28,7 +29,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import type { Tool } from "effect/unstable/ai";
+import type { Tool } from "effect/ai";
 
 import { EventSinkV2 } from "../../../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../../../orchestration-v2/Orchestrator.ts";
@@ -191,6 +192,7 @@ export function dependencies(options: Options = {}) {
   const providerThreadId = ProviderThreadId.make("github-provider");
   const layer = Layer.mergeAll(
     NodeServices.layer,
+    NodeCrypto.layer,
     options.store
       ? Layer.succeed(ReviewGuideStore, options.store)
       : Layer.mock(ReviewGuideStore)({ running: () => false }),

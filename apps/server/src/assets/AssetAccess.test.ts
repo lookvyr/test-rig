@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { AssetResource, ThreadId, TurnItemId } from "@t3tools/contracts";
@@ -5,7 +6,7 @@ import { PROJECT_FAVICON_FALLBACK_MARKER } from "@t3tools/shared/projectFavicon"
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import * as Crypto from "effect/Crypto";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -99,7 +100,7 @@ const testLayer = Layer.mergeAll(
     Layer.provide(T3ProjectFileLoader.layer),
   ),
   ServerSecretStore.layer.pipe(Layer.provide(configLayer)),
-).pipe(Layer.provideMerge(NodeServices.layer));
+).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 describe("AssetAccess", () => {
   it.effect("serves an image a tool returned inline from the stored item", () =>
@@ -429,7 +430,7 @@ describe("AssetAccess", () => {
 
   it.effect("buckets project favicon expiry after content hashing", () =>
     Effect.gen(function* () {
-      const crypto = yield* Crypto.Crypto;
+      const crypto = yield* Digest.Digest;
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const root = yield* fileSystem.makeTempDirectoryScoped({
@@ -439,14 +440,14 @@ describe("AssetAccess", () => {
 
       const bucketMs = 30 * 60 * 1000;
       yield* TestClock.setTime(bucketMs - 1);
-      const crossingCrypto = Crypto.make({
-        randomBytes: (size) => new Uint8Array(size),
+      const crossingCrypto = Digest.Digest.of({
+        ...crypto,
         digest: (algorithm, data) =>
           TestClock.adjust("2 millis").pipe(Effect.andThen(crypto.digest(algorithm, data))),
       });
       const result = yield* issueAssetUrl({
         resource: { _tag: "project-favicon", cwd: root },
-      }).pipe(Effect.provideService(Crypto.Crypto, crossingCrypto));
+      }).pipe(Effect.provideService(Digest.Digest, crossingCrypto));
 
       expect(result.expiresAt).toBe(3 * bucketMs);
     }).pipe(Effect.provide(testLayer)),

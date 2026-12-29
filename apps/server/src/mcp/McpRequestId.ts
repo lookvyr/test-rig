@@ -1,7 +1,7 @@
 import { CommandId, OrchestratorMcpFailure, type ThreadId } from "@t3tools/contracts";
-import * as Crypto from "effect/Crypto";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
-import * as Encoding from "effect/Encoding";
+import * as Hex from "effect/encoding/Hex";
 import * as Schema from "effect/Schema";
 
 const encodeParts = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
@@ -10,10 +10,10 @@ const encodeParts = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schem
 export const requestDigest = Effect.fn("mcp.requestDigest")(function* (
   parts: ReadonlyArray<string>,
 ) {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* Digest.Digest;
   const bytes = new TextEncoder().encode(yield* encodeParts(parts).pipe(Effect.orDie));
-  return yield* crypto.digest("SHA-256", bytes).pipe(
-    Effect.map(Encoding.encodeHex),
+  return yield* crypto.digest(Digest.sha256, bytes).pipe(
+    Effect.map(Hex.encode),
     Effect.mapError(
       () =>
         new OrchestratorMcpFailure({

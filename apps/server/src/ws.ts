@@ -19,7 +19,7 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION_TEXT,
   ORCHESTRATION_PROTOCOL_VERSION,
 } from "@t3tools/contracts";
-import * as HttpServerResponse from "effect/unstable/http/HttpServerResponse";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as OrchestrationV2Rpc from "./orchestration-v2/Rpc.ts";
 import * as ThreadManagementV2 from "./orchestration-v2/ThreadManagementService.ts";
 import * as ProjectServiceV2 from "./project/ProjectService.ts";
@@ -28,7 +28,7 @@ import { makePrepareScratchWorkspace } from "./orchestration/ScratchWorkspace.ts
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Cause from "effect/Cause";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as DefectReporter from "./observability/DefectReporter.ts";
 import * as Duration from "effect/Duration";
@@ -80,8 +80,8 @@ import {
   WsRpcGroup,
 } from "@t3tools/contracts";
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
-import { HttpRouter, HttpServerRequest, HttpServerRespondable } from "effect/unstable/http";
-import { RpcSerialization, RpcServer } from "effect/unstable/rpc";
+import { HttpRouter, HttpServerRequest, HttpServerRespondable } from "effect/http";
+import { RpcSerialization, RpcServer } from "effect/rpc";
 import * as ServerConfig from "./config.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -325,7 +325,7 @@ const makeWsRpcLayer = (
   WsRpcGroup.toLayer(
     Effect.gen(function* () {
       const currentSessionId = currentSession.sessionId;
-      const crypto = yield* Crypto.Crypto;
+      const crypto = yield* SecureRandom.SecureRandom;
       const threadFind = yield* makeThreadFind;
       const threadManagementV2 = yield* ThreadManagementV2.ThreadManagementService;
       const projectService = yield* ProjectServiceV2.ProjectService;
@@ -469,11 +469,13 @@ const makeWsRpcLayer = (
               message: cause instanceof Error ? cause.message : fallbackMessage,
               cause,
             });
-      const randomUUID = crypto.randomUUIDv4.pipe(
-        Effect.mapError((cause) =>
-          toDispatchCommandError(cause, "Failed to generate orchestration command identifier."),
-        ),
-      );
+      const randomUUID = crypto
+        .uuidV4()
+        .pipe(
+          Effect.mapError((cause) =>
+            toDispatchCommandError(cause, "Failed to generate orchestration command identifier."),
+          ),
+        );
       const serverCommandId = (tag: string) =>
         randomUUID.pipe(Effect.map((uuid) => CommandId.make(`server:${tag}:${uuid}`)));
 

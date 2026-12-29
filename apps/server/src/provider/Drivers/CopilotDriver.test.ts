@@ -36,7 +36,7 @@ const services = Layer.mergeAll(
   Ports.layerTest,
   Settings.layerTest(),
   Layer.mock(BackgroundPolicy)({ shouldRunScopeWork: () => Effect.succeed(false) }),
-).pipe(Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)));
+).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 const binaryPath = new URL("../testFixtures/copilot.mjs", import.meta.url).pathname;
 const instanceId = ProviderInstanceId.make("githubCopilot");
 const threadId = ThreadId.make("copilot-test");

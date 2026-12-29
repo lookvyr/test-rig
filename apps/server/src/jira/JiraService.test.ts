@@ -11,8 +11,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import type { Tool } from "effect/unstable/ai";
-import { FetchHttpClient } from "effect/unstable/http";
+import type { Tool } from "effect/ai";
+import { FetchHttpClient } from "effect/http";
 
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { caller, dependencies, projectId, type Options } from "../mcp/toolkits/github/testkit.ts";

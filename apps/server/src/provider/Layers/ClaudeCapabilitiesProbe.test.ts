@@ -178,7 +178,7 @@ it.layer(NodeServices.layer)("Claude capability probe SDK boundary", (it) => {
           ],
         });
 
-        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        // @effect-diagnostics-next-line globalJsonInEffect:off
         const invocation = JSON.parse(yield* fs.readFileString(invocationPath)) as {
           readonly args: ReadonlyArray<string>;
           readonly cwd: string;

@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -11,7 +12,7 @@ import { detail, harness, head, projectId } from "./testkit.ts";
 
 const environment = ServerConfig.layerTest(process.cwd(), {
   prefix: "test-rig-guide-fixture-",
-}).pipe(Layer.provideMerge(NodeServices.layer));
+}).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 const storeLayer = guideStoreLayer.pipe(Layer.provideMerge(environment));
 const file = {
   filename: "src/menu.ts",

@@ -7,8 +7,8 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { FetchHttpClient } from "effect/unstable/http";
-import { AsyncResult, Atom, AtomRegistry } from "effect/unstable/reactivity";
+import { FetchHttpClient } from "effect/http";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";

@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqliteClient from "../NodeSqliteClient.ts";
 import freshSession from "./048_ScheduledTaskFreshSession.ts";
 import delivery from "./054_ScheduledTaskDelivery.ts";

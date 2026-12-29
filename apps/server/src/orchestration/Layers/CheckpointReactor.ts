@@ -13,7 +13,7 @@ import {
   type VcsStatusLocalResult,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -92,8 +92,8 @@ function checkpointStatusFromRuntime(status: string | undefined): "ready" | "mis
 
 const make = Effect.gen(function* () {
   const path = yield* Path.Path;
-  const crypto = yield* Crypto.Crypto;
-  const randomUUID = crypto.randomUUIDv4;
+  const crypto = yield* SecureRandom.SecureRandom;
+  const randomUUID = crypto.uuidV4();
   const serverEventId = randomUUID.pipe(Effect.map(EventId.make));
   const serverCommandId = (tag: string) =>
     randomUUID.pipe(Effect.map((uuid) => CommandId.make(`server:${tag}:${uuid}`)));

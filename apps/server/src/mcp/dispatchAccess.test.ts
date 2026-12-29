@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
@@ -47,9 +48,9 @@ const layer = ThreadManagement.layer.pipe(
       database,
       ProjectStore.layer.pipe(Layer.provide(database)),
       ServerConfig.layerTest(process.cwd(), { prefix: "test-rig-mode-race-" }).pipe(
-        Layer.provide(NodeServices.layer),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
-      NodeServices.layer,
+      Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
       makeOrchestratorV2ReplayLayerWithRegistry(
         { name: "mode-race" },
         ProviderAdapterRegistry.makeLayer([adapter]),

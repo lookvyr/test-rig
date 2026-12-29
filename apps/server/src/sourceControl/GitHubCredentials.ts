@@ -1,6 +1,6 @@
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
-import * as NodeCrypto from "node:crypto";
+import { sha256 } from "../sha256.ts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -134,8 +134,7 @@ export const make = Effect.gen(function* () {
   const environment = yield* HostProcessEnvironment;
   const workingDirectory = yield* HostProcessWorkingDirectory;
 
-  const fingerprintOf = (host: string, token: string) =>
-    `${host}:${NodeCrypto.createHash("sha256").update(token).digest("hex")}`;
+  const fingerprintOf = (host: string, token: string) => `${host}:${sha256(token)}`;
 
   const fromGh = (host: string) =>
     process

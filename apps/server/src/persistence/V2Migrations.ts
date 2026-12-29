@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import * as Migrator from "effect/unstable/sql/Migrator";
+import * as Migrator from "effect/sql/Migrator";
 import { migrationEntries, type RunMigrationsOptions } from "./Migrations.ts";
 import prerequisites from "./Migrations/040_ForkV2Prerequisites.ts";
 import v2 from "./Migrations/041_OrchestrationV2.ts";

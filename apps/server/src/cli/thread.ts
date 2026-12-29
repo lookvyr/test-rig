@@ -19,7 +19,7 @@ import {
 } from "@t3tools/contracts";
 import { modelSelectionCommandType, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 import * as Console from "effect/Console";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -28,7 +28,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
-import { Argument, Command, Flag } from "effect/unstable/cli";
+import { Argument, Command, Flag } from "effect/cli";
 
 import { invalidOptionSelections, providerConstraints } from "../mcp/OrchestratorMcpService.ts";
 import { isTerminalRunStatus } from "../orchestration-v2/ThreadManagementService.ts";
@@ -48,8 +48,8 @@ const report = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     ),
   );
 const json = (value: unknown) => Console.log(JSON.stringify(value));
-const uuid = Crypto.Crypto.pipe(
-  Effect.flatMap((crypto) => crypto.randomUUIDv4),
+const uuid = SecureRandom.SecureRandom.pipe(
+  Effect.flatMap((crypto) => crypto.uuidV4()),
   Effect.orDie,
 );
 const newCommandId = uuid.pipe(Effect.map((id) => CommandId.make(`cli:${id}`)));

@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import { OrchestratorProjectionError } from "../orchestration-v2/Orchestrator.ts";
@@ -129,7 +130,7 @@ describe("OrchestratorMcpService", () => {
       } as unknown as OrchestrationV2ThreadProjection;
       const dependencies = Layer.mergeAll(
         Layer.mock(ProjectService.ProjectService)({}),
-        NodeServices.layer,
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getThreadRecords: (threadId) =>
             Effect.succeed(threadId === parentThreadId ? parentProjection : childProjection),
@@ -229,7 +230,7 @@ describe("OrchestratorMcpService", () => {
       let hasNestedWork = true;
       const dependencies = Layer.mergeAll(
         Layer.mock(ProjectService.ProjectService)({}),
-        NodeServices.layer,
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getThreadRecords: (threadId) =>
             Effect.succeed(
@@ -343,7 +344,7 @@ describe("OrchestratorMcpService", () => {
       } as unknown as OrchestrationV2ThreadProjection;
       const dependencies = Layer.mergeAll(
         Layer.mock(ProjectService.ProjectService)({}),
-        NodeServices.layer,
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           ...cancellationTree,
           getThreadRecords: (threadId) =>
@@ -435,7 +436,7 @@ describe("OrchestratorMcpService", () => {
         } as unknown as OrchestrationV2ThreadProjection;
         const dependencies = Layer.mergeAll(
           Layer.mock(ProjectService.ProjectService)({}),
-          NodeServices.layer,
+          Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             ...cancellationTree,
             getThreadRecords: (threadId) =>
@@ -523,7 +524,7 @@ describe("OrchestratorMcpService", () => {
       } as unknown as OrchestrationV2ThreadProjection;
       const dependencies = Layer.mergeAll(
         Layer.mock(ProjectService.ProjectService)({}),
-        NodeServices.layer,
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           ...cancellationTree,
           getThreadRecords: (threadId) =>
@@ -625,7 +626,7 @@ describe("OrchestratorMcpService", () => {
         } as unknown as OrchestrationV2ThreadProjection;
         const dependencies = Layer.mergeAll(
           Layer.mock(ProjectService.ProjectService)({}),
-          NodeServices.layer,
+          Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             getThreadShell: (id) =>
               Effect.succeed(
@@ -728,7 +729,7 @@ describe("OrchestratorMcpService", () => {
       } as unknown as OrchestrationV2ThreadProjection;
       const dependencies = Layer.mergeAll(
         Layer.mock(ProjectService.ProjectService)({}),
-        NodeServices.layer,
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           ...cancellationTree,
           getThreadRecords: (threadId) =>
@@ -896,7 +897,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       const dependencies = Layer.mergeAll(
         Layer.mock(ProjectService.ProjectService)({}),
         Layer.mock(SecretRequests.SecretRequests)({}),
-        NodeServices.layer,
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getThreadRecords: (threadId) =>
             Effect.succeed(
@@ -961,7 +962,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         };
         const dependencies = Layer.mergeAll(
           Layer.mock(ProjectService.ProjectService)({}),
-          NodeServices.layer,
+          Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             getThreadRecords: () => Effect.succeed(parentProjection([])),
             dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] } as never),
@@ -1073,7 +1074,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         ];
         const dependencies = Layer.mergeAll(
           Layer.mock(ProjectService.ProjectService)({}),
-          NodeServices.layer,
+          Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             getThreadRecords: () => Effect.succeed(parentProjection([])),
           }),
@@ -1224,7 +1225,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
         const dependencies = Layer.mergeAll(
           Layer.mock(ProjectService.ProjectService)({}),
-          NodeServices.layer,
+          Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             getCommandResult: () => Effect.succeed(Option.none()),
             getThreadRecords: (threadId) =>
@@ -1332,7 +1333,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       let delegated = false;
       const dependencies = Layer.mergeAll(
         Layer.mock(ProjectService.ProjectService)({}),
-        NodeServices.layer,
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getCommandResult: () => Effect.succeed(Option.none()),
           getThreadRecords: (threadId) =>
@@ -1416,7 +1417,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       });
       const dependencies = Layer.mergeAll(
         Layer.mock(ProjectService.ProjectService)({}),
-        NodeServices.layer,
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getCommandResult: () => Effect.succeed(Option.none()),
           getThreadRecords: () => Effect.succeed(parentProjection([])),
@@ -1519,7 +1520,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         const dispatched = yield* Ref.make(0);
         const dependencies = Layer.mergeAll(
           Layer.mock(ProjectService.ProjectService)({}),
-          NodeServices.layer,
+          Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             getCommandResult: () => Effect.succeed(Option.none()),
             getThreadRecords: (threadId) =>
@@ -1683,7 +1684,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           let delegated = false;
           const dependencies = Layer.mergeAll(
             Layer.mock(ProjectService.ProjectService)({}),
-            NodeServices.layer,
+            Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
             Layer.mock(ThreadManagementService.ThreadManagementService)({
               getCommandResult: () => Effect.succeed(Option.none()),
               getThreadRecords: (threadId) =>
@@ -1866,7 +1867,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       const dispatched = yield* Ref.make<ReadonlyArray<string>>([]);
       const dependencies = Layer.mergeAll(
         Layer.mock(ProjectService.ProjectService)({}),
-        NodeServices.layer,
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getCommandResult: () => Effect.succeed(Option.none()),
           getThreadRecords: () =>
@@ -1973,7 +1974,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       } satisfies OrchestrationV2ThreadProjection;
       const dependencies = Layer.mergeAll(
         Layer.mock(ProjectService.ProjectService)({}),
-        NodeServices.layer,
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getCommandResult: () => Effect.succeed(Option.none()),
           getThreadEventSequence: () => Effect.succeed(0),

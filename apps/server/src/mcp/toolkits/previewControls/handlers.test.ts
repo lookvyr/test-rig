@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
 import { RunId } from "@t3tools/contracts";
 import { v2ThreadShell } from "../../../orchestration-v2/testkit/fixtures.ts";
@@ -46,7 +47,9 @@ it.effect.each([
         capabilities: new Set(effective.enableAgentBrowserAccess ? ["preview"] : []),
         issuedAt: 0,
       };
-      const manager = yield* Preview.make.pipe(Effect.provide(NodeServices.layer));
+      const manager = yield* Preview.make.pipe(
+        Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      );
       const tab = yield* manager.open({ threadId, url: "http://localhost:3000" });
       const dependencies = Layer.mergeAll(
         Layer.mock(ThreadManagementService)({

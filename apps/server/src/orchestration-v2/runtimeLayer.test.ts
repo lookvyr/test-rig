@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
 import * as Environment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -56,7 +57,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { createAttachmentId } from "../attachmentStore.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
@@ -121,7 +122,7 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 const encodeJsonText = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const PlatformTestLayer = Layer.merge(
-  NodeServices.layer,
+  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
   Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({}),
 );
 
@@ -514,7 +515,9 @@ it.effect(
         ]);
       }).pipe(
         Effect.provide(
-          makeTestLayer(refreshDependencies).pipe(Layer.provideMerge(NodeServices.layer)),
+          makeTestLayer(refreshDependencies).pipe(
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
         ),
       );
     }),
@@ -1624,7 +1627,10 @@ it.layer(TestLayer)("OrchestrationV2LayerLive", (it) => {
                   head: "a".repeat(40),
                   body: "Ready to land",
                 })
-          ).pipe(Effect.provide(NodeServices.layer), Effect.forkChild({ startImmediately: true }));
+          ).pipe(
+            Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            Effect.forkChild({ startImmediately: true }),
+          );
           const observed = yield* eventSink.stream({ threadId, afterSequence }).pipe(
             Stream.map(({ event }) => event),
             Stream.filter(
@@ -3533,6 +3539,7 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
       let checks: PullRequestDetail["checks"] = [];
       const host = Layer.mergeAll(
         NodeServices.layer,
+        NodeCrypto.layer,
         Layer.mock(PullRequestService.PullRequestService)({
           watchFingerprint: () => Effect.succeed(null),
           detail: () =>
@@ -3656,6 +3663,7 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
       let checks: PullRequestDetail["checks"] = [];
       const host = Layer.mergeAll(
         NodeServices.layer,
+        NodeCrypto.layer,
         Layer.mock(PullRequestService.PullRequestService)({
           watchFingerprint: () => Effect.succeed(null),
           detail: () =>
@@ -3773,6 +3781,7 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
       let remainingStatus: "pending" | "success" = "pending";
       const host = Layer.mergeAll(
         NodeServices.layer,
+        NodeCrypto.layer,
         Layer.mock(PullRequestService.PullRequestService)({
           watchFingerprint: () => Effect.succeed(null),
           detail: () =>
@@ -4045,6 +4054,7 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
           Effect.provide(
             Layer.mergeAll(
               NodeServices.layer,
+              NodeCrypto.layer,
               Layer.mock(PullRequestService.PullRequestService)({
                 watchFingerprint: () => Effect.succeed(null),
                 detail: () => Effect.fail(error),
@@ -4170,6 +4180,7 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
         Effect.provide(
           Layer.mergeAll(
             NodeServices.layer,
+            NodeCrypto.layer,
             Layer.mock(PullRequestService.PullRequestService)({
               watchFingerprint: () => Effect.succeed(null),
               detail: () => Effect.succeed(detail),
@@ -4285,6 +4296,7 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
         Effect.provide(
           Layer.mergeAll(
             NodeServices.layer,
+            NodeCrypto.layer,
             Layer.mock(PullRequestService.PullRequestService)({
               invalidate: () => Effect.void,
               watchActivity: () =>
@@ -4540,6 +4552,7 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
           Effect.provide(
             Layer.mergeAll(
               NodeServices.layer,
+              NodeCrypto.layer,
               Layer.mock(PullRequestService.PullRequestService)({
                 invalidate: () => Effect.void,
                 watchActivity: () =>
@@ -4657,6 +4670,7 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
           Effect.provide(
             Layer.mergeAll(
               NodeServices.layer,
+              NodeCrypto.layer,
               Layer.mock(PullRequestService.PullRequestService)({
                 invalidate: () => Effect.void,
                 watchActivity: () =>
@@ -4795,6 +4809,7 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
         Effect.provide(
           Layer.mergeAll(
             NodeServices.layer,
+            NodeCrypto.layer,
             Layer.mock(PullRequestService.PullRequestService)({
               invalidate: () => Effect.void,
               watchFingerprint: () => Effect.succeed(null),
@@ -5014,6 +5029,7 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
           Effect.provide(
             Layer.mergeAll(
               NodeServices.layer,
+              NodeCrypto.layer,
               Layer.mock(PullRequestService.PullRequestService)({
                 invalidate: () => Effect.void,
                 watchFingerprint: () => Effect.succeed(null),

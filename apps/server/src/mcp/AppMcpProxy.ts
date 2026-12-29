@@ -11,7 +11,7 @@ import {
   HttpRouter,
   HttpServerRequest,
   HttpServerResponse,
-} from "effect/unstable/http";
+} from "effect/http";
 
 import { AppMcpOAuth } from "./AppMcpOAuth.ts";
 import * as McpProviderSession from "./McpProviderSession.ts";
@@ -73,6 +73,7 @@ export const handleRequest = Effect.fn("AppMcpProxy.handleRequest")(function* (n
   if (request.method !== "GET" && request.method !== "POST" && request.method !== "DELETE") {
     return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, POST, DELETE" } });
   }
+  const method = request.method;
   const oauth = yield* AppMcpOAuth;
   const client = yield* HttpClient.HttpClient;
   const requestScope = yield* Effect.scope;
@@ -95,7 +96,7 @@ export const handleRequest = Effect.fn("AppMcpProxy.handleRequest")(function* (n
       }
       upstreamHeaders.authorization = `Bearer ${accessToken}`;
     }
-    let upstream = HttpClientRequest.make(request.method)(transport.url, {
+    let upstream = HttpClientRequest.make(method)(transport.url, {
       headers: upstreamHeaders,
     });
     if (body !== undefined) {

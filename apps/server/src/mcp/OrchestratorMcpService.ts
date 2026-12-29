@@ -1,3 +1,4 @@
+import * as Digest from "effect/crypto/Digest";
 import { withDispatchModeLimit, loadAfterPendingWake } from "./dispatchAccess.ts";
 import type { OrchestratorV2DispatchResult } from "../orchestration-v2/Orchestrator.ts";
 import {
@@ -101,7 +102,7 @@ import {
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import { requestCommandId } from "./McpRequestId.ts";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -1223,7 +1224,8 @@ function threadRun(
 }
 
 const make = Effect.gen(function* () {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
+  const digest = yield* Digest.Digest;
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const taskFolders = yield* TaskFolders.TaskFolders;
@@ -1615,7 +1617,7 @@ const make = Effect.gen(function* () {
 
   const requestKey = (clientRequestId: string | undefined): Effect.Effect<string> =>
     clientRequestId === undefined
-      ? crypto.randomUUIDv4.pipe(Effect.orDie)
+      ? crypto.uuidV4().pipe(Effect.orDie)
       : Effect.succeed(clientRequestId);
 
   const taskNotFound = Effect.fn("OrchestratorMcpService.taskNotFound")(function* (
@@ -3213,7 +3215,7 @@ const make = Effect.gen(function* () {
                 ),
               )
           : requestCommandId(scope.threadId, "launch", input.clientRequestId).pipe(
-              Effect.provideService(Crypto.Crypto, crypto),
+              Effect.provideService(Digest.Digest, digest),
               Effect.flatMap((key) =>
                 threadManagement
                   .getThreadShell(ThreadId.make(key))
@@ -3674,7 +3676,8 @@ const make = Effect.gen(function* () {
 export const layer: Layer.Layer<
   OrchestratorMcpService,
   never,
-  | Crypto.Crypto
+  | SecureRandom.SecureRandom
+  | Digest.Digest
   | ThreadLaunchService.ThreadLaunchService
   | GitVcsDriver.GitVcsDriver
   | ProjectService.ProjectService

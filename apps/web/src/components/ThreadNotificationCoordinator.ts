@@ -16,7 +16,7 @@ import {
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { AnyRouter } from "@tanstack/react-router";
 import * as Option from "effect/Option";
-import type { AtomRegistry } from "effect/unstable/reactivity";
+import type { AtomRegistry } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";

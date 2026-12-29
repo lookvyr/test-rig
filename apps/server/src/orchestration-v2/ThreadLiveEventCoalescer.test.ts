@@ -36,7 +36,7 @@ type ThreadEvent = Extract<OrchestrationV2ThreadStreamItem, { readonly kind: "ev
 const threadId = ThreadId.make("thread-coalescer-test");
 const runId = RunId.make("run-coalescer-test");
 const now = DateTime.makeUnsafe("2026-01-01T00:00:01.000Z");
-const encodeEvent = JSON.stringify;
+const encodeEvent = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 function makeToolActivity(
   sequence: number,

@@ -7,7 +7,7 @@ import {
   HttpClientResponse,
   HttpServerRequest,
   HttpServerResponse,
-} from "effect/unstable/http";
+} from "effect/http";
 
 import { AppMcpOAuth } from "./AppMcpOAuth.ts";
 import { handleRequest } from "./AppMcpProxy.ts";

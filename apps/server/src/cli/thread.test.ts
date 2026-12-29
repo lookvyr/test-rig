@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AuthOrchestrationReadScope,
@@ -15,7 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import { Command } from "effect/unstable/cli";
+import { Command } from "effect/cli";
 
 import {
   v2Now,
@@ -217,5 +218,5 @@ it.effect("rejects invalid combinations before trying to reach an app", () =>
       const failure = yield* invoke(args).pipe(Effect.flip);
       expect(failure.message).toContain(message);
     }
-  }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NetService.layer))),
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))),
 );

@@ -6,9 +6,9 @@ import {
   ThemeAppearanceMode,
   ThemeChange,
 } from "@t3tools/contracts";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/unstable/ai";
+import { Tool, Toolkit } from "effect/ai";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -24,7 +24,7 @@ const shared = {
     Settings.ServerSettingsService,
     Environment.ServerEnvironment,
     ThreadCommandExecutor.ThreadCommandExecutor,
-    Crypto.Crypto,
+    SecureRandom.SecureRandom,
   ],
 };
 const read = Tool.make("t3_theme_read", {

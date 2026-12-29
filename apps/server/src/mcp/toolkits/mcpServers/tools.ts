@@ -7,9 +7,9 @@ import {
   SecretRef,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/unstable/ai";
+import { Tool, Toolkit } from "effect/ai";
 
 import { EventSinkV2 } from "../../../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../../../orchestration-v2/Orchestrator.ts";
@@ -90,7 +90,7 @@ export const McpServersToolkit = Toolkit.make(
     dependencies: [
       ...reads,
       ThreadCommandExecutor,
-      Crypto.Crypto,
+      SecureRandom.SecureRandom,
       OrchestratorV2,
       ProjectionStoreV2,
       EventSinkV2,

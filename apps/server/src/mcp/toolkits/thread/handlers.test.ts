@@ -20,7 +20,7 @@ import * as ProviderAdapters from "../../../orchestration-v2/ProviderAdapterRegi
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
-import type { Tool } from "effect/unstable/ai";
+import type { Tool } from "effect/ai";
 
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import { DispatchModeLimit } from "../../../orchestration-v2/DispatchModeLimit.ts";
@@ -168,7 +168,7 @@ function organizeFixture(
 
     const handle = <Name extends keyof typeof ThreadToolkit.tools>(
       name: Name,
-      params: Tool.ParametersEncoded<(typeof ThreadToolkit.tools)[Name]>,
+      params: Parameters<typeof toolkit.handle<Name>>[1],
     ) =>
       toolkit.handle(name, params).pipe(
         Stream.unwrap,

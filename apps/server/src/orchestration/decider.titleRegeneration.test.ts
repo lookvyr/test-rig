@@ -1,3 +1,5 @@
+import * as Layer from "effect/Layer";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   CommandId,
   ProjectId,
@@ -45,28 +47,31 @@ const readModel: OrchestrationReadModel = {
   updatedAt: UPDATED_AT,
 };
 
-it.layer(NodeServices.layer)("title regeneration decider", (it) => {
-  it.effect("preserves updatedAt for a stale completion", () =>
-    Effect.gen(function* () {
-      const result = yield* decideOrchestrationCommand({
-        command: {
-          type: "thread.title.regeneration.complete",
-          commandId: CommandId.make("cmd-regeneration-complete"),
-          threadId: ThreadId.make("thread-1"),
-          requestId: CommandId.make("cmd-old-regeneration-request"),
-          title: "Generated title",
-        },
-        readModel,
-      });
-      const event = Array.isArray(result) ? result[0] : result;
-
-      expect(event.type).toBe("thread.meta-updated");
-      if (event.type === "thread.meta-updated") {
-        expect(event.payload).toEqual({
-          threadId: ThreadId.make("thread-1"),
-          updatedAt: UPDATED_AT,
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
+  "title regeneration decider",
+  (it) => {
+    it.effect("preserves updatedAt for a stale completion", () =>
+      Effect.gen(function* () {
+        const result = yield* decideOrchestrationCommand({
+          command: {
+            type: "thread.title.regeneration.complete",
+            commandId: CommandId.make("cmd-regeneration-complete"),
+            threadId: ThreadId.make("thread-1"),
+            requestId: CommandId.make("cmd-old-regeneration-request"),
+            title: "Generated title",
+          },
+          readModel,
         });
-      }
-    }),
-  );
-});
+        const event = Array.isArray(result) ? result[0] : result;
+
+        expect(event.type).toBe("thread.meta-updated");
+        if (event.type === "thread.meta-updated") {
+          expect(event.payload).toEqual({
+            threadId: ThreadId.make("thread-1"),
+            updatedAt: UPDATED_AT,
+          });
+        }
+      }),
+    );
+  },
+);

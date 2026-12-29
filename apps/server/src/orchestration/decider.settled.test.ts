@@ -1,3 +1,5 @@
+import * as Layer from "effect/Layer";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   CommandId,
   EventId,
@@ -68,7 +70,7 @@ function makeSession(status: OrchestrationSession["status"]): OrchestrationSessi
   };
 }
 
-it.layer(NodeServices.layer)("settled thread decider", (it) => {
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("settled thread decider", (it) => {
   it.effect("settles active threads and re-emits idempotently for settled ones", () =>
     Effect.gen(function* () {
       const event = yield* decideOrchestrationCommand({

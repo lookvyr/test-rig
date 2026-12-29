@@ -4,8 +4,8 @@ import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Rpc, RpcClient, RpcGroup, RpcServer } from "effect/unstable/rpc";
-import type { FromServer } from "effect/unstable/rpc/RpcMessage";
+import { Rpc, RpcClient, RpcGroup, RpcServer } from "effect/rpc";
+import type { FromServer } from "effect/rpc/RpcMessage";
 import { WS_RPC_SERVER_OPTIONS } from "./ws.ts";
 
 const Group = RpcGroup.make(

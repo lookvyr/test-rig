@@ -1,3 +1,4 @@
+import * as Digest from "effect/crypto/Digest";
 import { McpAttachmentInput } from "./input.ts";
 import {
   AttachmentCreateUploadUrlInput,
@@ -10,10 +11,10 @@ import {
   OrchestratorMcpClientRequestId,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/unstable/ai";
+import { Tool, Toolkit } from "effect/ai";
 import * as ServerSecretStore from "../../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -28,7 +29,7 @@ const shared = {
     ServerConfig.ServerConfig,
     ServerSecretStore.ServerSecretStore,
     FileSystem.FileSystem,
-    Crypto.Crypto,
+    SecureRandom.SecureRandom,
   ],
 };
 const AttachmentUploadTool = Tool.make("t3_attachment_prepare_upload", {
@@ -47,6 +48,7 @@ const AttachmentDiscardTool = Tool.make("t3_attachment_discard", {
 }).annotate(Tool.Destructive, true);
 const AttachmentSendTool = Tool.make("t3_thread_send_attachments", {
   ...shared,
+  dependencies: [...shared.dependencies, Digest.Digest],
   description:
     "Send your pending uploads to this or another permitted thread, or reuse attachments already delivered there. Reuse `clientRequestId` with the same message and files to retry a lost reply. A new key sends another message. Acceptance does not guarantee that the provider has read the attachment.",
   parameters: Schema.Struct({

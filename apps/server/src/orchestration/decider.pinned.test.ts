@@ -1,3 +1,5 @@
+import * as Layer from "effect/Layer";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   CommandId,
   ProjectId,
@@ -56,7 +58,7 @@ function makeReadModel(input: {
   };
 }
 
-it.layer(NodeServices.layer)("pinned thread decider", (it) => {
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("pinned thread decider", (it) => {
   it.effect("pins a thread, stamping pinnedAt and updatedAt together", () =>
     Effect.gen(function* () {
       const event = yield* decideOrchestrationCommand({

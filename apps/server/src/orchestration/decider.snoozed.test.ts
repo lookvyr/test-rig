@@ -1,3 +1,5 @@
+import * as Layer from "effect/Layer";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   CommandId,
   EventId,
@@ -61,7 +63,7 @@ function makeReadModel(input: {
   };
 }
 
-it.layer(NodeServices.layer)("snoozed thread decider", (it) => {
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("snoozed thread decider", (it) => {
   it.effect("snoozes a thread to a future wake time", () =>
     Effect.gen(function* () {
       const event = yield* decideOrchestrationCommand({

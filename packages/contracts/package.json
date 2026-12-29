@@ -11,10 +11,20 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./baseSchemas": "./src/baseSchemas.ts",
+    "./environment": "./src/environment.ts",
+    "./modelSelection": "./src/modelSelection.ts",
+    "./orchestrationProject": "./src/orchestrationProject.ts",
+    "./orchestrationV2": "./src/orchestrationV2.ts",
+    "./orchestratorMcp": "./src/orchestratorMcp.ts",
+    "./providerInstance": "./src/providerInstance.ts",
+    "./providerPolicy": "./src/providerPolicy.ts",
+    "./pullRequest": "./src/pullRequest.ts",
     "./settings": {
       "types": "./src/settings.ts",
       "import": "./src/settings.ts"
-    }
+    },
+    "./sourceControl": "./src/sourceControl.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

@@ -1,4 +1,5 @@
 // @effect-diagnostics anyUnknownInErrorContext:off
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -129,6 +130,7 @@ const run = (scenario: {
     } as unknown as OrchestrationV2ThreadProjection;
     const dependencies = Layer.mergeAll(
       NodeServices.layer,
+      NodeCrypto.layer,
       Layer.mock(ProjectService.ProjectService)({
         getById: (projectId) =>
           Effect.succeed(

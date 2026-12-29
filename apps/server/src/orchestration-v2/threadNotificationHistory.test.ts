@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { V2SqlitePersistenceMemory } from "../persistence/Layers/V2Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -176,8 +176,8 @@ it.layer(TestLayer)("notification wake history", (it) => {
           itemRow(runId, start),
           itemRow(runId, command),
           itemRow(runId, notification(`Steer ${run}`)),
-        ];
-        startIds.push(rows[1]!.turn_item_id);
+        ] as const;
+        startIds.push(rows[1].turn_item_id);
         yield* sql`INSERT INTO orchestration_v2_projection_turn_items ${sql.insert(rows)}`;
       }
 

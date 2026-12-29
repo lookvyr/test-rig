@@ -1,7 +1,7 @@
 import { ORCHESTRATION_WS_METHODS, ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts";
 import * as Stream from "effect/Stream";
 import { applyCommandOutputFrame, EMPTY_COMMAND_OUTPUT } from "./commandOutput.ts";
-import { Atom } from "effect/unstable/reactivity";
+import { Atom } from "effect/reactivity";
 
 import {
   createEnvironmentRpcCommand,
@@ -23,7 +23,7 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       // `scan` emits its seed first; skipping it keeps the row "loading" until the first frame.
       transform: (frames) =>
         frames.pipe(
-          Stream.scan(EMPTY_COMMAND_OUTPUT, applyCommandOutputFrame),
+          Stream.scan(() => EMPTY_COMMAND_OUTPUT, applyCommandOutputFrame),
           Stream.filter((view) => view !== EMPTY_COMMAND_OUTPUT),
         ),
     }),

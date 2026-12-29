@@ -8,7 +8,7 @@ import type {
   PullRequestFilesViewedResult,
   PullRequestRef,
 } from "@t3tools/contracts";
-import { AsyncResult } from "effect/unstable/reactivity";
+import { AsyncResult } from "effect/reactivity";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { gitEnvironment } from "../../state/git";

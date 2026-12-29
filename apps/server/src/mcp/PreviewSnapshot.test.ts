@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import type { PreviewAutomationSnapshot } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -189,7 +190,7 @@ it.effect("saves distinct PNG files even when snapshots have the same timestamp"
   }).pipe(
     Effect.provide(
       ServerConfig.layerTest(process.cwd(), { prefix: "test-rig-screenshot-save-" }).pipe(
-        Layer.provideMerge(NodeServices.layer),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
     ),
   ),

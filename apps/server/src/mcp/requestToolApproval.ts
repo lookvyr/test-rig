@@ -8,7 +8,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -57,7 +57,7 @@ export const requestToolApproval = Effect.fn("mcp.requestToolApproval")(function
   ) {
     return yield* denied(`${subject} approval requires a current provider turn.`);
   }
-  const nonce = yield* (yield* Crypto.Crypto).randomUUIDv4.pipe(Effect.orDie);
+  const nonce = yield* (yield* SecureRandom.SecureRandom).uuidV4().pipe(Effect.orDie);
   const prefix =
     subject === "GitHub"
       ? "github-approval"

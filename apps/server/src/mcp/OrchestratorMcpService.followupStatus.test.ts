@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -135,6 +136,7 @@ it.effect.each(["completed", "queued", "running", "waiting_for_children"] as con
             Layer.provide(
               Layer.mergeAll(
                 NodeServices.layer,
+                NodeCrypto.layer,
                 Layer.mock(ProviderInstanceRegistry)({
                   getInstance: () => Effect.succeed(undefined),
                 }),
@@ -264,6 +266,7 @@ it.effect.each(["original", "followup", "stale_original"] as const)(
             Layer.provide(
               Layer.mergeAll(
                 NodeServices.layer,
+                NodeCrypto.layer,
                 Layer.mock(ProviderInstanceRegistry)({
                   getInstance: () => Effect.succeed(undefined),
                 }),

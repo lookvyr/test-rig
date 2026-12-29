@@ -1,7 +1,7 @@
 import { RuntimeRequestId } from "@t3tools/contracts";
 import type { ApprovalResponder } from "@t3tools/client-runtime/state/thread-requests";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/unstable/reactivity";
+import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { PendingApproval } from "../../session-logic";
 import {

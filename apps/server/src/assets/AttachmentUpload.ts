@@ -1,4 +1,4 @@
-import * as NodeCrypto from "node:crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import {
   ATTACHMENT_UPLOAD_URL_TTL_MS,
@@ -13,7 +13,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import type * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
+import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 
 import {
   attachmentFileExtension,
@@ -216,7 +216,7 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
   });
   const partPath = resolveAttachmentRelativePath({
     attachmentsDir: config.attachmentsDir,
-    relativePath: `${relativePath}.${NodeCrypto.randomUUID()}.part`,
+    relativePath: `${relativePath}.${SecureRandom.uuidV4Unsafe()}.part`,
   });
   if (!finalPath || !partPath) {
     return { ok: false, status: 500, detail: "Failed to resolve attachment path." };

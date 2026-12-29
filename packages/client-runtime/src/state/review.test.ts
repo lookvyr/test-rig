@@ -7,7 +7,7 @@ import * as Latch from "effect/Latch";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { AsyncResult, Atom, AtomRegistry } from "effect/unstable/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import {
   AVAILABLE_CONNECTION_STATE,
@@ -140,6 +140,8 @@ describe("review query caching", () => {
           const stop = registry.mount(stagedQuery);
           const cached = registry.get(stagedQuery);
           expect(Option.getOrThrow(AsyncResult.value(cached)).sources[0]?.diff).toBe("");
+          // SWR schedules revalidation on the registry's async dispatcher.
+          drain();
           responseGate.openUnsafe();
           const result = yield* AtomRegistry.getResult(registry, stagedQuery, {
             suspendOnWaiting: true,

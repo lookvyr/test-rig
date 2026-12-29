@@ -1,7 +1,6 @@
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
@@ -177,7 +176,7 @@ export const formatSchemaError = (cause: Cause.Cause<Schema.SchemaError>) => {
  */
 const decodeJsonString = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 
-const parseLenientJsonGetter = SchemaGetter.onSome((input: string) => {
+const parseLenientJsonGetter = SchemaGetter.transformEffect((input: string) => {
   // Strip single-line comments - alternation preserves quoted strings.
   let stripped = input.replace(
     /("(?:[^"\\]|\\.)*")|\/\/[^\n]*/g,
@@ -199,10 +198,7 @@ const parseLenientJsonGetter = SchemaGetter.onSome((input: string) => {
       stringLiteral ? match : (bracket ?? ""),
   );
 
-  return decodeJsonString(stripped).pipe(
-    Effect.map(Option.some),
-    Effect.mapError((error) => error.issue),
-  );
+  return decodeJsonString(stripped).pipe(Effect.mapError((error) => error.issue));
 });
 
 /**
@@ -217,7 +213,8 @@ export const fromLenientJsonString = new SchemaTransformation.Transformation(
   SchemaGetter.stringifyJson(),
 );
 
-export const prettyJsonString = SchemaGetter.parseJson<string>().compose(
+export const prettyJsonString = SchemaGetter.compose(
+  SchemaGetter.parseJson(),
   SchemaGetter.stringifyJson({ space: 2 }),
 );
 

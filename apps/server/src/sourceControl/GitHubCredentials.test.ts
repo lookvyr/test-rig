@@ -1,7 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import { Effect, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
-import { ChildProcessSpawner } from "effect/unstable/process";
+import { ChildProcessSpawner } from "effect/process";
 import { HostProcessEnvironment } from "@t3tools/shared/hostProcess";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as ServerSettings from "../serverSettings.ts";

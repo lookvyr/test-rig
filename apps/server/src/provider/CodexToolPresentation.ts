@@ -1,4 +1,4 @@
-import * as NodeCrypto from "node:crypto";
+import { sha256 } from "../sha256.ts";
 import type {
   ToolActivityIcon,
   ToolActivityNativeAppReference,
@@ -58,7 +58,7 @@ function normalizedSourceKeyPart(value: string): string {
 function nativeAppSourceKey(appId: string): string {
   const key = `native-app:${appId.toLowerCase()}`;
   if (key.length <= 512) return key;
-  const digest = NodeCrypto.createHash("sha256").update(key).digest("hex");
+  const digest = sha256(key);
   return `${key.slice(0, 512 - digest.length - 1)}:${digest}`;
 }
 

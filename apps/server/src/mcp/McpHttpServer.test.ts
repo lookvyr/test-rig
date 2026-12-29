@@ -1,3 +1,5 @@
+import * as Option from "effect/Option";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { SecretRequests } from "../secrets/SecretRequests.ts";
 import { v2ThreadShell } from "../orchestration-v2/testkit/fixtures.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
@@ -18,8 +20,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
-import { McpProtocol, McpSchema, McpServer, Toolkit } from "effect/unstable/ai";
-import { HttpBody, HttpClient, HttpRouter, HttpServerResponse } from "effect/unstable/http";
+import { McpProtocol, McpSchema, McpServer, Toolkit } from "effect/ai";
+import { HttpBody, HttpClient, HttpRouter, HttpServerResponse } from "effect/http";
 
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as Access from "./McpToolAccess.ts";
@@ -46,16 +48,6 @@ const evaluationValues: Readonly<Record<string, unknown>> = {
 };
 const decodeJsonText = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const encodeJsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
-const decodeValidationError = Schema.decodeUnknownSync(
-  Schema.fromJsonString(
-    Schema.Struct({
-      reason: Schema.Struct({
-        _tag: Schema.Literal("ToolParameterValidationError"),
-        description: Schema.String,
-      }),
-    }),
-  ),
-);
 const invocation = {
   environmentId,
   threadId,
@@ -76,6 +68,25 @@ const client = McpSchema.McpServerClient.of({
   },
   getClient: Effect.die("unused"),
 });
+/**
+ * `McpServer` for in-process calls, which provide `McpInvocationContext`
+ * around `callTool` as the auth middleware does for each /mcp request.
+ */
+const layerInProcessMcpServer = McpServer.middleware<{
+  provides: McpInvocationContext.McpInvocationContext;
+}>()(
+  (effect) =>
+    Effect.flatMap(
+      Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+      Option.match({
+        onNone: () => Effect.die("Provide McpInvocationContext around the in-process MCP call."),
+        onSome: (scope) =>
+          Effect.provideService(effect, McpInvocationContext.McpInvocationContext, scope),
+      }),
+    ),
+  { global: true },
+).pipe(Layer.provideMerge(McpServer.McpServer.layer));
+
 const TestLayer = McpHttpServer.PreviewToolkitRegistrationLive.pipe(
   Layer.provide(Layer.mock(SecretRequests)({})),
   Layer.provide(
@@ -89,10 +100,14 @@ const TestLayer = McpHttpServer.PreviewToolkitRegistrationLive.pipe(
         }),
     }),
   ),
-  Layer.provideMerge(McpServer.McpServer.layer),
-  Layer.provideMerge(PreviewAutomationBroker.layer.pipe(Layer.provide(NodeServices.layer))),
+  Layer.provideMerge(layerInProcessMcpServer),
+  Layer.provideMerge(
+    PreviewAutomationBroker.layer.pipe(
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    ),
+  ),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "test-rig-mcp-snapshots-" })),
-  Layer.provideMerge(NodeServices.layer),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
 const recordingTools = (calls: Array<unknown>) => {
@@ -124,8 +139,8 @@ const recordingTools = (calls: Array<unknown>) => {
   ).pipe(
     Layer.provide(Layer.mock(OrchestratorMcpService)({})),
     Layer.provide(Layer.mock(ThreadManagementService)({})),
-    Layer.provideMerge(McpServer.McpServer.layer),
-    Layer.provide(NodeServices.layer),
+    Layer.provideMerge(layerInProcessMcpServer),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 };
 
@@ -144,14 +159,12 @@ it.effect(
   () => {
     const calls: Array<unknown> = [];
     return Effect.gen(function* () {
-      // These tools use failureMode "return", so Effect encodes bad parameters in the result.
       const reject = (name: string, args: Record<string, unknown>) =>
         callTool(name, args).pipe(
-          Effect.map((result) => {
-            expect(result.isError).toBe(true);
-            const content = result.content[0];
-            return decodeValidationError(content?.type === "text" ? content.text : "").reason
-              .description;
+          Effect.flip,
+          Effect.map((error) => {
+            expect(error).toBeInstanceOf(McpSchema.InvalidParams);
+            return error.message;
           }),
         );
       const organize = yield* reject("t3_thread_organize", {
@@ -290,6 +303,7 @@ it.effect("terminates HTTP MCP sessions with DELETE", () =>
     Effect.gen(function* () {
       const serverLayer = McpServer.layerHttp({
         name: "MCP termination test",
+        allowSessionTermination: true,
         version: "1.0.0",
         path: "/mcp",
         protocols: [McpProtocol.v2025_06_18],
@@ -441,7 +455,7 @@ it.effect("registers annotated tools and preserves authenticated request context
           Effect.provideService(McpSchema.McpServerClient, client),
           Effect.flip,
         );
-      expect(malformed._tag).toBe("InvalidParams");
+      expect(malformed).toBeInstanceOf(McpSchema.InvalidParams);
 
       const snapshot = yield* server
         .callTool({ name: "preview_snapshot", arguments: { tabId: alternateTabId } })
@@ -578,7 +592,7 @@ it.effect("registers annotated tools and preserves authenticated request context
           Effect.provideService(McpSchema.McpServerClient, client),
         );
       expect(press.isError).toBe(false);
-      expect(press.structuredContent).toBeUndefined();
+      expect(press.structuredContent).toBeNull();
       expect(press.content).toEqual([{ type: "text", text: "null" }]);
     }),
   ).pipe(Effect.provide(TestLayer)),

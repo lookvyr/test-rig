@@ -3,7 +3,7 @@ import { act, useEffect } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
 import { expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
-import { Atom, AtomRegistry } from "effect/unstable/reactivity";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import { useEnvironmentQuery } from "./query";
 
 it("recovers a mounted canceled query through the real atom registry", async () => {

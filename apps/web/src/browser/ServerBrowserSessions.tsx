@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { AsyncResult } from "effect/unstable/reactivity";
+import { AsyncResult } from "effect/reactivity";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   type EnvironmentId,

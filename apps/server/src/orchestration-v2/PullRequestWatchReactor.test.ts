@@ -20,7 +20,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as Clock from "effect/Clock";
 import { v2PullRequestThread } from "./testkit/pullRequestFixtures.ts";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -121,10 +121,7 @@ type SyncCommand = Extract<
   OrchestrationV2ServerCommand,
   { type: "thread.pull-request-watch.sync" }
 >;
-const crypto = Crypto.make({
-  randomBytes: (size) => new Uint8Array(size).fill(1),
-  digest: (_algorithm, data) => Effect.succeed(data),
-});
+const crypto = SecureRandom.make((size) => new Uint8Array(size).fill(1));
 
 const harness = Effect.fn("PullRequestWatchTest.harness")(function* (
   options: {
@@ -209,7 +206,7 @@ const harness = Effect.fn("PullRequestWatchTest.harness")(function* (
   let fingerprintRead = 0;
   const dependencies = Layer.mergeAll(
     AgentPullRequestEnds.layer,
-    Layer.succeed(Crypto.Crypto, crypto),
+    Layer.succeed(SecureRandom.SecureRandom, crypto),
     Layer.succeed(ServerSettings.ServerSettingsService, {
       ...settings,
       subscribeChanges: Effect.succeed(Stream.fromQueue(changes)),

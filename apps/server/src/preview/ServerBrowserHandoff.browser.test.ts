@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - loopback-only HTTP challenge for the real Chromium session.
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttp from "node:http";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { HostProcessEnvironment } from "@t3tools/shared/hostProcess";
@@ -51,7 +52,7 @@ const layer = (executable: string) =>
       ),
     ),
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "test-rig-handoff-" })),
-    Layer.provideMerge(NodeServices.layer),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 
 it.live(

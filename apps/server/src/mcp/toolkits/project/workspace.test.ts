@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -25,7 +26,7 @@ const services = Layer.mergeAll(
     newWorktreesStartFromOrigin: false,
     projectSettingsOverrides: { [v2Project.id]: { newWorktreesStartFromOrigin: true } },
   }),
-).pipe(Layer.provideMerge(NodeServices.layer));
+).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 const makeWorkspace = Effect.gen(function* () {
   const git = yield* Git.GitVcsDriver;
