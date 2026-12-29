@@ -41,6 +41,7 @@ export default workflow(
     if (!ready) return yield* stop("Tests failed");
     const answer = yield* ask("approve", {
       title: `Ready to release ${name}?`,
+      data: { body: "All checks passed. Approval records this release decision locally." },
       humanOnly: true,
       choices: ["Approve", "Hold"],
       timeout: "1 day",
@@ -84,7 +85,9 @@ name, tag, thread, issue, pull request or URL.
   waiting for other work, set `quiet` long enough for that work and ask it
   to submit on the later turn. Without `returns`, the step uses the final
   message of the turn.
-- `ask` can show links, data and choices that require an explanation.
+- `ask` can show links and choices that require an explanation. To show the
+  exact draft or change under review, put the Markdown in `data.body`.
+  Other fields in `data` are available to workflow clients.
   Use `humanOnly: true` when you want the answer to come through the app.
   Ordinary questions can also be answered or withdrawn by a workflow client.
   Check for the exact affirmative answer **before** the action. Timing out

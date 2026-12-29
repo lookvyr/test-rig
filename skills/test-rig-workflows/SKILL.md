@@ -39,7 +39,9 @@ workflow(
       humanOnly: true,
       title: `Upgrade ${audit.value.outdated.length} dependencies?`,
       choices: ["upgrade", "skip"],
-      data: audit.value,
+      data: {
+        body: audit.value.outdated.map(({ name, latest }) => `- ${name} → ${latest}`).join("\n"),
+      },
       timeout: "2 days",
     });
     if (Option.isNone(answer) || answer.value.choice === "skip") {
@@ -145,6 +147,8 @@ Call these directly in the workflow body with `yield*`. Every named primitive st
 | `subject(issue)`                                                            | Names the one thing the run is about, replacing an earlier subject: an `Issue` or `PullRequest` row (with its `projectId` and `host`), `{ threadId }`, or a web address; not a project. Lists link it; `runs({ subject })` and `test-rig workflow list --subject` find the run by it. Takes no step name. | `void`                                                                                            |
 | `stop(reason)`                                                              | Ends the run on purpose as `stopped` (not a failure). Body only: inside a `step` it fails the step and pauses the run, and so does `skip`.                                                                                                                                                                | `never`                                                                                           |
 | `skip(reason)`                                                              | Ends the run as `skipped`, which run lists leave out unless asked (`runs()` includes them).                                                                                                                                                                                                               | `never`                                                                                           |
+
+Put the proposal the person needs to see in `data.body` as Markdown. Other `data` fields travel with the request, but the inbox renders only `body`. Use the same value for the preview and the later action.
 
 For a human approval, place `ask` **before** the action and set `humanOnly: true`. Accept only an explicit affirmative answer. A timeout, `None` or any other choice must stop or take the safe branch. Only the authenticated app answer path can answer such a question. A signal or withdrawal cannot approve it. Without this option, a client with operation access can answer or withdraw. Use `links: [{ label, url }]` for context and `{ value, description, requireReason: true }` choices for an explanation.
 
