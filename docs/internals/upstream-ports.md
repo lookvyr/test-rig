@@ -25,7 +25,8 @@ on top of the [prerequisites](#workflows-prerequisites). See the
   directly to the environment HTTP server at a secret path.
 - The forge adapter shares GitHub and Jira services with Test Rig. A trusted
   workflow can write directly. The agent tool path still checks confirmations.
-  A built-in write records its request and outcome by run, step and position.
+  A built-in write claims its position and request fingerprint atomically in
+  each step. An inner retry of the same request reuses the saved outcome.
   A definite refusal releases that request for normal step error handling.
   If a reply is lost, the run holds for inspection before a manual retry.
   Cancellation cleanup uses negative positions in the same journal, checks

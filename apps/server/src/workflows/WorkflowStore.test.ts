@@ -16,7 +16,8 @@ import * as TestClock from "effect/testing/TestClock";
 
 import WorkflowsMigration from "../persistence/Migrations/059_Workflows.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
-import { TrackerWrites, writeOnce } from "./WorkflowWrites.ts";
+import { WorkflowForgeError } from "./WorkflowForge.ts";
+import { TrackerWrites, writeOnce, createOnce } from "./WorkflowWrites.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 
 const sender = { answeredBy: "t3 CLI", answeredAt: "2026-01-01T00:00:00.000Z" };
@@ -42,6 +43,78 @@ const withStore = <A, E>(
       ),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped);
+
+it.effect("an inner retry after refusal reuses the created issue when the step restarts", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      let attempts = 0;
+      const issue = { key: "42", displayKey: "#42", url: "https://github.com/acme/demo/issues/42" };
+      const create = createOnce(
+        "new issue",
+        Effect.suspend(() =>
+          ++attempts === 1
+            ? Effect.fail(new WorkflowForgeError({ reason: "Rate limited", writeRejected: true }))
+            : Effect.succeed(issue),
+        ),
+      ).pipe(Effect.retry({ times: 1 }));
+      let comments = 0;
+      const attempt = () =>
+        create.pipe(
+          Effect.tap((result) =>
+            writeOnce(
+              "comment",
+              [result.key, "ready"],
+              Effect.sync(() => {
+                comments++;
+              }),
+            ),
+          ),
+          Effect.provideService(TrackerWrites, store.writesForStep("run", "submit")),
+        );
+      assert.deepStrictEqual(yield* attempt(), issue);
+      // Later work failed before the step was journaled, so this attempt starts at position zero.
+      assert.deepStrictEqual(yield* attempt(), issue);
+      assert.equal(attempts, 2);
+      assert.equal(comments, 1);
+      const changed = yield* writeOnce("issue creation", "different issue", Effect.void).pipe(
+        Effect.provideService(TrackerWrites, store.writesForStep("run", "submit")),
+        Effect.flip,
+      );
+      assert.isTrue(changed.needsReview);
+      // A different step is allowed to intentionally make the same request.
+      yield* create.pipe(
+        Effect.provideService(TrackerWrites, store.writesForStep("run", "second")),
+      );
+      assert.equal(attempts, 3);
+    }),
+  ),
+);
+
+it.effect("an inner retry cannot resend an unconfirmed request even at another position", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      let attempts = 0;
+      const post = writeOnce(
+        "comment",
+        "done",
+        Effect.suspend(() =>
+          ++attempts === 1
+            ? Effect.fail(new WorkflowForgeError({ reason: "Reply lost" }))
+            : Effect.void,
+        ),
+      );
+      const error = yield* post.pipe(
+        Effect.retry({ times: 2 }),
+        Effect.provideService(TrackerWrites, store.writesForStep("run", "post")),
+        Effect.flip,
+      );
+      assert.isTrue(error.needsReview);
+      assert.equal(attempts, 1);
+    }),
+  ),
+);
 
 it.effect(
   "refuses to replay a different write, a request interrupted in flight, or one inside a local transaction",

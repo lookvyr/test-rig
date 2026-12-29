@@ -15,13 +15,25 @@ export class TrackerWrites extends Context.Service<
     readonly sql: SqlClient.SqlClient;
     readonly runId: string;
     readonly step: string;
-    readonly next: () => number;
+    readonly positionOf: (fingerprint: string) => number;
   }
 >()("t3/workflows/WorkflowWrites/TrackerWrites") {}
 
 export const writesForStep = (sql: SqlClient.SqlClient, runId: string, step: string) => {
-  let ordinal = 0;
-  return TrackerWrites.of({ sql, runId, step, next: () => ordinal++ });
+  // Retrying one request inside a step must not renumber the writes after it.
+  const positions = new Map<string, number>();
+  return TrackerWrites.of({
+    sql,
+    runId,
+    step,
+    positionOf(fingerprint) {
+      const known = positions.get(fingerprint);
+      if (known !== undefined) return known;
+      const index = positions.size;
+      positions.set(fingerprint, index);
+      return index;
+    },
+  });
 };
 
 /** Only cancellation cleanup cannot be resumed by a person. Record skipped writes in its step. */
@@ -49,7 +61,7 @@ const once = Effect.fn("WorkflowWrites.once")(function* (
 ) {
   const context = yield* Effect.serviceOption(TrackerWrites);
   if (Option.isNone(context)) return yield* action;
-  const { sql, runId, step, next } = context.value;
+  const { sql, runId, step, positionOf } = context.value;
   if (Option.isSome(yield* Effect.serviceOption(sql.transactionService))) {
     return yield* new WorkflowForgeError({
       reason:
@@ -60,30 +72,26 @@ const once = Effect.fn("WorkflowWrites.once")(function* (
   const cancelled = (yield* CancelCleanup) !== undefined;
   // The body and cancellation can both enter onEnd with different outcomes. Negative
   // positions journal the latter separately without reserving any user step names.
-  const position = cancelled ? -1 - next() : next();
   const fingerprint = sha256(encodeTarget([operation, target]));
-  if (cancelled) {
-    // A cancellation may reach a request the body already sent. Never send it twice,
-    // even if the cancelled branch puts the same request at a different position.
-    const [sent] = yield* sql<{ result_json: string | null }>`
-      SELECT result_json FROM workflow_tracker_writes
-      WHERE run_id = ${runId} AND step = ${step} AND position >= 0 AND fingerprint = ${fingerprint}
-      ORDER BY position LIMIT 1
-    `.pipe(Effect.orDie);
-    if (sent) {
-      if (sent.result_json === null) return yield* unconfirmed(operation);
-      return decode(sent.result_json);
-    }
-  }
+  const index = positionOf(fingerprint);
+  const position = cancelled ? -1 - index : index;
+  // Also check other positions, including a request normal cleanup already sent before
+  // cancellation. Claim both keys in one statement so concurrent callers cannot both send.
   const rows = yield* sql`
     INSERT INTO workflow_tracker_writes (run_id, step, position, fingerprint)
-    VALUES (${runId}, ${step}, ${position}, ${fingerprint})
+    SELECT ${runId}, ${step}, ${position}, ${fingerprint}
+    WHERE NOT EXISTS (
+      SELECT 1 FROM workflow_tracker_writes
+      WHERE run_id = ${runId} AND step = ${step} AND fingerprint = ${fingerprint}
+    )
     ON CONFLICT DO NOTHING RETURNING position
   `.pipe(Effect.orDie);
   if (rows.length === 0) {
     const [previous] = yield* sql<{ fingerprint: string; result_json: string | null }>`
       SELECT fingerprint, result_json FROM workflow_tracker_writes
-      WHERE run_id = ${runId} AND step = ${step} AND position = ${position}
+      WHERE run_id = ${runId} AND step = ${step}
+        AND (fingerprint = ${fingerprint} OR position = ${position})
+      ORDER BY fingerprint = ${fingerprint} DESC LIMIT 1
     `.pipe(Effect.orDie);
     if (previous?.fingerprint !== fingerprint) {
       return yield* new WorkflowForgeError({

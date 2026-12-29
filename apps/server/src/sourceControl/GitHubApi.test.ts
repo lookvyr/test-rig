@@ -200,6 +200,50 @@ describe("GitHubApi", () => {
     },
   );
 
+  it.effect.each([
+    {
+      data: { mergePullRequest: null },
+      errors: [{ type: "UNPROCESSABLE", path: ["mergePullRequest"] }],
+      rejected: true,
+    },
+    { data: null, errors: [{ type: "FORBIDDEN" }], rejected: true },
+    {
+      data: { mergePullRequest: { clientMutationId: null } },
+      errors: [{ type: "FORBIDDEN" }],
+      rejected: false,
+    },
+    {
+      data: null,
+      errors: [{ type: "FORBIDDEN", path: ["mergePullRequest", "id"] }],
+      rejected: false,
+    },
+    { data: null, errors: [{ type: "UNPROCESSABLE" }, { type: "INTERNAL" }], rejected: false },
+    { data: null, errors: [{ message: "Try again" }], rejected: false },
+    {
+      data: { mergePullRequest: null, other: {} },
+      errors: [{ type: "NOT_FOUND" }],
+      rejected: false,
+    },
+    { data: { mergePullRequest: {} }, errors: [{ type: "RATE_LIMITED" }], rejected: false },
+  ])(
+    "keeps a single mutation's refusal evidence on HTTP 200 (case %#)",
+    ({ data, errors, rejected }) => {
+      const { layer } = harness(() => json({ data, errors }));
+      return Effect.gen(function* () {
+        const api = yield* GitHubApi.GitHubApi;
+        const error = yield* Effect.flip(
+          api.graphql({
+            host: "github.com",
+            operation: "runPullRequestAction",
+            query:
+              "mutation($input: MergePullRequestInput!) { mergePullRequest(input: $input) { clientMutationId } }",
+          }),
+        );
+        expect(GitHubApi.isGitHubRequestRejected(error)).toBe(rejected);
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
   it.effect("fails a GraphQL answer that carries errors, naming GitHub's reason", () => {
     const { layer } = harness(() =>
       json({ data: null, errors: [{ type: "FORBIDDEN", message: "Resource not accessible" }] }),

@@ -26,6 +26,33 @@ const coreFields = {
   },
 };
 
+it.effect("keeps a GraphQL refusal only for a single PR mutation", () =>
+  Effect.gen(function* () {
+    const error = new GitHubApi.GitHubApiResponseError({
+      host: "github.com",
+      operation: "runPullRequestAction",
+      status: 200,
+      githubErrorTypes: ["UNPROCESSABLE"],
+      graphQlWriteRejected: true,
+    });
+    const provider = yield* make.pipe(
+      Effect.provide(
+        Layer.mock(GitHubPullRequestCli.GitHubPullRequestCli)({
+          runPullRequestAction: () => Effect.fail(error),
+          commentOnPullRequest: () => Effect.fail(error),
+        }),
+      ),
+    );
+    const ref = { cwd: "/w", host: "github.com", repository: "acme/demo", number: 7 };
+    const merge = yield* Effect.flip(provider.runAction({ ...ref, action: "merge" }));
+    const comment = yield* Effect.flip(provider.comment({ ...ref, body: "Looks good." }));
+    const batch = yield* Effect.flip(provider.runAction({ ...ref, action: "approve-workflows" }));
+    expect(merge.writeRejected).toBe(true);
+    expect(comment.writeRejected).toBe(true);
+    expect(batch.writeRejected).not.toBe(true);
+  }),
+);
+
 it.effect("maps credential verification failures without relabeling operation failures", () =>
   Effect.gen(function* () {
     let verificationFails = true;

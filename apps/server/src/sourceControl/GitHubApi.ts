@@ -66,6 +66,7 @@ export class GitHubApiRateLimitError extends Schema.TaggedError<GitHubApiRateLim
     host: Schema.String,
     operation: Schema.String,
     retryAt: Schema.optionalKey(Schema.Finite),
+    graphQlWriteRejected: Schema.optionalKey(Schema.Boolean),
   },
 ) {
   override get message(): string {
@@ -75,7 +76,11 @@ export class GitHubApiRateLimitError extends Schema.TaggedError<GitHubApiRateLim
 
 export class GitHubApiNotFoundError extends Schema.TaggedError<GitHubApiNotFoundError>()(
   "GitHubApiNotFoundError",
-  { host: Schema.String, operation: Schema.String },
+  {
+    host: Schema.String,
+    operation: Schema.String,
+    graphQlWriteRejected: Schema.optionalKey(Schema.Boolean),
+  },
 ) {
   override get message(): string {
     return "GitHub could not find the requested resource, or the credential cannot see it.";
@@ -93,6 +98,7 @@ export class GitHubApiResponseError extends Schema.TaggedError<GitHubApiResponse
     host: Schema.String,
     operation: Schema.String,
     status: Schema.Int,
+    graphQlWriteRejected: Schema.optionalKey(Schema.Boolean),
     githubErrors: Schema.optionalKey(Schema.Array(Schema.String)),
     githubErrorTypes: Schema.optionalKey(Schema.Array(Schema.NullOr(Schema.String))),
   },
@@ -118,7 +124,9 @@ export type GitHubApiError =
 export function isGitHubRequestRejected(error: {
   readonly _tag: string;
   readonly status?: unknown;
+  readonly graphQlWriteRejected?: boolean;
 }): boolean {
+  if (error.graphQlWriteRejected !== undefined) return error.graphQlWriteRejected;
   switch (error._tag) {
     case "GitHubHostDisabledError":
     case "GitHubCliMissingError":
@@ -268,18 +276,46 @@ function retryAtFrom(
   return Number.isFinite(reset) && reset > now ? reset : undefined;
 }
 
-const decodeGraphQlErrors = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
+const GraphQlErrors = Schema.Struct({
+  data: Schema.optional(Schema.Unknown),
+  errors: Schema.NonEmptyArray(
     Schema.Struct({
-      errors: Schema.NonEmptyArray(
-        Schema.Struct({
-          type: Schema.optional(Schema.String),
-          message: Schema.optional(Schema.String),
-        }),
-      ),
+      type: Schema.optional(Schema.String),
+      message: Schema.optional(Schema.String),
+      path: Schema.optional(Schema.Unknown),
     }),
   ),
-);
+});
+const decodeGraphQlErrors = Schema.decodeUnknownOption(Schema.fromJsonString(GraphQlErrors));
+
+/** A single mutation may be refused with HTTP 200. Never infer this from message text or
+ * an error on a nested field, which can follow a successful change. */
+function graphQlWriteRejected({ data, errors }: typeof GraphQlErrors.Type): boolean {
+  const type = errors[0].type;
+  if (
+    type !== "FORBIDDEN" &&
+    type !== "UNPROCESSABLE" &&
+    type !== "NOT_FOUND" &&
+    type !== "RATE_LIMITED"
+  )
+    return false;
+  let root: string | undefined;
+  if (data !== null) {
+    if (typeof data !== "object" || Array.isArray(data)) return false;
+    const keys = Object.keys(data);
+    if (keys.length !== 1 || Object.values(data)[0] !== null) return false;
+    root = keys[0];
+  }
+  return errors.every(
+    (error) =>
+      error.type === type &&
+      (error.path === undefined ||
+        (Array.isArray(error.path) &&
+          error.path.length === 1 &&
+          typeof error.path[0] === "string" &&
+          (root === undefined || error.path[0] === root))),
+  );
+}
 
 /** A REST failure body: `{ message, errors: [{ message } | { resource, field, code }] }`. */
 const decodeRestErrors = Schema.decodeUnknownOption(
@@ -344,12 +380,10 @@ function classify(input: {
   readonly headers: Readonly<Record<string, string | undefined>>;
   readonly body: string;
   readonly graphql: boolean;
+  readonly errors: (typeof GraphQlErrors.Type)["errors"] | undefined;
   readonly acceptNotModified: boolean;
 }): Answer {
-  const { status, headers, body } = input;
-  const errors = input.graphql
-    ? Option.getOrUndefined(decodeGraphQlErrors(body))?.errors
-    : undefined;
+  const { status, headers, body, errors } = input;
   const types = errors?.map((error) => error.type ?? null) ?? [];
   const messages = errors?.flatMap((error) => (error.message === undefined ? [] : [error.message]));
   if (
@@ -488,13 +522,21 @@ export const make = Effect.gen(function* () {
         "http.response.status_code": status,
         ...rateLimitAttributes(headers),
       });
-      const context = { host, operation: input.operation };
+      const reply = input.graphql
+        ? Option.getOrUndefined(decodeGraphQlErrors(collected.text))
+        : undefined;
+      const context = {
+        host,
+        operation: input.operation,
+        ...(status === 200 && reply ? { graphQlWriteRejected: graphQlWriteRejected(reply) } : {}),
+      };
       return yield* Answer.$match(
         classify({
           status,
           headers,
           body: collected.text,
           graphql: input.graphql === true,
+          errors: reply?.errors,
           acceptNotModified: input.acceptNotModified,
         }),
         {
