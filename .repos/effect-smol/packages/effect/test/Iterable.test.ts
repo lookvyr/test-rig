@@ -1,5 +1,13 @@
 import { describe, it } from "@effect/vitest"
-import { assertFalse, assertNone, assertSome, assertTrue, deepStrictEqual, strictEqual } from "@effect/vitest/utils"
+import {
+  assertFalse,
+  assertNone,
+  assertSome,
+  assertTrue,
+  deepStrictEqual,
+  strictEqual,
+  throws
+} from "@effect/vitest/utils"
 import { Equivalence, Iterable as Iter, Option, Result } from "effect"
 import { pipe } from "effect/Function"
 import type { Predicate } from "effect/Predicate"
@@ -65,6 +73,8 @@ describe("Iterable", () => {
     it("take", () => {
       deepStrictEqual(pipe([1, 2, 3, 4], Iter.take(2), toArray), [1, 2])
       deepStrictEqual(pipe([1, 2, 3, 4], Iter.take(0), toArray), [])
+      deepStrictEqual(pipe([1, 2, 3, 4], Iter.take(1.5), toArray), [1])
+      deepStrictEqual(pipe([1, 2, 3, 4], Iter.take(Number.NaN), toArray), [])
       // out of bounds
       deepStrictEqual(pipe([1, 2, 3, 4], Iter.take(-10), toArray), [])
       deepStrictEqual(pipe([1, 2, 3, 4], Iter.take(10), toArray), [1, 2, 3, 4])
@@ -89,9 +99,41 @@ describe("Iterable", () => {
       deepStrictEqual(pipe(new Set([2, 4]), Iter.takeWhile(f), toArray), [2, 4])
     })
 
+    it("takeWhile stays done after completion", () => {
+      let pulls = 0
+      const source = {
+        [Symbol.iterator]() {
+          const iterator = [2, 3, 4][Symbol.iterator]()
+          return {
+            next() {
+              pulls++
+              return iterator.next()
+            }
+          }
+        }
+      }
+
+      const failed = Iter.takeWhile(source, (n) => n % 2 === 0)[Symbol.iterator]()
+      deepStrictEqual(failed.next(), { done: false, value: 2 })
+      deepStrictEqual(failed.next(), { done: true, value: undefined })
+      deepStrictEqual(failed.next(), { done: true, value: undefined })
+      strictEqual(pulls, 2)
+
+      pulls = 0
+      const exhausted = Iter.takeWhile(source, () => true)[Symbol.iterator]()
+      for (const value of [2, 3, 4]) {
+        deepStrictEqual(exhausted.next(), { done: false, value })
+      }
+      deepStrictEqual(exhausted.next(), { done: true, value: undefined })
+      deepStrictEqual(exhausted.next(), { done: true, value: undefined })
+      strictEqual(pulls, 4)
+    })
+
     it("drop", () => {
       deepStrictEqual(pipe(Iter.empty(), Iter.drop(0), toArray), [])
       deepStrictEqual(pipe([1, 2], Iter.drop(0), toArray), [1, 2])
+      deepStrictEqual(pipe([1, 2, 3], Iter.drop(1.5), toArray), [2, 3])
+      deepStrictEqual(pipe([1, 2], Iter.drop(Number.NaN), toArray), [1, 2])
       deepStrictEqual(pipe([1, 2], Iter.drop(1), toArray), [2])
       deepStrictEqual(pipe([1, 2], Iter.drop(2), toArray), [])
       // out of bound
@@ -269,6 +311,20 @@ describe("Iterable", () => {
     deepStrictEqual(toArray(as), [5, 4, 3, 2, 1])
   })
 
+  it("unfold stays done after completion", () => {
+    let calls = 0
+    const as = Iter.unfold(0, (n) => {
+      calls++
+      return calls === 2 ? Option.none() : Option.some([n, n + 1])
+    })
+    const iterator = as[Symbol.iterator]()
+    deepStrictEqual(iterator.next(), { done: false, value: 0 })
+    deepStrictEqual(iterator.next(), { done: true, value: undefined })
+    deepStrictEqual(iterator.next(), { done: true, value: undefined })
+    strictEqual(calls, 2)
+    deepStrictEqual(as[Symbol.iterator]().next(), { done: false, value: 0 })
+  })
+
   it("map", () => {
     deepStrictEqual(
       pipe([1, 2, 3], Iter.map((n) => n * 2), toArray),
@@ -337,6 +393,38 @@ describe("Iterable", () => {
     )
   })
 
+  it("filterMapWhile stays done after completion", () => {
+    let pulls = 0
+    const source = {
+      [Symbol.iterator]() {
+        const iterator = [1, 2, 3][Symbol.iterator]()
+        return {
+          next() {
+            pulls++
+            return iterator.next()
+          }
+        }
+      }
+    }
+
+    const failed = Iter.filterMapWhile(source, (n) => n % 2 === 1 ? Result.succeed(n) : Result.failVoid)[
+      Symbol.iterator
+    ]()
+    deepStrictEqual(failed.next(), { done: false, value: 1 })
+    deepStrictEqual(failed.next(), { done: true, value: undefined })
+    deepStrictEqual(failed.next(), { done: true, value: undefined })
+    strictEqual(pulls, 2)
+
+    pulls = 0
+    const exhausted = Iter.filterMapWhile(source, Result.succeed)[Symbol.iterator]()
+    for (const value of [1, 2, 3]) {
+      deepStrictEqual(exhausted.next(), { done: false, value })
+    }
+    deepStrictEqual(exhausted.next(), { done: true, value: undefined })
+    deepStrictEqual(exhausted.next(), { done: true, value: undefined })
+    strictEqual(pulls, 4)
+  })
+
   it("getFailures", () => {
     deepStrictEqual(toArray(Iter.getFailures([])), [])
     deepStrictEqual(toArray(Iter.getFailures([Result.succeed(1), Result.fail("err"), Result.fail("nope")])), [
@@ -377,6 +465,7 @@ describe("Iterable", () => {
     // out of bounds
     deepStrictEqual(toArray(Iter.chunksOf(0)([1, 2, 3, 4, 5])), [[1], [2], [3], [4], [5]])
     deepStrictEqual(toArray(Iter.chunksOf(-1)([1, 2, 3, 4, 5])), [[1], [2], [3], [4], [5]])
+    deepStrictEqual(toArray(Iter.chunksOf(Number.NaN)([1, 2, 3])), [[1], [2], [3]])
 
     const assertSingleChunk = (
       input: Iterable<number>,
@@ -394,6 +483,20 @@ describe("Iterable", () => {
 
   it("flatten", () => {
     deepStrictEqual(toArray(Iter.flatten([[1], [2], [3]])), [1, 2, 3])
+  })
+
+  it("flatten is stack safe across empty iterables", () => {
+    const input: Array<Iterable<number>> = Array.from({ length: 20_000 }, () => [])
+    input.push([1])
+
+    deepStrictEqual(toArray(Iter.flatten(input)), [1])
+  })
+
+  it("dedupeAdjacent is stack safe across long runs of duplicates", () => {
+    const input = Array.from({ length: 20_000 }, () => 1)
+    input.push(2)
+
+    deepStrictEqual(toArray(Iter.dedupeAdjacent(input)), [1, 2])
   })
 
   it("cartesianWith", () => {
@@ -476,6 +579,7 @@ describe("Iterable", () => {
     )
     deepStrictEqual(toArray(Iter.makeBy((n) => n * 2, { length: 5 })), [0, 2, 4, 6, 8])
     deepStrictEqual(toArray(Iter.makeBy((n) => n * 2, { length: 2.2 })), [0, 2])
+    deepStrictEqual(toArray(Iter.makeBy((n) => n, { length: Number.NaN })), [0])
   })
 
   it("replicate", () => {
@@ -483,6 +587,11 @@ describe("Iterable", () => {
     deepStrictEqual(toArray(Iter.replicate("a", -1)), ["a"])
     deepStrictEqual(toArray(Iter.replicate("a", 3)), ["a", "a", "a"])
     deepStrictEqual(toArray(Iter.replicate("a", 2.2)), ["a", "a"])
+    deepStrictEqual(toArray(Iter.replicate("a", Number.NaN)), ["a"])
+  })
+
+  it("repeat", () => {
+    deepStrictEqual(toArray(Iter.repeat([1, 2], Number.NaN)), [1, 2])
   })
 
   it("range", () => {
@@ -524,5 +633,83 @@ describe("Iterable", () => {
     deepStrictEqual(pipe([1, 2, 3, 4, 5], Iter.countBy((n) => n % 2 === 0)), 2)
 
     deepStrictEqual(Iter.countBy(new Map([["a", 1], ["b", 2], ["c", 3]]), ([key, n]) => n % 2 === 1 && key !== "c"), 1)
+  })
+
+  describe("closing sources", () => {
+    const track = () => {
+      const counts = { opened: 0, closed: 0 }
+      const source = function*<A>(...values: ReadonlyArray<A>) {
+        counts.opened++
+        try {
+          yield* values
+        } finally {
+          counts.closed++
+        }
+      }
+      return { counts, source }
+    }
+    type Source = ReturnType<typeof track>["source"]
+
+    const assertCloses = (sources: number, run: (source: Source) => void) => {
+      const { counts, source } = track()
+      run(source)
+      deepStrictEqual(counts, { opened: sources, closed: sources })
+    }
+
+    const takeFrom = (n: number, iterable: Iterable<unknown>) => {
+      for (const _ of iterable) {
+        if (--n === 0) break
+      }
+    }
+
+    it.each<[name: string, sources: number, elements: number, run: (source: Source) => Iterable<unknown>]>([
+      ["appendAll (first)", 1, 1, (source) => Iter.appendAll(source(1, 2), source(3, 4))],
+      ["appendAll (second)", 2, 3, (source) => Iter.appendAll(source(1, 2), source(3, 4))],
+      ["scan", 1, 2, (source) => Iter.scan(source(1, 2), 0, (b, a) => b + a)],
+      ["take", 1, 1, (source) => Iter.take(source(1, 2, 3), 2)],
+      ["takeWhile", 1, 1, (source) => Iter.takeWhile(source(1, 2), () => true)],
+      ["drop", 1, 1, (source) => Iter.drop(source(1, 2, 3), 1)],
+      ["zipWith", 2, 1, (source) => Iter.zipWith(source(1, 2), source(3, 4), (a, b) => a + b)],
+      ["intersperse", 1, 2, (source) => Iter.intersperse(source(1, 2), 0)],
+      ["chunksOf", 1, 1, (source) => Iter.chunksOf(source(1, 2, 3), 2)],
+      ["groupWith", 1, 1, (source) => Iter.groupWith(source(1, 2, 3), (a, b) => a === b)],
+      ["map", 1, 1, (source) => Iter.map(source(1, 2), (n) => n)],
+      ["flatten", 2, 1, (source) => Iter.flatten(source(source(1, 2), source(3, 4)))],
+      ["filterMap", 1, 1, (source) => Iter.filterMap(source(1, 2), Result.succeed)],
+      ["filterMapWhile", 1, 1, (source) => Iter.filterMapWhile(source(1, 2), Result.succeed)],
+      ["getSomes", 1, 1, (source) => Iter.getSomes(source(Option.some(1), Option.some(2)))],
+      ["getFailures", 1, 1, (source) => Iter.getFailures(source(Result.fail(1), Result.fail(2)))],
+      ["getSuccesses", 1, 1, (source) => Iter.getSuccesses(source(Result.succeed(1), Result.succeed(2)))],
+      ["filter", 1, 1, (source) => Iter.filter(source(11, 22, 33), (n) => n > 11)],
+      ["dedupeAdjacentWith", 1, 1, (source) => Iter.dedupeAdjacentWith(source(1, 2), (a, b) => a === b)],
+      ["cartesianWith", 2, 1, (source) => Iter.cartesianWith(source(1, 2), source(3, 4), (a, b) => a + b)]
+    ])("%s closes when the consumer breaks", (_, sources, elements, run) => {
+      assertCloses(sources, (source) => takeFrom(elements, run(source)))
+    })
+
+    it.each<[name: string, sources: number, run: (source: Source) => unknown]>([
+      ["take", 1, (source) => toArray(Iter.take(source(1, 2), 1))],
+      ["takeWhile", 1, (source) => toArray(Iter.takeWhile(source(1, 2), (n) => n < 2))],
+      ["filterMapWhile", 1, (source) => toArray(Iter.filterMapWhile(source(1, 2), () => Result.failVoid))],
+      ["zipWith (shorter first)", 2, (source) => toArray(Iter.zip(source(1), source(2, 3, 4)))],
+      ["zipWith (shorter second)", 2, (source) => toArray(Iter.zip(source(1, 2, 3), source(4)))],
+      ["head", 1, (source) => Iter.head(source(1, 2))],
+      ["headUnsafe", 1, (source) => Iter.headUnsafe(source(1, 2))],
+      ["isEmpty", 1, (source) => Iter.isEmpty(source(1, 2))]
+    ])("%s closes when it finishes before the source", (_, sources, run) => {
+      assertCloses(sources, run)
+    })
+
+    it.each<[name: string, sources: number, run: (source: Source, f: () => never) => Iterable<unknown>]>([
+      ["map", 1, (source, f) => Iter.map(source(1, 2), f)],
+      ["zipWith", 2, (source, f) => Iter.zipWith(source(1, 2), source(3, 4), f)]
+    ])("%s closes when the callback throws", (_, sources, run) => {
+      assertCloses(sources, (source) => {
+        throws(() =>
+          toArray(run(source, () => {
+            throw new Error("boom")
+          })), new Error("boom"))
+      })
+    })
   })
 })

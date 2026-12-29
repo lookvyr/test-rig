@@ -8,6 +8,7 @@
  * filters for common JavaScript values and tags, helpers for combining filters,
  * and conversions to predicates, options, and results.
  *
+ * @stability stable
  * @since 4.0.0
  */
 import type { Effect } from "./Effect.ts"
@@ -28,16 +29,17 @@ import type { EqualsWith, ExcludeTag, ExtractReason, ExtractTag, ReasonTags, Tag
  *
  * **Example** (Defining a positive number filter)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Filter, Result } from "effect"
  *
  * // A filter that only passes positive numbers
  * const positiveFilter: Filter.Filter<number> = (n) => n > 0 ? Result.succeed(n) : Result.fail(n)
  *
- * console.log(positiveFilter(5)) // Result.succeed(5)
- * console.log(positiveFilter(-3)) // Result.fail(-3)
+ * positiveFilter(5) // => Result.succeed(5)
+ * positiveFilter(-3) // => Result.fail(-3)
  * ```
  *
+ * @stability stable
  * @category models
  * @since 4.0.0
  */
@@ -56,7 +58,7 @@ export interface Filter<in Input, out Pass = Input, out Fail = Input> {
  *
  * **Example** (Defining an effectful user filter)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Effect, Filter, Result } from "effect"
  *
  * // An effectful filter that validates user data
@@ -74,8 +76,12 @@ export interface Filter<in Input, out Pass = Input, out Fail = Input> {
  *     const user: User = { id, isActive: id.length > 0 }
  *     return user.isActive ? Result.succeed(user) : Result.fail(user)
  *   })
+ *
+ * await Effect.runPromise(validateUser("alice")) // => Result.succeed({ id: "alice", isActive: true })
+ * await Effect.runPromise(validateUser("")) // => Result.fail({ id: "", isActive: false })
  * ```
  *
+ * @stability stable
  * @category models
  * @since 4.0.0
  */
@@ -103,7 +109,7 @@ export interface FilterEffect<
  *
  * **Example** (Creating custom filters)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Filter, Result } from "effect"
  *
  * // Create a filter for positive numbers
@@ -113,8 +119,11 @@ export interface FilterEffect<
  * const uppercaseFilter = Filter.make((s: string) =>
  *   s.length > 0 ? Result.succeed(s.toUpperCase()) : Result.fail(s)
  * )
+ * positiveFilter(1) // => Result.succeed(1)
+ * uppercaseFilter("ok") // => Result.succeed("OK")
  * ```
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */
@@ -133,7 +142,7 @@ export const make = <Input, Pass, Fail>(
  *
  * **Example** (Creating effectful filters)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Effect, Filter, Result } from "effect"
  *
  * // Create an effectful filter that validates async
@@ -143,8 +152,11 @@ export const make = <Input, Pass, Fail>(
  *     return isValid ? Result.succeed(id) : Result.fail(id)
  *   })
  * )
+ *
+ * await Effect.runPromise(asyncValidate("id")) // => Result.succeed("id")
  * ```
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */
@@ -153,9 +165,48 @@ export const makeEffect = <Input, Pass, Fail, E, R>(
 ): FilterEffect<Input, Pass, Fail, E, R> => f as any
 
 /**
+ * Transforms the passing value produced by a `Filter`, leaving failures
+ * unchanged.
+ *
+ * **Example** (Mapping defined record values)
+ *
+ * A generic refinement such as `Predicate.isNotUndefined` needs its input type
+ * specified. Otherwise the mapper receives `unknown`.
+ *
+ * ```ts import.meta.vitest
+ * import { Filter, pipe, Predicate, Record } from "effect"
+ *
+ * const doubleDefined = pipe(
+ *   Filter.fromPredicate(Predicate.isNotUndefined<number | undefined>),
+ *   Filter.map((n) => n * 2)
+ * )
+ *
+ * Record.filterMap({ a: 1, b: undefined }, doubleDefined) // => { a: 2 }
+ * ```
+ *
+ * @see {@link mapFail} to transform the failure value instead
+ *
+ * @stability stable
+ * @category mapping
+ * @since 4.2.0
+ */
+export const map: {
+  <Pass, Pass2>(f: (pass: Pass) => Pass2): <Input, Fail>(self: Filter<Input, Pass, Fail>) => Filter<Input, Pass2, Fail>
+  <Input, Pass, Fail, Pass2>(
+    self: Filter<Input, Pass, Fail>,
+    f: (pass: Pass) => Pass2
+  ): Filter<Input, Pass2, Fail>
+} = dual(2, <Input, Pass, Fail, Pass2>(
+  self: Filter<Input, Pass, Fail>,
+  f: (pass: Pass) => Pass2
+): Filter<Input, Pass2, Fail> =>
+(input) => Result.map(self(input), f))
+
+/**
  * Transforms the failure value produced by a `Filter`, leaving successful
  * results unchanged.
  *
+ * @stability stable
  * @category mapping
  * @since 4.0.0
  */
@@ -184,6 +235,7 @@ export {
    * Creates a Filter that tries to apply a function and returns `fail` on
    * error.
    *
+   * @stability stable
    * @category constructors
    * @since 4.0.0
    */
@@ -201,7 +253,7 @@ export {
  *
  * **Example** (Creating filters from predicates)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Filter, Result } from "effect"
  *
  * // Create filter from predicate
@@ -212,8 +264,12 @@ export {
  * const isString = Filter.fromPredicate((x: unknown): x is string =>
  *   typeof x === "string"
  * )
+ * positiveNumbers(1) // => Result.succeed(1)
+ * nonEmptyStrings("") // => Result.fail("")
+ * isString("ok") // => Result.succeed("ok")
  * ```
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */
@@ -227,6 +283,7 @@ export const fromPredicate: {
  * Creates a `Filter` from a function that returns an `Option`; `Some(value)`
  * passes with `value`, and `None` fails with the original input.
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */
@@ -246,6 +303,7 @@ export const fromPredicateOption = <A, B>(predicate: (a: A) => Option.Option<B>)
  * @see {@link toOption} for keeping passed values and discarding failure values
  * @see {@link toResult} for preserving both pass and failure values
  *
+ * @stability stable
  * @category converting
  * @since 4.0.0
  */
@@ -259,13 +317,14 @@ export const toPredicate = <A, Pass, Fail>(
  *
  * **Example** (Filtering strings)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Filter, Result } from "effect"
  *
- * console.log(Filter.string("hello")) // Result.succeed("hello")
- * console.log(Filter.string(42)) // fail
+ * Filter.string("hello") // => Result.succeed("hello")
+ * Filter.string(42) // => Result.fail(42)
  * ```
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */
@@ -289,6 +348,7 @@ export const string: Filter<unknown, string> = fromPredicate(Predicate.isString)
  * @see {@link equals} for structural equality when distinct values with equal
  * contents should pass
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */
@@ -310,6 +370,7 @@ export const equalsStrict =
  * @see {@link Predicate.hasProperty} for guarding property presence instead of
  * calling an input's `has` method
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */
@@ -337,6 +398,7 @@ export const has =
  *
  * @see {@link fromPredicate} for custom predicate-based narrowing
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */
@@ -350,13 +412,14 @@ export const instanceOf =
  *
  * **Example** (Filtering numbers)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Filter, Result } from "effect"
  *
- * console.log(Filter.number(42)) // Result.succeed(42)
- * console.log(Filter.number("42")) // fail
+ * Filter.number(42) // => Result.succeed(42)
+ * Filter.number("42") // => Result.fail("42")
  * ```
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */
@@ -378,6 +441,7 @@ export const number: Filter<unknown, number> = fromPredicate(Predicate.isNumber)
  * @see {@link Predicate.isBoolean} for the underlying guard
  * @see {@link fromPredicate} for custom predicate-based filters
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */
@@ -404,6 +468,7 @@ export const boolean: Filter<unknown, boolean> = fromPredicate(Predicate.isBoole
  * @see {@link number} for JavaScript `number` values
  * @see {@link Predicate.isBigInt} for the underlying guard
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */
@@ -412,6 +477,7 @@ export const bigint: Filter<unknown, bigint> = fromPredicate(Predicate.isBigInt)
 /**
  * A predefined filter that only passes through Symbol values.
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */
@@ -439,6 +505,7 @@ export const symbol: Filter<unknown, symbol> = fromPredicate(Predicate.isSymbol)
  * @see {@link instanceOf} for constructor-based filtering
  * @see {@link fromPredicate} for custom date checks
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */
@@ -465,6 +532,7 @@ export const date: Filter<unknown, Date> = fromPredicate(Predicate.isDate)
  * `Filter` result is not needed
  * @see {@link reason} for extracting a nested reason variant from tagged errors
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */
@@ -488,6 +556,7 @@ const taggedImpl =
 /**
  * Creates a filter that extracts a reason from a tagged error.
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */
@@ -537,6 +606,7 @@ const reasonImpl =
  * equality
  * @see {@link Equal.equals} for the underlying structural equality semantics
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */
@@ -547,6 +617,7 @@ export const equals =
 /**
  * Combines two filters with logical OR semantics.
  *
+ * @stability stable
  * @category combinators
  * @since 4.0.0
  */
@@ -581,6 +652,7 @@ export const or: {
  *
  * @see {@link zip} for combining two filters into a tuple
  *
+ * @stability stable
  * @category combinators
  * @since 4.0.0
  */
@@ -617,15 +689,17 @@ export const zipWith: {
  *
  * **Example** (Zipping filters)
  *
- * ```ts
- * import { Filter } from "effect"
+ * ```ts import.meta.vitest
+ * import { Filter, Result } from "effect"
  *
  * const positiveNumbers = Filter.fromPredicate((n: number) => n > 0)
  * const evenNumbers = Filter.fromPredicate((n: number) => n % 2 === 0)
  *
  * const positiveAndEven = Filter.zip(positiveNumbers, evenNumbers)
+ * positiveAndEven(2) // => Result.succeed([2, 2])
  * ```
  *
+ * @stability stable
  * @category combinators
  * @since 4.0.0
  */
@@ -650,15 +724,17 @@ export const zip: {
  *
  * **Example** (Keeping the left filter result)
  *
- * ```ts
- * import { Filter } from "effect"
+ * ```ts import.meta.vitest
+ * import { Filter, Result } from "effect"
  *
  * const positiveNumbers = Filter.fromPredicate((n: number) => n > 0)
  * const evenNumbers = Filter.fromPredicate((n: number) => n % 2 === 0)
  *
  * const positiveEven = Filter.andLeft(positiveNumbers, evenNumbers)
+ * positiveEven(2) // => Result.succeed(2)
  * ```
  *
+ * @stability stable
  * @category combinators
  * @since 4.0.0
  */
@@ -682,7 +758,7 @@ export const andLeft: {
  *
  * **Example** (Keeping the right filter result)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Filter, Result } from "effect"
  *
  * const positiveNumbers = Filter.fromPredicate((n: number) => n > 0)
@@ -691,8 +767,10 @@ export const andLeft: {
  * )
  *
  * const positiveDoubled = Filter.andRight(positiveNumbers, doubleNumbers)
+ * positiveDoubled(2) // => Result.succeed(4)
  * ```
  *
+ * @stability stable
  * @category combinators
  * @since 4.0.0
  */
@@ -716,7 +794,7 @@ export const andRight: {
  *
  * **Example** (Composing filters)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Filter, Result } from "effect"
  *
  * const stringFilter = Filter.string
@@ -725,8 +803,10 @@ export const andRight: {
  * )
  *
  * const stringToUpper = Filter.compose(stringFilter, nonEmptyUpper)
+ * stringToUpper("hello") // => Result.succeed("HELLO")
  * ```
  *
+ * @stability stable
  * @category combinators
  * @since 4.0.0
  */
@@ -757,6 +837,7 @@ export const compose: {
  * If either filter fails, the returned filter fails with the original input
  * instead of the intermediate failure value.
  *
+ * @stability stable
  * @category combinators
  * @since 4.0.0
  */
@@ -792,6 +873,7 @@ export const composePassthrough: {
  * @see {@link toResult} for keeping the filter failure value
  * @see {@link toPredicate} for plain boolean pass/fail checks
  *
+ * @stability stable
  * @category converting
  * @since 4.0.0
  */
@@ -815,6 +897,7 @@ export const toOption = <A, Pass, Fail>(
  * @see {@link toOption} for keeping only passed values
  * @see {@link toPredicate} for plain boolean pass/fail checks
  *
+ * @stability stable
  * @category converting
  * @since 4.0.0
  */

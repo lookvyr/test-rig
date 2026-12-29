@@ -8,6 +8,15 @@
  * list of keys. The module also includes type-level helpers for simplifying and
  * merging object shapes.
  *
+ * Field traversal uses own enumerable string and symbol properties, matching
+ * object spread. Non-enumerable and inherited properties are ignored. This also
+ * applies to the field definitions passed to comparison and combination
+ * constructors. These constructors read selected properties from their input
+ * values even when those properties are non-enumerable or inherited. `keys`
+ * deliberately lists only own enumerable string keys, and `get` performs direct
+ * property access.
+ *
+ * @stability stable
  * @since 2.0.0
  */
 
@@ -32,7 +41,7 @@ import * as Reducer from "./Reducer.ts"
  *
  * **Example** (Flattening an intersection)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import type { Struct } from "effect"
  *
  * type Original = { a: string } & { b: number }
@@ -40,10 +49,13 @@ import * as Reducer from "./Reducer.ts"
  * // Without Simplify, the type displays as `{ a: string } & { b: number }`
  * type Simplified = Struct.Simplify<Original>
  * // { a: string; b: number }
+ *
+ * const witness: Simplified = { a: "value", b: 1 }
  * ```
  *
  * @see {@link Mutable} – also flattens but removes `readonly`
  * @see {@link Assign} – merges two types with right-side precedence
+ * @stability stable
  * @category utility types
  * @since 4.0.0
  */
@@ -63,15 +75,20 @@ export type Simplify<T> = { [K in keyof T]: T[K] } & {}
  *
  * **Example** (Making a readonly type mutable)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import type { Struct } from "effect"
  *
  * type ReadOnly = { readonly a: string; readonly b: number }
  * type Writable = Struct.Mutable<ReadOnly>
  * // { a: string; b: number }
+ *
+ * const witness: Writable = { a: "value", b: 1 }
+ * witness.b = 2
+ * witness // => { a: "value", b: 2 }
  * ```
  *
  * @see {@link Simplify} – flattens intersections without removing `readonly`
+ * @stability stable
  * @category utility types
  * @since 4.0.0
  */
@@ -92,17 +109,20 @@ export type Mutable<T> = { -readonly [K in keyof T]: T[K] } & {}
  *
  * **Example** (Merging two types with overlapping keys)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import type { Struct } from "effect"
  *
  * type A = { a: string; b: number }
  * type B = { b: boolean; c: string }
  * type Merged = Struct.Assign<A, B>
  * // { a: string; b: boolean; c: string }
+ *
+ * const witness: Merged = { a: "value", b: true, c: "other" }
  * ```
  *
  * @see {@link assign} – the runtime equivalent
  * @see {@link Simplify} – flatten the resulting intersection
+ * @stability stable
  * @category utility types
  * @since 4.0.0
  */
@@ -118,18 +138,19 @@ export type Assign<T, U> = Simplify<keyof T & keyof U extends never ? T & U : Om
  * **Details**
  *
  * The return type is narrowed to `S[K]`.
+ * The selected property may be non-enumerable or inherited; keys are not enumerated.
  *
  * **Example** (Extracting a property in a pipeline)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { pipe, Struct } from "effect"
  *
- * const name = pipe({ name: "Alice", age: 30 }, Struct.get("name"))
- * console.log(name) // "Alice"
+ * pipe({ name: "Alice", age: 30 }, Struct.get("name")) // => "Alice"
  * ```
  *
  * @see {@link keys} – list all string keys of a struct
  * @see {@link pick} – extract multiple properties into a new struct
+ * @stability stable
  * @category getters
  * @since 2.0.0
  */
@@ -148,22 +169,24 @@ export const get: {
  *
  * **Gotchas**
  *
- * Symbol keys are excluded; only string keys are returned.
+ * Only own enumerable string keys are returned. Symbol keys, non-enumerable
+ * properties, and inherited properties are excluded.
  *
  * **Example** (Reading typed keys)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Struct } from "effect"
  *
  * const user = { name: "Alice", age: 30, [Symbol.for("id")]: 1 }
  *
  * const k: Array<"name" | "age"> = Struct.keys(user)
- * console.log(k) // ["name", "age"]
+ * k // => ["name", "age"]
  * ```
  *
  * @see {@link get} – access a single key's value
  * @see {@link pick} – select a subset of keys into a new struct
- * @category Key utilities
+ * @stability stable
+ * @category getters
  * @since 3.6.0
  */
 export const keys = <S extends object>(self: S): Array<(keyof S) & string> =>
@@ -176,22 +199,27 @@ export const keys = <S extends object>(self: S): Array<(keyof S) & string> =>
  *
  * Use to narrow a struct down to a subset of its properties.
  *
+ * **Details**
+ *
+ * Copies only own enumerable string and symbol properties of the input.
+ * Non-enumerable and inherited properties are ignored even if listed in `keys`.
+ *
  * **Gotchas**
  *
  * Keys not present in the struct are silently ignored.
  *
  * **Example** (Selecting specific properties)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { pipe, Struct } from "effect"
  *
  * const user = { name: "Alice", age: 30, admin: true }
- * const nameAndAge = pipe(user, Struct.pick(["name", "age"]))
- * console.log(nameAndAge) // { name: "Alice", age: 30 }
+ * pipe(user, Struct.pick(["name", "age"])) // => { name: "Alice", age: 30 }
  * ```
  *
  * @see {@link omit} – the inverse (exclude keys instead)
  * @see {@link get} – extract a single value
+ * @stability stable
  * @category filtering
  * @since 2.0.0
  */
@@ -203,7 +231,7 @@ export const pick: {
 } = dual(
   2,
   <S extends object, const Keys extends ReadonlyArray<keyof S>>(self: S, keys: Keys) => {
-    return buildStruct(self, (k, v) => (keys.includes(k) ? [k, v] : undefined))
+    return buildStruct(self, (k, v) => (hasPropertyKey(keys, k) ? [k, v] : undefined))
   }
 )
 
@@ -214,21 +242,26 @@ export const pick: {
  *
  * Use to exclude sensitive or irrelevant fields from a struct.
  *
+ * **Details**
+ *
+ * Copies only own enumerable string and symbol properties of the input, except
+ * for the specified keys. Non-enumerable and inherited properties are ignored.
+ *
  * **Gotchas**
  *
  * Keys not present in the struct are silently ignored.
  *
  * **Example** (Removing a property)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { pipe, Struct } from "effect"
  *
  * const user = { name: "Alice", age: 30, password: "secret" }
- * const safe = pipe(user, Struct.omit(["password"]))
- * console.log(safe) // { name: "Alice", age: 30 }
+ * pipe(user, Struct.omit(["password"])) // => { name: "Alice", age: 30 }
  * ```
  *
  * @see {@link pick} – the inverse (keep only specified keys)
+ * @stability stable
  * @category filtering
  * @since 2.0.0
  */
@@ -240,7 +273,7 @@ export const omit: {
 } = dual(
   2,
   <S extends object, Keys extends ReadonlyArray<keyof S>>(self: S, keys: Keys) => {
-    return buildStruct(self, (k, v) => (!keys.includes(k) ? [k, v] : undefined))
+    return buildStruct(self, (k, v) => (!hasPropertyKey(keys, k) ? [k, v] : undefined))
   }
 )
 
@@ -255,20 +288,22 @@ export const omit: {
  * **Details**
  *
  * The result type is `Simplify<Assign<S, O>>`.
+ * Copies only own enumerable string and symbol properties from each input.
+ * Non-enumerable and inherited properties are ignored.
  *
  * **Example** (Merging structs with overlapping keys)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { pipe, Struct } from "effect"
  *
  * const defaults = { theme: "light", lang: "en" }
  * const overrides = { theme: "dark", fontSize: 14 }
- * const config = pipe(defaults, Struct.assign(overrides))
- * console.log(config) // { theme: "dark", lang: "en", fontSize: 14 }
+ * pipe(defaults, Struct.assign(overrides)) // => { theme: "dark", lang: "en", fontSize: 14 }
  * ```
  *
  * @see {@link Assign} – the type-level equivalent
  * @see {@link evolve} – transform individual values instead of replacing them
+ * @stability stable
  * @category combining
  * @since 4.0.0
  */
@@ -300,10 +335,13 @@ type Evolved<S, E> = Simplify<
  *
  * Each transform function receives the current value and returns the new value;
  * the return type can differ from the input type.
+ * Traverses only own enumerable string and symbol properties of `self`.
+ * Non-enumerable and inherited source properties are ignored. Matching functions
+ * must be own properties of `e`, but may be non-enumerable.
  *
  * **Example** (Transforming selected values)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { pipe, Struct } from "effect"
  *
  * const result = pipe(
@@ -313,12 +351,13 @@ type Evolved<S, E> = Simplify<
  *     age: (n) => n + 1
  *   })
  * )
- * console.log(result) // { name: "ALICE", age: 31, active: true }
+ * result // => { name: "ALICE", age: 31, active: true }
  * ```
  *
  * @see {@link evolveKeys} – transform keys instead of values
  * @see {@link evolveEntries} – transform both keys and values
  * @see {@link map} – apply the same transformation to all values
+ * @stability stable
  * @category transforming
  * @since 2.0.0
  */
@@ -350,10 +389,13 @@ type KeyEvolved<S, E> = Simplify<
  *
  * Each transform function receives the key name and must return a new
  * `PropertyKey`.
+ * Traverses only own enumerable string and symbol properties of `self`.
+ * Non-enumerable and inherited source properties are ignored. Matching functions
+ * must be own properties of `e`, but may be non-enumerable.
  *
  * **Example** (Renaming keys with functions)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { pipe, Struct } from "effect"
  *
  * const result = pipe(
@@ -362,13 +404,14 @@ type KeyEvolved<S, E> = Simplify<
  *     name: (k) => k.toUpperCase()
  *   })
  * )
- * console.log(result) // { NAME: "Alice", age: 30 }
+ * result // => { NAME: "Alice", age: 30 }
  * ```
  *
  * @see {@link renameKeys} – rename keys with a static mapping
  * @see {@link evolve} – transform values instead of keys
  * @see {@link evolveEntries} – transform both keys and values
- * @category Key utilities
+ * @stability stable
+ * @category transforming
  * @since 4.0.0
  */
 export const evolveKeys: {
@@ -405,10 +448,13 @@ type EntryEvolved<S, E> = {
  * **Details**
  *
  * The return type is fully tracked at the type level.
+ * Traverses only own enumerable string and symbol properties of `self`.
+ * Non-enumerable and inherited source properties are ignored. Matching functions
+ * must be own properties of `e`, but may be non-enumerable.
  *
  * **Example** (Transforming keys and values together)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { pipe, Struct } from "effect"
  *
  * const result = pipe(
@@ -418,11 +464,12 @@ type EntryEvolved<S, E> = {
  *     label: (k, v) => [k, v.toUpperCase()]
  *   })
  * )
- * console.log(result) // { amountCents: 10000, label: "TOTAL" }
+ * result // => { amountCents: 10000, label: "TOTAL" }
  * ```
  *
  * @see {@link evolve} – transform values only
  * @see {@link evolveKeys} – transform keys only
+ * @stability stable
  * @category transforming
  * @since 4.0.0
  */
@@ -447,22 +494,26 @@ export const evolveEntries: {
  * **Details**
  *
  * For computed key names, use {@link evolveKeys} instead.
+ * Traverses only own enumerable string and symbol properties of `self`.
+ * Non-enumerable and inherited source properties are ignored. Matching entries
+ * must be own properties of `mapping`, but may be non-enumerable.
  *
  * **Example** (Renaming keys)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { pipe, Struct } from "effect"
  *
  * const result = pipe(
  *   { firstName: "Alice", lastName: "Smith", age: 30 },
  *   Struct.renameKeys({ firstName: "first", lastName: "last" })
  * )
- * console.log(result) // { first: "Alice", last: "Smith", age: 30 }
+ * result // => { first: "Alice", last: "Smith", age: 30 }
  * ```
  *
  * @see {@link evolveKeys} – rename keys using functions
  * @see {@link evolveEntries} – rename keys and transform values
- * @category Key utilities
+ * @stability stable
+ * @category transforming
  * @since 4.0.0
  */
 export const renameKeys: {
@@ -492,10 +543,13 @@ export const renameKeys: {
  * This is an alias of `Equivalence.Struct`. Each property's equivalence is
  * checked independently; all must return `true` for the overall result to be
  * `true`.
+ * Only own enumerable string and symbol properties of `fields` define
+ * comparisons. Non-enumerable and inherited definitions are ignored.
+ * Selected properties on the compared values may be non-enumerable or inherited.
  *
  * **Example** (Comparing structs for equivalence)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Equivalence, Struct } from "effect"
  *
  * const PersonEquivalence = Struct.makeEquivalence({
@@ -503,13 +557,12 @@ export const renameKeys: {
  *   age: Equivalence.strictEqual<number>()
  * })
  *
- * console.log(PersonEquivalence({ name: "Alice", age: 30 }, { name: "Alice", age: 30 }))
- * // true
- * console.log(PersonEquivalence({ name: "Alice", age: 30 }, { name: "Bob", age: 30 }))
- * // false
+ * PersonEquivalence({ name: "Alice", age: 30 }, { name: "Alice", age: 30 }) // => true
+ * PersonEquivalence({ name: "Alice", age: 30 }, { name: "Bob", age: 30 }) // => false
  * ```
  *
  * @see {@link makeOrder} – create an `Order` for structs
+ * @stability stable
  * @category instances
  * @since 4.0.0
  */
@@ -529,10 +582,14 @@ export const makeEquivalence = Equivalence.Struct
  *
  * This is an alias of `Order.Struct`. The order of keys in the `fields` object
  * determines comparison priority.
+ * Only own enumerable string and symbol properties of `fields` define
+ * comparisons. Non-enumerable and inherited definitions are ignored. String
+ * fields take precedence over symbol fields.
+ * Selected properties on the compared values may be non-enumerable or inherited.
  *
  * **Example** (Ordering structs by name then age)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Number, String, Struct } from "effect"
  *
  * const PersonOrder = Struct.makeOrder({
@@ -540,11 +597,11 @@ export const makeEquivalence = Equivalence.Struct
  *   age: Number.Order
  * })
  *
- * console.log(PersonOrder({ name: "Alice", age: 30 }, { name: "Bob", age: 25 }))
- * // -1 (Alice comes before Bob)
+ * PersonOrder({ name: "Alice", age: 30 }, { name: "Bob", age: 25 }) // => -1
  * ```
  *
  * @see {@link makeEquivalence} – create an `Equivalence` for structs
+ * @stability stable
  * @category ordering
  * @since 4.0.0
  */
@@ -567,18 +624,21 @@ export const makeOrder = order.Struct
  *
  * **Example** (Defining a lambda type)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import type { Struct } from "effect"
  *
  * interface ToString extends Struct.Lambda {
  *   readonly "~lambda.out": string
  * }
+ *
+ * const witness: ToString = { "~lambda.in": 1, "~lambda.out": "1" }
  * ```
  *
  * @see {@link Apply} – apply a Lambda to a concrete type
  * @see {@link lambda} – create a runtime lambda value
  * @see {@link map} – use a lambda to transform all struct values
- * @category Lambda
+ * @stability stable
+ * @category utility types
  * @since 4.0.0
  */
 export interface Lambda {
@@ -602,19 +662,22 @@ export interface Lambda {
  *
  * **Example** (Computing the output type of a lambda)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import type { Struct } from "effect"
  *
  * interface ToString extends Struct.Lambda {
  *   readonly "~lambda.out": string
  * }
  *
- * // Result is `string`
+ * // string
  * type Result = Struct.Apply<ToString, number>
+ *
+ * const witness: Result = "value"
  * ```
  *
  * @see {@link Lambda} – the base interface
- * @category Lambda
+ * @stability stable
+ * @category utility types
  * @since 4.0.0
  */
 export type Apply<L extends Lambda, V> = (L & { readonly "~lambda.in": V })["~lambda.out"]
@@ -637,7 +700,7 @@ export type Apply<L extends Lambda, V> = (L & { readonly "~lambda.in": V })["~la
  *
  * **Example** (Wrapping values in arrays)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { pipe, Struct } from "effect"
  *
  * interface AsArray extends Struct.Lambda {
@@ -647,12 +710,13 @@ export type Apply<L extends Lambda, V> = (L & { readonly "~lambda.in": V })["~la
  *
  * const asArray = Struct.lambda<AsArray>((a) => [a])
  * const result = pipe({ x: 1, y: "hello" }, Struct.map(asArray))
- * console.log(result) // { x: [1], y: ["hello"] }
+ * result // => { x: [1], y: ["hello"] }
  * ```
  *
  * @see {@link Lambda} – the type-level interface
  * @see {@link map} – apply a lambda to all struct values
- * @category Lambda
+ * @stability stable
+ * @category constructors
  * @since 4.0.0
  */
 export const lambda = <L extends (a: any) => any>(
@@ -670,10 +734,12 @@ export const lambda = <L extends (a: any) => any>(
  *
  * The lambda must be created with {@link lambda} so the compiler can track the
  * output types.
+ * Only own enumerable string and symbol properties of the input are mapped.
+ * Non-enumerable and inherited properties are ignored.
  *
  * **Example** (Wrapping every value in an array)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { pipe, Struct } from "effect"
  *
  * interface AsArray extends Struct.Lambda {
@@ -683,12 +749,13 @@ export const lambda = <L extends (a: any) => any>(
  *
  * const asArray = Struct.lambda<AsArray>((a) => [a])
  * const result = pipe({ width: 10, height: 20 }, Struct.map(asArray))
- * console.log(result) // { width: [10], height: [20] }
+ * result // => { width: [10], height: [20] }
  * ```
  *
  * @see {@link mapPick} – apply a lambda only to selected keys
  * @see {@link mapOmit} – apply a lambda to all keys except selected ones
  * @see {@link evolve} – apply different functions to different keys
+ * @stability stable
  * @category mapping
  * @since 4.0.0
  */
@@ -715,9 +782,14 @@ export const map: {
  *
  * Use when you want to apply the same transformation to a subset of properties.
  *
+ * **Details**
+ *
+ * Traverses only own enumerable string and symbol properties of the input.
+ * Non-enumerable and inherited properties are ignored even if listed in `keys`.
+ *
  * **Example** (Wrapping only selected values in arrays)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { pipe, Struct } from "effect"
  *
  * interface AsArray extends Struct.Lambda {
@@ -730,11 +802,12 @@ export const map: {
  *   { x: 1, y: 2, z: 3 },
  *   Struct.mapPick(["x", "z"], asArray)
  * )
- * console.log(result) // { x: [1], y: 2, z: [3] }
+ * result // => { x: [1], y: 2, z: [3] }
  * ```
  *
  * @see {@link map} – apply a lambda to all keys
  * @see {@link mapOmit} – apply a lambda to all keys except selected ones
+ * @stability stable
  * @category mapping
  * @since 4.0.0
  */
@@ -757,7 +830,7 @@ export const mapPick: {
     keys: Keys,
     lambda: L
   ) => {
-    return buildStruct(self, (k, v) => [k, keys.includes(k) ? lambda(v) : v])
+    return buildStruct(self, (k, v) => [k, hasPropertyKey(keys, k) ? lambda(v) : v])
   }
 )
 
@@ -769,9 +842,14 @@ export const mapPick: {
  *
  * Use when most keys should be transformed but a few should be preserved.
  *
+ * **Details**
+ *
+ * Traverses only own enumerable string and symbol properties of the input.
+ * Non-enumerable and inherited properties are ignored, whether mapped or copied.
+ *
  * **Example** (Wrapping all values except one in arrays)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { pipe, Struct } from "effect"
  *
  * interface AsArray extends Struct.Lambda {
@@ -784,11 +862,12 @@ export const mapPick: {
  *   { x: 1, y: 2, z: 3 },
  *   Struct.mapOmit(["y"], asArray)
  * )
- * console.log(result) // { x: [1], y: 2, z: [3] }
+ * result // => { x: [1], y: 2, z: [3] }
  * ```
  *
  * @see {@link map} – apply a lambda to all keys
  * @see {@link mapPick} – apply a lambda only to selected keys
+ * @stability stable
  * @category mapping
  * @since 4.0.0
  */
@@ -811,9 +890,13 @@ export const mapOmit: {
     keys: Keys,
     lambda: L
   ) => {
-    return buildStruct(self, (k, v) => [k, !keys.includes(k) ? lambda(v) : v])
+    return buildStruct(self, (k, v) => [k, !hasPropertyKey(keys, k) ? lambda(v) : v])
   }
 )
+
+function hasPropertyKey(keys: ReadonlyArray<PropertyKey>, key: PropertyKey): boolean {
+  return keys.some((candidate) => candidate === key || typeof candidate === "number" && String(candidate) === key)
+}
 
 /**
  * Walk `source`; for each key decide what to emit via the small callback.
@@ -832,8 +915,7 @@ function buildStruct<
   f: f
 ): any {
   const out: Record<PropertyKey, unknown> = {}
-  for (const k of Reflect.ownKeys(source) as Array<keyof S>) {
-    if (!Object.prototype.propertyIsEnumerable.call(source, k)) continue
+  for (const k of InternalRecord.ownEnumerableKeys(source) as Array<keyof S>) {
     const res = f(k, source[k])
     if (res) {
       const [nk, nv] = res
@@ -857,10 +939,13 @@ function buildStruct<
  *
  * Pass `omitKeyWhen` to drop properties whose merged value matches a predicate,
  * such as omitting zero counters.
+ * Only own enumerable string and symbol properties of `combiners` define fields.
+ * Non-enumerable and inherited definitions are ignored. Selected properties
+ * on the combined values may be non-enumerable or inherited.
  *
  * **Example** (Combining struct properties)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Number, String, Struct } from "effect"
  *
  * const C = Struct.makeCombiner<{ readonly n: number; readonly s: string }>({
@@ -868,11 +953,11 @@ function buildStruct<
  *   s: String.ReducerConcat
  * })
  *
- * const result = C.combine({ n: 1, s: "hello" }, { n: 2, s: " world" })
- * console.log(result) // { n: 3, s: "hello world" }
+ * C.combine({ n: 1, s: "hello" }, { n: 2, s: " world" }) // => { n: 3, s: "hello world" }
  * ```
  *
  * @see {@link makeReducer} – like `makeCombiner` but with an initial value
+ * @stability stable
  * @category combining
  * @since 4.0.0
  */
@@ -884,7 +969,7 @@ export function makeCombiner<A>(
 ): Combiner.Combiner<A> {
   const omitKeyWhen = options?.omitKeyWhen ?? (() => false)
   return Combiner.make((self, that) => {
-    const keys = Reflect.ownKeys(combiners) as Array<keyof A>
+    const keys = InternalRecord.ownEnumerableKeys(combiners) as Array<keyof A>
     const out = {} as A
     for (const key of keys) {
       const merge = combiners[key].combine(self[key], that[key])
@@ -910,10 +995,14 @@ export function makeCombiner<A>(
  *
  * Pass `omitKeyWhen` to drop properties whose reduced value matches a
  * predicate.
+ * Only own enumerable string and symbol properties of `reducers` define fields,
+ * both for the initial value and for combination. Non-enumerable and inherited
+ * definitions are ignored. Selected properties on the combined values may be
+ * non-enumerable or inherited.
  *
  * **Example** (Reducing a collection of structs)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Number, String, Struct } from "effect"
  *
  * const R = Struct.makeReducer<{ readonly n: number; readonly s: string }>({
@@ -926,10 +1015,11 @@ export function makeCombiner<A>(
  *   { n: 2, s: "b" },
  *   { n: 3, s: "c" }
  * ])
- * console.log(result) // { n: 6, s: "abc" }
+ * result // => { n: 6, s: "abc" }
  * ```
  *
  * @see {@link makeCombiner} – like `makeReducer` but without an initial value
+ * @stability stable
  * @category folding
  * @since 4.0.0
  */
@@ -941,7 +1031,7 @@ export function makeReducer<A>(
 ): Reducer.Reducer<A> {
   const combine = makeCombiner(reducers, options).combine
   const initialValue = {} as A
-  for (const key of Reflect.ownKeys(reducers) as Array<keyof A>) {
+  for (const key of InternalRecord.ownEnumerableKeys(reducers) as Array<keyof A>) {
     const iv = reducers[key].initialValue
     if (options?.omitKeyWhen?.(iv)) continue
     InternalRecord.assignProperty(initialValue as object, key, iv)
@@ -958,13 +1048,13 @@ export function makeReducer<A>(
  *
  * **Example** (Creating a record)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Struct } from "effect"
  *
- * const record = Struct.Record(["a", "b"], "value")
- * console.log(record) // { a: "value", b: "value" }
+ * Struct.Record(["a", "b"], "value") // => { a: "value", b: "value" }
  * ```
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */

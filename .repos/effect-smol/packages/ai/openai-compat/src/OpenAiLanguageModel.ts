@@ -6,49 +6,48 @@
  * or streaming chat completion results back into Effect AI response content and
  * metadata.
  *
+ * @stability unstable
  * @since 4.0.0
  */
+import * as AiError from "effect/ai/AiError"
+import * as LanguageModel from "effect/ai/LanguageModel"
+import * as AiModel from "effect/ai/Model"
+import { toCodecOpenAI } from "effect/ai/OpenAiStructuredOutput"
+import * as Prompt from "effect/ai/Prompt"
+import type * as Response from "effect/ai/Response"
+import * as Tool from "effect/ai/Tool"
+import * as Arr from "effect/Array"
 import * as Context from "effect/Context"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
-import * as Encoding from "effect/Encoding"
+import * as Base64 from "effect/encoding/Base64"
 import { dual } from "effect/Function"
+import type * as HttpClientResponse from "effect/http/HttpClientResponse"
 import * as Layer from "effect/Layer"
-import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
 import * as Rec from "effect/Record"
 import * as Redactable from "effect/Redactable"
-import type * as Schema from "effect/Schema"
+import * as Schema from "effect/Schema"
 import * as AST from "effect/SchemaAST"
 import * as Stream from "effect/Stream"
 import type { Span } from "effect/Tracer"
-import type { DeepMutable, Simplify } from "effect/Types"
-import * as AiError from "effect/unstable/ai/AiError"
-import * as LanguageModel from "effect/unstable/ai/LanguageModel"
-import * as AiModel from "effect/unstable/ai/Model"
-import { toCodecOpenAI } from "effect/unstable/ai/OpenAiStructuredOutput"
-import type * as Prompt from "effect/unstable/ai/Prompt"
-import type * as Response from "effect/unstable/ai/Response"
-import * as Tool from "effect/unstable/ai/Tool"
-import type * as HttpClientRequest from "effect/unstable/http/HttpClientRequest"
-import type * as HttpClientResponse from "effect/unstable/http/HttpClientResponse"
+import type { Simplify } from "effect/Types"
 import * as InternalUtilities from "./internal/utilities.ts"
 import {
   type Annotation,
   type ChatCompletionContentPart,
+  type ChatCompletionRequestMessage,
+  type ChatCompletionRequestToolCall,
   type CreateResponse,
   type CreateResponse200,
   type CreateResponse200Sse,
   type CreateResponseRequestJson,
-  type IncludeEnum,
   type InputContent,
-  type InputItem,
   type MessageStatus,
   OpenAiClient,
-  type ReasoningItem,
-  type SummaryTextContent,
   type TextResponseFormatConfiguration,
-  type Tool as OpenAiClientTool
+  type Tool as OpenAiClientTool,
+  type UnknownChatCompletionEvent
 } from "./OpenAiClient.ts"
 import { addGenAIAnnotations } from "./OpenAiTelemetry.ts"
 
@@ -63,7 +62,7 @@ type ImageDetail = "auto" | "low" | "high"
 
 type ConfigOptions = Simplify<
   & Partial<
-    Omit<CreateResponse, "input" | "tools" | "tool_choice" | "stream" | "text">
+    Omit<CreateResponse, "input" | "tools" | "tool_choice" | "stream" | "text" | "store" | "conversation">
   >
   & {
     /**
@@ -109,7 +108,8 @@ type ModelConfig = Omit<ConfigOptions, "model"> & { readonly [x: string]: unknow
  *
  * @see {@link withConfigOverride} for scoping language model request overrides
  *
- * @category context
+ * @stability unstable
+ * @category services
  * @since 4.0.0
  */
 export class Config extends Context.Service<
@@ -121,18 +121,19 @@ export class Config extends Context.Service<
 // Provider Options / Metadata
 // =============================================================================
 
-declare module "effect/unstable/ai/Prompt" {
+declare module "effect/ai/Prompt" {
   /**
    * OpenAI-compatible options for file prompt parts.
    *
-   * @category request
+   * @stability unstable
+   * @category models
    * @since 4.0.0
    */
   export interface FilePartOptions extends ProviderOptions {
     /**
      * Provider-specific file options for OpenAI-compatible APIs.
      */
-    readonly openai?: {
+    readonly "openai-compat"?: {
       /**
        * The detail level of the image to be sent to the model. One of `high`, `low`, or `auto`. Defaults to `auto`.
        */
@@ -143,14 +144,15 @@ declare module "effect/unstable/ai/Prompt" {
   /**
    * OpenAI-compatible options for reasoning prompt parts.
    *
-   * @category request
+   * @stability unstable
+   * @category models
    * @since 4.0.0
    */
   export interface ReasoningPartOptions extends ProviderOptions {
     /**
      * Provider-specific reasoning options for OpenAI-compatible APIs.
      */
-    readonly openai?: {
+    readonly "openai-compat"?: {
       /**
        * The ID of the item to reference.
        */
@@ -161,20 +163,27 @@ declare module "effect/unstable/ai/Prompt" {
        * parameter.
        */
       readonly encryptedContent?: string | null
+      /**
+       * The chat message field the reasoning was returned under. Replayed
+       * reasoning is sent back under the same field, defaulting to
+       * `reasoning_content`.
+       */
+      readonly reasoningField?: "reasoning" | "reasoning_content" | null
     } | null
   }
 
   /**
    * OpenAI-compatible options for assistant tool-call prompt parts.
    *
-   * @category request
+   * @stability unstable
+   * @category models
    * @since 4.0.0
    */
   export interface ToolCallPartOptions extends ProviderOptions {
     /**
      * Provider-specific tool-call options for OpenAI-compatible APIs.
      */
-    readonly openai?: {
+    readonly "openai-compat"?: {
       /**
        * The ID of the item to reference.
        */
@@ -183,20 +192,25 @@ declare module "effect/unstable/ai/Prompt" {
        * The status to send for the tool-call item.
        */
       readonly status?: MessageStatus | null
+      /**
+       * Provider-specific extra content to echo back with the tool call.
+       */
+      readonly extraContent?: Schema.JsonObject | null
     } | null
   }
 
   /**
    * OpenAI-compatible options for tool-result prompt parts.
    *
-   * @category request
+   * @stability unstable
+   * @category models
    * @since 4.0.0
    */
   export interface ToolResultPartOptions extends ProviderOptions {
     /**
      * Provider-specific tool-result options for OpenAI-compatible APIs.
      */
-    readonly openai?: {
+    readonly "openai-compat"?: {
       /**
        * The ID of the item to reference.
        */
@@ -211,14 +225,15 @@ declare module "effect/unstable/ai/Prompt" {
   /**
    * OpenAI-compatible options for text prompt parts.
    *
-   * @category request
+   * @stability unstable
+   * @category models
    * @since 4.0.0
    */
   export interface TextPartOptions extends ProviderOptions {
     /**
      * Provider-specific text options for OpenAI-compatible APIs.
      */
-    readonly openai?: {
+    readonly "openai-compat"?: {
       /**
        * The ID of the item to reference.
        */
@@ -235,18 +250,19 @@ declare module "effect/unstable/ai/Prompt" {
   }
 }
 
-declare module "effect/unstable/ai/Response" {
+declare module "effect/ai/Response" {
   /**
    * OpenAI-compatible metadata attached to a complete text response part.
    *
-   * @category response
+   * @stability unstable
+   * @category models
    * @since 4.0.0
    */
   export interface TextPartMetadata extends ProviderMetadata {
     /**
      * Provider-specific metadata returned for the text part.
      */
-    readonly openai?: {
+    readonly "openai-compat"?: {
       /**
        * The OpenAI item ID associated with the text part.
        */
@@ -271,14 +287,15 @@ declare module "effect/unstable/ai/Response" {
   /**
    * OpenAI-compatible metadata emitted when a streamed text part starts.
    *
-   * @category response
+   * @stability unstable
+   * @category models
    * @since 4.0.0
    */
   export interface TextStartPartMetadata extends ProviderMetadata {
     /**
      * Provider-specific metadata returned for the streamed text start.
      */
-    readonly openai?: {
+    readonly "openai-compat"?: {
       /**
        * The OpenAI item ID associated with the streamed text part.
        */
@@ -289,14 +306,15 @@ declare module "effect/unstable/ai/Response" {
   /**
    * OpenAI-compatible metadata emitted when a streamed text part ends.
    *
-   * @category response
+   * @stability unstable
+   * @category models
    * @since 4.0.0
    */
   export interface TextEndPartMetadata extends ProviderMetadata {
     /**
      * Provider-specific metadata returned for the streamed text end.
      */
-    readonly openai?: {
+    readonly "openai-compat"?: {
       /**
        * The OpenAI item ID associated with the streamed text part.
        */
@@ -311,14 +329,15 @@ declare module "effect/unstable/ai/Response" {
   /**
    * OpenAI-compatible metadata attached to a complete reasoning response part.
    *
-   * @category response
+   * @stability unstable
+   * @category models
    * @since 4.0.0
    */
   export interface ReasoningPartMetadata extends ProviderMetadata {
     /**
      * Provider-specific metadata returned for the reasoning part.
      */
-    readonly openai?: {
+    readonly "openai-compat"?: {
       /**
        * The OpenAI item ID associated with the reasoning part.
        */
@@ -327,20 +346,25 @@ declare module "effect/unstable/ai/Response" {
        * Encrypted reasoning content that can be sent back in later requests.
        */
       readonly encryptedContent?: string | null
+      /**
+       * The chat message field the provider returned the reasoning under.
+       */
+      readonly reasoningField?: "reasoning" | "reasoning_content" | null
     } | null
   }
 
   /**
    * OpenAI-compatible metadata emitted when a streamed reasoning part starts.
    *
-   * @category response
+   * @stability unstable
+   * @category models
    * @since 4.0.0
    */
   export interface ReasoningStartPartMetadata extends ProviderMetadata {
     /**
      * Provider-specific metadata returned for the streamed reasoning start.
      */
-    readonly openai?: {
+    readonly "openai-compat"?: {
       /**
        * The OpenAI item ID associated with the reasoning part.
        */
@@ -349,20 +373,25 @@ declare module "effect/unstable/ai/Response" {
        * Encrypted reasoning content that can be sent back in later requests.
        */
       readonly encryptedContent?: string | null
+      /**
+       * The chat message field the provider returned the reasoning under.
+       */
+      readonly reasoningField?: "reasoning" | "reasoning_content" | null
     } | null
   }
 
   /**
    * OpenAI-compatible metadata emitted for a streamed reasoning delta.
    *
-   * @category response
+   * @stability unstable
+   * @category models
    * @since 4.0.0
    */
   export interface ReasoningDeltaPartMetadata extends ProviderMetadata {
     /**
      * Provider-specific metadata returned for the streamed reasoning delta.
      */
-    readonly openai?: {
+    readonly "openai-compat"?: {
       /**
        * The OpenAI item ID associated with the reasoning part.
        */
@@ -373,14 +402,15 @@ declare module "effect/unstable/ai/Response" {
   /**
    * OpenAI-compatible metadata emitted when a streamed reasoning part ends.
    *
-   * @category response
+   * @stability unstable
+   * @category models
    * @since 4.0.0
    */
   export interface ReasoningEndPartMetadata extends ProviderMetadata {
     /**
      * Provider-specific metadata returned for the streamed reasoning end.
      */
-    readonly openai?: {
+    readonly "openai-compat"?: {
       /**
        * The OpenAI item ID associated with the reasoning part.
        */
@@ -395,32 +425,38 @@ declare module "effect/unstable/ai/Response" {
   /**
    * OpenAI-compatible metadata attached to tool-call response parts.
    *
-   * @category response
+   * @stability unstable
+   * @category models
    * @since 4.0.0
    */
   export interface ToolCallPartMetadata extends ProviderMetadata {
     /**
      * Provider-specific metadata returned for the tool call.
      */
-    readonly openai?: {
+    readonly "openai-compat"?: {
       /**
        * The OpenAI item ID associated with the tool call.
        */
       readonly itemId?: string | null
+      /**
+       * Provider-specific extra content returned with the tool call.
+       */
+      readonly extraContent?: Schema.JsonObject | null
     } | null
   }
 
   /**
    * OpenAI-compatible metadata attached to document source citations.
    *
-   * @category response
+   * @stability unstable
+   * @category models
    * @since 4.0.0
    */
   export interface DocumentSourcePartMetadata extends ProviderMetadata {
     /**
      * Provider-specific citation metadata for OpenAI-compatible APIs.
      */
-    readonly openai?:
+    readonly "openai-compat"?:
       | {
         /**
          * Identifies a citation to an uploaded file.
@@ -469,14 +505,15 @@ declare module "effect/unstable/ai/Response" {
   /**
    * OpenAI-compatible metadata attached to URL source citations.
    *
-   * @category response
+   * @stability unstable
+   * @category models
    * @since 4.0.0
    */
   export interface UrlSourcePartMetadata extends ProviderMetadata {
     /**
      * Provider-specific URL citation metadata for OpenAI-compatible APIs.
      */
-    readonly openai?: {
+    readonly "openai-compat"?: {
       /**
        * Identifies a citation to a URL.
        */
@@ -495,18 +532,23 @@ declare module "effect/unstable/ai/Response" {
   /**
    * OpenAI-compatible metadata attached to finish response parts.
    *
-   * @category response
+   * @stability unstable
+   * @category models
    * @since 4.0.0
    */
   export interface FinishPartMetadata extends ProviderMetadata {
     /**
      * Provider-specific metadata returned when generation finishes.
      */
-    readonly openai?: {
+    readonly "openai-compat"?: {
       /**
        * The service tier reported by the OpenAI-compatible provider.
        */
       readonly serviceTier?: "default" | "auto" | "flex" | "scale" | "priority" | null
+      /**
+       * The refusal explanation returned instead of content.
+       */
+      readonly refusal?: string | null
     } | null
   }
 }
@@ -526,6 +568,7 @@ declare module "effect/unstable/ai/Response" {
  * @see {@link layer} for creating a `LanguageModel.LanguageModel` layer directly
  * @see {@link make} for constructing the language model service effectfully
  *
+ * @stability unstable
  * @category constructors
  * @since 4.0.0
  */
@@ -564,36 +607,35 @@ export const model = (
  * @see {@link layer} for providing the service as a `Layer`
  * @see {@link model} for creating a model descriptor for `AiModel.provide`
  *
+ * @stability unstable
  * @category constructors
  * @since 4.0.0
  */
 export const make = Effect.fnUntraced(function*({ model, config: providerConfig }: {
   readonly model: string
   readonly config?: ModelConfig | undefined
-}): Effect.fn.Return<LanguageModel.Service, never, OpenAiClient> {
+}): Effect.fn.Return<LanguageModel.LanguageModel, never, OpenAiClient> {
   const client = yield* OpenAiClient
 
-  const makeConfig = Effect.gen(function*() {
-    const services = yield* Effect.context<never>()
-    return { model, ...providerConfig, ...services.mapUnsafe.get(Config.key) }
-  })
+  const makeConfig = Effect.contextWith((services: Context.Context<never>) =>
+    Effect.succeed({ model, ...providerConfig, ...Context.getOrUndefined(services, Config) })
+  )
 
   const makeRequest = Effect.fnUntraced(
     function*<Tools extends ReadonlyArray<Tool.Any>>({ config, options, toolNameMapper }: {
       readonly config: typeof Config.Service
       readonly options: LanguageModel.ProviderOptions
       readonly toolNameMapper: Tool.NameMapper<Tools>
-    }): Effect.fn.Return<CreateResponseRequestJson, AiError.AiError> {
-      const include = new Set<IncludeEnum>()
-      const capabilities = getModelCapabilities(config.model!)
+    }): Effect.fn.Return<{
+      readonly request: CreateResponseRequestJson
+      readonly toolCodecs: ToolCodecs
+    }, AiError.AiError> {
       const messages = yield* prepareMessages({
         config,
         options,
-        capabilities,
-        include,
         toolNameMapper
       })
-      const { toolChoice, tools } = yield* prepareTools({
+      const { toolChoice, toolCodecs, tools } = yield* prepareTools({
         config,
         options,
         toolNameMapper
@@ -605,8 +647,6 @@ export const make = Effect.fnUntraced(function*({ model, config: providerConfig 
       const { fileIdPrefixes: _fip, strictJsonSchema: _sjs, ...apiConfig } = config
       const request: CreateResponse = {
         ...apiConfig,
-        input: messages,
-        include: include.size > 0 ? Array.from(include) : null,
         text: {
           verbosity: config.text?.verbosity ?? null,
           format: responseFormat
@@ -614,7 +654,7 @@ export const make = Effect.fnUntraced(function*({ model, config: providerConfig 
         ...(tools !== undefined ? { tools } : undefined),
         ...(toolChoice !== undefined ? { tool_choice: toolChoice } : undefined)
       }
-      return toChatCompletionsRequest(request)
+      return { request: toChatCompletionsRequest(request, messages), toolCodecs }
     }
   )
 
@@ -624,14 +664,17 @@ export const make = Effect.fnUntraced(function*({ model, config: providerConfig 
       function*(options) {
         const config = yield* makeConfig
         const toolNameMapper = new Tool.NameMapper(options.tools)
-        const request = yield* makeRequest({ config, options, toolNameMapper })
+        const { request, toolCodecs } = yield* makeRequest({ config, options, toolNameMapper })
         annotateRequest(options.span, request)
         const [rawResponse, response] = yield* client.createResponse(request)
         annotateResponse(options.span, rawResponse)
         return yield* makeResponse({
+          config,
+          options,
           rawResponse,
           response,
-          toolNameMapper
+          toolNameMapper,
+          toolCodecs
         })
       }
     ),
@@ -639,13 +682,16 @@ export const make = Effect.fnUntraced(function*({ model, config: providerConfig 
       function*(options) {
         const config = yield* makeConfig
         const toolNameMapper = new Tool.NameMapper(options.tools)
-        const request = yield* makeRequest({ config, options, toolNameMapper })
+        const { request, toolCodecs } = yield* makeRequest({ config, options, toolNameMapper })
         annotateRequest(options.span, request)
         const [response, stream] = yield* client.createResponseStream(request)
         return yield* makeStreamResponse({
+          config,
+          options,
           stream,
           response,
-          toolNameMapper
+          toolNameMapper,
+          toolCodecs
         })
       },
       (effect, options) =>
@@ -672,6 +718,7 @@ export const make = Effect.fnUntraced(function*({ model, config: providerConfig 
  * @see {@link make} for constructing the language model service effectfully
  * @see {@link model} for creating an AI model descriptor
  *
+ * @stability unstable
  * @category layers
  * @since 4.0.0
  */
@@ -696,6 +743,7 @@ export const layer = (options: {
  *
  * @see {@link Config} for the configuration shape
  *
+ * @stability unstable
  * @category configuration
  * @since 4.0.0
  */
@@ -722,7 +770,7 @@ export const withConfigOverride: {
 // =============================================================================
 
 const getSystemMessageMode = (model: string): "system" | "developer" =>
-  model.startsWith("o") ||
+  /^o\d/.test(model) ||
     model.startsWith("gpt-5") ||
     model.startsWith("codex-") ||
     model.startsWith("computer-use")
@@ -733,27 +781,13 @@ const prepareMessages = Effect.fnUntraced(
   function*<Tools extends ReadonlyArray<Tool.Any>>({
     config,
     options,
-    capabilities,
-    include,
     toolNameMapper
   }: {
     readonly config: typeof Config.Service
     readonly options: LanguageModel.ProviderOptions
-    readonly include: Set<IncludeEnum>
-    readonly capabilities: ModelCapabilities
     readonly toolNameMapper: Tool.NameMapper<Tools>
-  }): Effect.fn.Return<ReadonlyArray<InputItem>, AiError.AiError> {
-    const hasConversation = Predicate.isNotNullish(config.conversation)
-
-    // Handle Included Features
-    if (config.top_logprobs !== undefined) {
-      include.add("message.output_text.logprobs")
-    }
-    if (config.store === false && capabilities.isReasoningModel) {
-      include.add("reasoning.encrypted_content")
-    }
-
-    const messages: Array<InputItem> = []
+  }): Effect.fn.Return<ReadonlyArray<ChatCompletionRequestMessage>, AiError.AiError> {
+    const messages: Array<ChatCompletionRequestMessage> = []
 
     for (const message of options.prompt.content) {
       switch (message.role) {
@@ -784,31 +818,41 @@ const prepareMessages = Effect.fnUntraced(
 
                   if (typeof part.data === "string" && isFileId(part.data, config)) {
                     content.push({ type: "input_image", file_id: part.data, detail })
-                  }
-
-                  if (part.data instanceof URL) {
-                    content.push({ type: "input_image", image_url: part.data.toString(), detail })
-                  }
-
-                  if (part.data instanceof Uint8Array) {
-                    const base64 = Encoding.encodeBase64(part.data)
-                    const imageUrl = `data:${mediaType};base64,${base64}`
+                  } else {
+                    const imageUrl = part.data instanceof URL
+                      ? part.data.toString()
+                      : part.data instanceof Uint8Array
+                      ? `data:${mediaType};base64,${Base64.encode(part.data)}`
+                      : /^(data:|https?:\/\/)/i.test(part.data)
+                      ? part.data
+                      : `data:${mediaType};base64,${part.data}`
                     content.push({ type: "input_image", image_url: imageUrl, detail })
                   }
                 } else if (part.mediaType === "application/pdf") {
                   if (typeof part.data === "string" && isFileId(part.data, config)) {
                     content.push({ type: "input_file", file_id: part.data })
-                  }
-
-                  if (part.data instanceof URL) {
-                    content.push({ type: "input_file", file_url: part.data.toString() })
-                  }
-
-                  if (part.data instanceof Uint8Array) {
-                    const base64 = Encoding.encodeBase64(part.data)
-                    const fileName = part.fileName ?? `part-${index}.pdf`
-                    const fileData = `data:application/pdf;base64,${base64}`
-                    content.push({ type: "input_file", filename: fileName, file_data: fileData })
+                  } else if (
+                    part.data instanceof URL || (typeof part.data === "string" && /^https?:\/\//i.test(part.data))
+                  ) {
+                    return yield* AiError.make({
+                      module: "OpenAiLanguageModel",
+                      method: "prepareMessages",
+                      reason: new AiError.InvalidUserInputError({
+                        description: "Chat Completions does not support PDF URLs. " +
+                          "Pass PDF bytes, base64 data, or a configured file ID instead."
+                      })
+                    })
+                  } else {
+                    const fileData = part.data instanceof Uint8Array
+                      ? `data:application/pdf;base64,${Base64.encode(part.data)}`
+                      : /^data:/i.test(part.data)
+                      ? part.data
+                      : `data:application/pdf;base64,${part.data}`
+                    content.push({
+                      type: "input_file",
+                      filename: part.fileName ?? `part-${index}.pdf`,
+                      file_data: fileData
+                    })
                   }
                 } else {
                   return yield* AiError.make({
@@ -823,153 +867,60 @@ const prepareMessages = Effect.fnUntraced(
             }
           }
 
-          messages.push({ role: "user", content })
+          messages.push({ role: "user", content: toChatMessageContent(content) })
 
           break
         }
 
         case "assistant": {
-          const reasoningMessages: Record<string, DeepMutable<ReasoningItem>> = Object.create(null)
+          let content: string | null = null
+          let reasoning = ""
+          let reasoningField: ReasoningField | undefined
+          const toolCalls: Array<ChatCompletionRequestToolCall> = []
 
           for (const part of message.content) {
             switch (part.type) {
               case "text": {
-                const id = getItemId(part)
-
-                // When in conversation mode, skip items that already exist in the
-                // conversation context to avoid "Duplicate item found" errors
-                if (hasConversation && Predicate.isNotNull(id)) {
-                  break
-                }
-
-                if (config.store === true && Predicate.isNotNull(id)) {
-                  messages.push({ type: "item_reference", id })
-                  break
-                }
-
-                messages.push({
-                  id: id!,
-                  type: "message",
-                  role: "assistant",
-                  status: part.options.openai?.status ?? "completed",
-                  content: [{
-                    type: "output_text",
-                    text: part.text,
-                    annotations: part.options.openai?.annotations ?? [],
-                    logprobs: []
-                  }]
-                })
-
+                content = (content ?? "") + part.text
                 break
               }
 
               case "reasoning": {
-                const id = getItemId(part)
-                const encryptedContent = getEncryptedContent(part)
-
-                if (hasConversation && Predicate.isNotNull(id)) {
-                  break
-                }
-
-                if (Predicate.isNotNull(id)) {
-                  const message = reasoningMessages[id]
-
-                  if (config.store === true) {
-                    // Use item references to refer to reasoning (single reference)
-                    // when the first part is encountered
-                    if (Predicate.isUndefined(message)) {
-                      messages.push({ type: "item_reference", id })
-
-                      // Store unused reasoning message to mark its id as used
-                      reasoningMessages[id] = {
-                        type: "reasoning",
-                        id,
-                        summary: []
-                      }
-                    }
-                  } else {
-                    const summaryParts: Array<SummaryTextContent> = []
-
-                    if (part.text.length > 0) {
-                      summaryParts.push({ type: "summary_text", text: part.text })
-                    }
-
-                    if (Predicate.isUndefined(message)) {
-                      reasoningMessages[id] = {
-                        type: "reasoning",
-                        id,
-                        summary: summaryParts,
-                        encrypted_content: encryptedContent ?? null
-                      }
-
-                      messages.push(reasoningMessages[id])
-                    } else {
-                      message.summary.push(...summaryParts)
-
-                      // Update encrypted content to enable setting it in the
-                      // last summary part
-                      if (Predicate.isNotNull(encryptedContent)) {
-                        message.encrypted_content = encryptedContent
-                      }
-                    }
-                  }
-                }
-
+                reasoning += part.text
+                reasoningField ??= part.options["openai-compat"]?.reasoningField ?? undefined
                 break
               }
 
               case "tool-call": {
-                const id = getItemId(part)
-                const status = getStatus(part)
-
-                if (hasConversation && Predicate.isNotNull(id)) {
-                  break
-                }
-
-                if (config.store && Predicate.isNotNull(id)) {
-                  messages.push({ type: "item_reference", id })
-                  break
-                }
-
                 if (part.providerExecuted) {
                   break
                 }
 
-                const toolName = toolNameMapper.getProviderName(part.name)
+                const extraContent = getExtraContent(part)
 
-                messages.push({
-                  type: "function_call",
-                  name: toolName,
-                  call_id: part.id,
-                  arguments: JSON.stringify(part.params),
-                  ...(Predicate.isNotNull(id) ? { id } : {}),
-                  ...(Predicate.isNotNull(status) ? { status } : {})
+                toolCalls.push({
+                  id: part.id,
+                  type: "function",
+                  function: {
+                    name: toolNameMapper.getProviderName(part.name),
+                    arguments: JSON.stringify(InternalUtilities.toToolCallInput(part.params))
+                  },
+                  ...(Predicate.isNotNull(extraContent) ? { extra_content: extraContent } : undefined)
                 })
-
                 break
               }
-
-              // Assistant tool-result parts are always provider executed
-              case "tool-result": {
-                // Skip execution denied results - these have no corresponding
-                // item in OpenAI's store
-                if (
-                  Predicate.hasProperty(part.result, "type") &&
-                  part.result.type === "execution-denied"
-                ) {
-                  break
-                }
-
-                if (hasConversation) {
-                  break
-                }
-
-                if (config.store === true) {
-                  const id = getItemId(part) ?? part.id
-                  messages.push({ type: "item_reference", id })
-                }
-              }
             }
+          }
+
+          // Text, reasoning and tool calls from one prompt message are sent as a
+          // single chat message so reasoning stays attached to its tool calls
+          if (content !== null || toolCalls.length > 0) {
+            messages.push({
+              role: "assistant",
+              content,
+              ...(reasoning.length > 0 ? { [reasoningField ?? "reasoning_content"]: reasoning } : undefined),
+              ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : undefined)
+            })
           }
 
           break
@@ -981,13 +932,14 @@ const prepareMessages = Effect.fnUntraced(
               continue
             }
 
-            const status = getStatus(part)
-
             messages.push({
-              type: "function_call_output",
-              call_id: part.id,
-              output: typeof part.result === "string" ? part.result : JSON.stringify(part.result),
-              ...(Predicate.isNotNull(status) ? { status } : {})
+              role: "tool",
+              tool_call_id: part.id,
+              content: Predicate.isNotUndefined(part.modelOutput)
+                ? Prompt.toolModelOutputToText(part.modelOutput)
+                : typeof part.result === "string"
+                ? part.result
+                : JSON.stringify(part.result)
             })
           }
 
@@ -1004,16 +956,6 @@ const prepareMessages = Effect.fnUntraced(
 // HTTP Details
 // =============================================================================
 
-const buildHttpRequestDetails = (
-  request: HttpClientRequest.HttpClientRequest
-): typeof Response.HttpRequestDetails.Type => ({
-  method: request.method,
-  url: request.url,
-  urlParams: Array.from(request.urlParams),
-  hash: Option.getOrUndefined(request.hash),
-  headers: Redactable.redact(request.headers) as Record<string, string>
-})
-
 const buildHttpResponseDetails = (
   response: HttpClientResponse.HttpClientResponse
 ): typeof Response.HttpResponseDetails.Type => ({
@@ -1027,21 +969,33 @@ const buildHttpResponseDetails = (
 
 type ResponseStreamEvent = CreateResponse200Sse
 
+const isUnknownChatCompletionEvent = (
+  event: ResponseStreamEvent
+): event is UnknownChatCompletionEvent =>
+  typeof event !== "string" && "_tag" in event && event._tag === "UnknownChatCompletionEvent"
+
 type ActiveToolCall = {
   readonly id: string
   name: string
   arguments: string
+  extraContent: Schema.JsonObject | undefined
 }
 
 const makeResponse = Effect.fnUntraced(
   function*<Tools extends ReadonlyArray<Tool.Any>>({
+    config,
+    options,
     rawResponse,
     response,
-    toolNameMapper
+    toolNameMapper,
+    toolCodecs
   }: {
+    readonly config: typeof Config.Service
+    readonly options: LanguageModel.ProviderOptions
     readonly rawResponse: CreateResponse200
     readonly response: HttpClientResponse.HttpClientResponse
     readonly toolNameMapper: Tool.NameMapper<Tools>
+    readonly toolCodecs: ToolCodecs
   }): Effect.fn.Return<
     Array<Response.PartEncoded>,
     AiError.AiError
@@ -1054,17 +1008,17 @@ const makeResponse = Effect.fnUntraced(
       type: "response-metadata",
       id: rawResponse.id,
       modelId: rawResponse.model as string,
-      timestamp: DateTime.formatIso(DateTime.fromDateUnsafe(createdAt)),
-      request: buildHttpRequestDetails(response.request)
+      timestamp: DateTime.formatIso(DateTime.fromDateUnsafe(createdAt))
     })
 
     const choice = rawResponse.choices[0]
     const message = choice?.message
 
     if (message !== undefined) {
-      const reasoning = message.reasoning ?? message.reasoning_content
-      if (Predicate.isNotNullish(reasoning) && reasoning.length > 0) {
-        parts.push({ type: "reasoning", text: reasoning })
+      const reasoningField = getResponseReasoningField(message)
+      const reasoning = reasoningField !== undefined ? message[reasoningField] : undefined
+      if (reasoningField !== undefined && Predicate.isNotNullish(reasoning) && reasoning.length > 0) {
+        parts.push({ type: "reasoning", text: reasoning, metadata: { "openai-compat": { reasoningField } } })
       }
 
       if (
@@ -1073,48 +1027,54 @@ const makeResponse = Effect.fnUntraced(
         parts.push({ type: "text", text: message.content })
       }
 
-      if (message.tool_calls !== undefined) {
+      if (Predicate.isNotNullish(message.tool_calls)) {
         for (const [index, toolCall] of message.tool_calls.entries()) {
           const toolId = toolCall.id ?? `${rawResponse.id}_tool_${index}`
           const toolName = toolNameMapper.getCustomName(toolCall.function?.name ?? "unknown_tool")
-          const toolParams = toolCall.function?.arguments ?? "{}"
-          const params = yield* Effect.try({
-            try: () => Tool.unsafeSecureJsonParse(toolParams),
-            catch: (cause) =>
-              AiError.make({
-                module: "OpenAiLanguageModel",
-                method: "makeResponse",
-                reason: new AiError.ToolParameterValidationError({
-                  toolName,
-                  toolParams: {},
-                  description: `Failed to securely JSON parse tool parameters: ${cause}`
-                })
-              })
-          })
+          const toolParamsJson = toolCall.function?.arguments ?? "{}"
+          const params = yield* parseToolCallParams(
+            config,
+            options,
+            toolName,
+            toolParamsJson,
+            toolCodecs,
+            "makeResponse"
+          )
           hasToolCalls = true
           parts.push({
             type: "tool-call",
             id: toolId,
             name: toolName,
             params,
-            metadata: { openai: { ...makeItemIdMetadata(toolCall.id) } }
+            metadata: {
+              "openai-compat": {
+                ...makeItemIdMetadata(toolCall.id ?? undefined),
+                ...makeExtraContentMetadata(toolCall.extra_content ?? undefined)
+              }
+            }
           })
         }
       }
     }
 
-    const finishReason = InternalUtilities.resolveFinishReason(
-      choice?.finish_reason,
-      hasToolCalls
-    )
-    const serviceTier = normalizeServiceTier(rawResponse.service_tier)
+    const refusal = message?.refusal
+    const hasRefusal = Predicate.isNotNullish(refusal) && refusal.length > 0
+    const finishReason = InternalUtilities.resolveFinishReason(choice?.finish_reason, hasToolCalls, hasRefusal)
+    const serviceTier = normalizeServiceTier(rawResponse.service_tier ?? undefined)
 
     parts.push({
       type: "finish",
       reason: finishReason,
       usage: getUsage(rawResponse.usage),
       response: buildHttpResponseDetails(response),
-      ...(serviceTier !== undefined && { metadata: { openai: { serviceTier } } })
+      ...((serviceTier !== undefined || hasRefusal) && {
+        metadata: {
+          "openai-compat": {
+            ...(serviceTier !== undefined && { serviceTier }),
+            ...(hasRefusal && { refusal })
+          }
+        }
+      })
     })
 
     return parts
@@ -1123,13 +1083,19 @@ const makeResponse = Effect.fnUntraced(
 
 const makeStreamResponse = Effect.fnUntraced(
   function*<Tools extends ReadonlyArray<Tool.Any>>({
+    config,
+    options,
     stream,
     response,
-    toolNameMapper
+    toolNameMapper,
+    toolCodecs
   }: {
+    readonly config: typeof Config.Service
+    readonly options: LanguageModel.ProviderOptions
     readonly stream: Stream.Stream<ResponseStreamEvent, AiError.AiError>
     readonly response: HttpClientResponse.HttpClientResponse
     readonly toolNameMapper: Tool.NameMapper<Tools>
+    readonly toolCodecs: ToolCodecs
   }): Effect.fn.Return<
     Stream.Stream<Response.StreamPartEncoded, AiError.AiError>,
     AiError.AiError
@@ -1137,6 +1103,7 @@ const makeStreamResponse = Effect.fnUntraced(
     let serviceTier: string | undefined = undefined
     let usage: CreateResponse200["usage"] = undefined
     let finishReason: string | null | undefined = undefined
+    let refusal = ""
     let metadataEmitted = false
     let textStarted = false
     let textId = ""
@@ -1154,7 +1121,7 @@ const makeStreamResponse = Effect.fnUntraced(
             parts.push({
               type: "reasoning-end",
               id: reasoningId,
-              metadata: { openai: { ...makeItemIdMetadata(reasoningId) } }
+              metadata: { "openai-compat": { ...makeItemIdMetadata(reasoningId) } }
             })
           }
 
@@ -1162,50 +1129,64 @@ const makeStreamResponse = Effect.fnUntraced(
             parts.push({
               type: "text-end",
               id: textId,
-              metadata: { openai: { ...makeItemIdMetadata(textId) } }
+              metadata: { "openai-compat": { ...makeItemIdMetadata(textId) } }
             })
           }
 
           for (const toolCall of Object.values(activeToolCalls)) {
             const toolParams = toolCall.arguments.length > 0 ? toolCall.arguments : "{}"
-            const params = yield* Effect.try({
-              try: () => Tool.unsafeSecureJsonParse(toolParams),
-              catch: (cause) =>
-                AiError.make({
-                  module: "OpenAiLanguageModel",
-                  method: "makeStreamResponse",
-                  reason: new AiError.ToolParameterValidationError({
-                    toolName: toolCall.name,
-                    toolParams: {},
-                    description: `Failed to securely JSON parse tool parameters: ${cause}`
-                  })
-                })
-            })
+            const params = yield* parseToolCallParams(
+              config,
+              options,
+              toolCall.name,
+              toolParams,
+              toolCodecs,
+              "makeStreamResponse"
+            )
             parts.push({ type: "tool-params-end", id: toolCall.id })
             parts.push({
               type: "tool-call",
               id: toolCall.id,
               name: toolCall.name,
               params,
-              metadata: { openai: { ...makeItemIdMetadata(toolCall.id) } }
+              metadata: {
+                "openai-compat": {
+                  ...makeItemIdMetadata(toolCall.id),
+                  ...makeExtraContentMetadata(toolCall.extraContent)
+                }
+              }
             })
             hasToolCalls = true
           }
 
           const normalizedServiceTier = normalizeServiceTier(serviceTier)
+          const hasRefusal = refusal.length > 0
           parts.push({
             type: "finish",
-            reason: InternalUtilities.resolveFinishReason(finishReason, hasToolCalls),
+            reason: InternalUtilities.resolveFinishReason(finishReason, hasToolCalls, hasRefusal),
             usage: getUsage(usage),
             response: buildHttpResponseDetails(response),
-            ...(normalizedServiceTier !== undefined
-              ? { metadata: { openai: { serviceTier: normalizedServiceTier } } }
+            ...(normalizedServiceTier !== undefined || hasRefusal
+              ? {
+                metadata: {
+                  "openai-compat": {
+                    ...(normalizedServiceTier !== undefined ? { serviceTier: normalizedServiceTier } : undefined),
+                    ...(hasRefusal ? { refusal } : undefined)
+                  }
+                }
+              }
               : undefined)
           })
           return parts
         }
 
-        if (event.service_tier !== undefined) {
+        // Keep unknown events available to direct client consumers; this layer
+        // cannot translate provider-specific data into portable stream parts.
+        if (isUnknownChatCompletionEvent(event)) {
+          return parts
+        }
+
+        if (Predicate.isNotNullish(event.service_tier)) {
           serviceTier = event.service_tier
         }
         if (event.usage !== undefined && Predicate.isNotNull(event.usage)) {
@@ -1220,8 +1201,7 @@ const makeStreamResponse = Effect.fnUntraced(
             type: "response-metadata",
             id: event.id,
             modelId: event.model,
-            timestamp: DateTime.formatIso(DateTime.fromDateUnsafe(new Date(event.created * 1000))),
-            request: buildHttpRequestDetails(response.request)
+            timestamp: DateTime.formatIso(DateTime.fromDateUnsafe(new Date(event.created * 1000)))
           })
         }
 
@@ -1230,26 +1210,29 @@ const makeStreamResponse = Effect.fnUntraced(
           return parts
         }
 
-        const reasoningDelta = choice.delta?.reasoning ?? choice.delta?.reasoning_content
-        if (Predicate.isNotNullish(reasoningDelta) && reasoningDelta.length > 0) {
+        const reasoningField = Predicate.isNotNullish(choice.delta)
+          ? getResponseReasoningField(choice.delta)
+          : undefined
+        const reasoningDelta = reasoningField !== undefined ? choice.delta?.[reasoningField] : undefined
+        if (reasoningField !== undefined && Predicate.isNotNullish(reasoningDelta) && reasoningDelta.length > 0) {
           if (!reasoningStarted) {
             reasoningStarted = true
             parts.push({
               type: "reasoning-start",
               id: reasoningId,
-              metadata: { openai: { ...makeItemIdMetadata(reasoningId) } }
+              metadata: { "openai-compat": { ...makeItemIdMetadata(reasoningId), reasoningField } }
             })
           }
           parts.push({ type: "reasoning-delta", id: reasoningId, delta: reasoningDelta })
         }
 
-        if (choice.delta?.content !== undefined && Predicate.isNotNull(choice.delta.content)) {
+        if (Predicate.isNotNullish(choice.delta?.content) && choice.delta.content.length > 0) {
           if (reasoningStarted) {
             reasoningStarted = false
             parts.push({
               type: "reasoning-end",
               id: reasoningId,
-              metadata: { openai: { ...makeItemIdMetadata(reasoningId) } }
+              metadata: { "openai-compat": { ...makeItemIdMetadata(reasoningId) } }
             })
           }
 
@@ -1258,13 +1241,17 @@ const makeStreamResponse = Effect.fnUntraced(
             parts.push({
               type: "text-start",
               id: textId,
-              metadata: { openai: { ...makeItemIdMetadata(textId) } }
+              metadata: { "openai-compat": { ...makeItemIdMetadata(textId) } }
             })
           }
           parts.push({ type: "text-delta", id: textId, delta: choice.delta.content })
         }
 
-        if (choice.delta?.tool_calls !== undefined) {
+        if (Predicate.isNotNullish(choice.delta?.refusal)) {
+          refusal += choice.delta.refusal
+        }
+
+        if (Predicate.isNotNullish(choice.delta?.tool_calls)) {
           hasToolCalls = hasToolCalls || choice.delta.tool_calls.length > 0
           choice.delta.tool_calls.forEach((deltaTool, indexInChunk) => {
             const toolIndex = deltaTool.index ?? indexInChunk
@@ -1280,12 +1267,16 @@ const makeStreamResponse = Effect.fnUntraced(
               activeToolCalls[toolIndex] = {
                 id: toolId,
                 name: toolName,
-                arguments: argumentsDelta
+                arguments: argumentsDelta,
+                extraContent: deltaTool.extra_content ?? undefined
               }
               parts.push({ type: "tool-params-start", id: toolId, name: toolName })
             } else {
               activeToolCall.name = toolName
               activeToolCall.arguments = `${activeToolCall.arguments}${argumentsDelta}`
+              if (Predicate.isNotNullish(deltaTool.extra_content)) {
+                activeToolCall.extraContent = deltaTool.extra_content
+              }
             }
 
             if (argumentsDelta.length > 0) {
@@ -1300,7 +1291,8 @@ const makeStreamResponse = Effect.fnUntraced(
 
         return parts
       })),
-      Stream.flattenIterable
+      Stream.filter(Arr.isArrayNonEmpty),
+      Stream.flattenArray
     )
   }
 )
@@ -1314,7 +1306,7 @@ const annotateRequest = (
   request: CreateResponseRequestJson
 ): void => {
   addGenAIAnnotations(span, {
-    system: "openai",
+    provider: { name: "openai" },
     operation: { name: "chat" },
     request: {
       model: request.model as string,
@@ -1324,7 +1316,6 @@ const annotateRequest = (
     },
     openai: {
       request: {
-        responseFormat: request.response_format?.type,
         serviceTier: request.service_tier as string | undefined
       }
     }
@@ -1345,7 +1336,7 @@ const annotateResponse = (span: Span, response: CreateResponse200): void => {
     },
     openai: {
       response: {
-        serviceTier: response.service_tier as string | undefined
+        serviceTier: response.service_tier
       }
     }
   })
@@ -1361,7 +1352,7 @@ const annotateStreamResponse = (span: Span, part: Response.StreamPartEncoded) =>
     })
   }
   if (part.type === "finish") {
-    const serviceTier = (part.metadata as any)?.openai?.serviceTier as string | undefined
+    const serviceTier = (part.metadata as any)?.["openai-compat"]?.serviceTier as string | undefined
     addGenAIAnnotations(span, {
       response: {
         finishReasons: [part.reason]
@@ -1392,17 +1383,103 @@ const unsupportedSchemaError = (error: unknown, method: string): AiError.AiError
     })
   })
 
+const tryCodecTransform = <S extends Schema.Constraint>(schema: S, method: string) =>
+  Effect.try({
+    try: () => toCodecOpenAI(schema),
+    catch: (error) => unsupportedSchemaError(error, method)
+  })
+
 const tryJsonSchema = <S extends Schema.Constraint>(schema: S, method: string) =>
   Effect.try({
     try: () => Tool.getJsonSchemaFromSchema(schema, { transformer: toCodecOpenAI }),
     catch: (error) => unsupportedSchemaError(error, method)
   })
 
-const tryToolJsonSchema = <T extends Tool.Any>(tool: T, method: string) =>
-  Effect.try({
-    try: () => Tool.getJsonSchema(tool, { transformer: toCodecOpenAI }),
-    catch: (error) => unsupportedSchemaError(error, method)
-  })
+const toolParametersError = (tool: Tool.Any, error: unknown, method: string): AiError.AiError =>
+  unsupportedSchemaError(
+    `Tool "${tool.name}" parameters: ${error instanceof Error ? error.message : String(error)}. ` +
+      "For a tool without parameters, omit `parameters` or use `Tool.EmptyParams`",
+    method
+  )
+
+const getToolStrictMode = (tool: Tool.Any, config: typeof Config.Service): boolean =>
+  Tool.getStrictMode(tool) ?? config.strictJsonSchema ?? true
+
+type ToolCodec = ReturnType<typeof toCodecOpenAI>["codec"]
+type ToolCodecs = ReadonlyMap<Tool.Any, ToolCodec>
+
+// With deferred validation, return arguments that cannot be parsed as raw text
+// for the caller to handle.
+const parseToolCallParams = Effect.fnUntraced(function*(
+  config: typeof Config.Service,
+  options: LanguageModel.ProviderOptions,
+  toolName: string,
+  text: string,
+  toolCodecs: ToolCodecs,
+  method: string
+): Effect.fn.Return<unknown, AiError.AiError> {
+  let toolParams: unknown
+  // @effect-diagnostics-next-line tryCatchInEffectGen:off
+  try {
+    toolParams = Tool.unsafeSecureJsonParse(text)
+  } catch (cause) {
+    if (options.toolCallValidation === "deferred") {
+      return text
+    }
+    return yield* AiError.make({
+      module: "OpenAiLanguageModel",
+      method,
+      reason: new AiError.ToolParameterValidationError({
+        toolName,
+        description: `Failed to securely JSON parse tool parameters: ${cause}`
+      })
+    })
+  }
+  return yield* transformToolCallParams(config, options, toolName, toolParams, toolCodecs)
+})
+
+const transformToolCallParams = Effect.fnUntraced(function*(
+  config: typeof Config.Service,
+  options: LanguageModel.ProviderOptions,
+  toolName: string,
+  toolParams: unknown,
+  toolCodecs: ToolCodecs
+): Effect.fn.Return<unknown, AiError.AiError> {
+  const tool = options.tools.find((tool) => tool.name === toolName)
+
+  if (Predicate.isUndefined(tool)) {
+    if (options.toolCallValidation === "deferred") {
+      return toolParams
+    }
+    return yield* AiError.make({
+      module: "OpenAiLanguageModel",
+      method: "makeResponse",
+      reason: new AiError.ToolNotFoundError({
+        toolName,
+        availableTools: options.tools.map((tool) => tool.name)
+      })
+    })
+  }
+
+  if (!getToolStrictMode(tool, config) || (Tool.isDynamic(tool) && tool.jsonSchema !== undefined)) {
+    return toolParams
+  }
+
+  const codec = toolCodecs.get(tool) ?? (yield* tryCodecTransform(tool.parametersSchema, "makeResponse")).codec
+
+  // Normalize valid parameters; leave invalid ones for Toolkit.
+  return yield* (
+    Schema.decodeEffect(codec)(toolParams) as Effect.Effect<unknown, Schema.SchemaError>
+  ).pipe(
+    Effect.flatMap((decoded) =>
+      Schema.encodeUnknownEffect(Schema.toCodecJson(tool.parametersSchema))(decoded) as Effect.Effect<
+        unknown,
+        Schema.SchemaError
+      >
+    ),
+    Effect.orElseSucceed(() => toolParams)
+  )
+})
 
 const prepareTools = Effect.fnUntraced(function*<Tools extends ReadonlyArray<Tool.Any>>({
   config,
@@ -1415,10 +1492,13 @@ const prepareTools = Effect.fnUntraced(function*<Tools extends ReadonlyArray<Too
 }): Effect.fn.Return<{
   readonly tools: ReadonlyArray<OpenAiClientTool> | undefined
   readonly toolChoice: OpenAiToolChoice | undefined
+  readonly toolCodecs: ToolCodecs
 }, AiError.AiError> {
+  const toolCodecs = new Map<Tool.Any, ToolCodec>()
+
   // Return immediately if no tools are in the toolkit
   if (options.tools.length === 0) {
-    return { tools: undefined, toolChoice: undefined }
+    return { tools: undefined, toolChoice: undefined, toolCodecs }
   }
 
   const tools: Array<OpenAiClientTool> = []
@@ -1438,8 +1518,21 @@ const prepareTools = Effect.fnUntraced(function*<Tools extends ReadonlyArray<Too
   // Convert the tools in the toolkit to the provider-defined format
   for (const tool of allowedTools) {
     if (Tool.isUserDefined(tool) || Tool.isDynamic(tool)) {
-      const strict = Tool.getStrictMode(tool) ?? config.strictJsonSchema ?? true
-      const parameters = yield* tryToolJsonSchema(tool, "prepareTools")
+      const strict = getToolStrictMode(tool, config)
+      let parameters: ReturnType<typeof Tool.getJsonSchema>
+      if (Tool.isDynamic(tool) && tool.jsonSchema !== undefined) {
+        parameters = tool.jsonSchema
+      } else {
+        const prepared = yield* Effect.try({
+          try: () => (strict ? toCodecOpenAI : LanguageModel.defaultCodecTransformer)(tool.parametersSchema),
+          catch: (error) => toolParametersError(tool, error, "prepareTools")
+        })
+        parameters = prepared.jsonSchema
+        if (strict) {
+          // Reused to normalize this tool's calls in the response.
+          toolCodecs.set(tool, prepared.codec)
+        }
+      }
       tools.push({
         type: "function",
         name: tool.name,
@@ -1474,11 +1567,13 @@ const prepareTools = Effect.fnUntraced(function*<Tools extends ReadonlyArray<Too
     }
   }
 
-  return { tools, toolChoice }
+  return { tools, toolChoice, toolCodecs }
 })
 
-const toChatCompletionsRequest = (payload: CreateResponse): CreateResponseRequestJson => {
-  const messages = toChatMessages(payload.input)
+const toChatCompletionsRequest = (
+  payload: CreateResponse,
+  messages: ReadonlyArray<ChatCompletionRequestMessage>
+): CreateResponseRequestJson => {
   const responseFormat = toChatResponseFormat(payload.text?.format)
   const tools = payload.tools !== undefined
     ? payload.tools.map(toChatTool).filter((tool): tool is NonNullable<ReturnType<typeof toChatTool>> =>
@@ -1640,96 +1735,15 @@ const toChatTool = (
   return undefined
 }
 
-const toChatMessages = (
-  input: CreateResponse["input"]
-): Array<CreateResponseRequestJson["messages"][number]> => {
-  if (Predicate.isUndefined(input)) {
-    return []
-  }
-
-  if (typeof input === "string") {
-    return [{ role: "user", content: input }]
-  }
-
-  const messages: Array<CreateResponseRequestJson["messages"][number]> = []
-
-  for (const item of input) {
-    messages.push(...toChatMessagesFromItem(item))
-  }
-
-  return messages
-}
-
-const toChatMessagesFromItem = (
-  item: InputItem
-): Array<CreateResponseRequestJson["messages"][number]> => {
-  if (Predicate.hasProperty(item, "type") && item.type === "message") {
-    return [{
-      role: item.role,
-      content: toAssistantChatMessageContent(item.content)
-    }]
-  }
-
-  if (Predicate.hasProperty(item, "role")) {
-    return [{
-      role: item.role,
-      content: toChatMessageContent(item.content)
-    }]
-  }
-
-  switch (item.type) {
-    case "function_call": {
-      return [{
-        role: "assistant",
-        content: null,
-        tool_calls: [{
-          id: item.call_id,
-          type: "function",
-          function: {
-            name: item.name,
-            arguments: item.arguments
-          }
-        }]
-      }]
-    }
-
-    case "function_call_output": {
-      return [{
-        role: "tool",
-        tool_call_id: item.call_id,
-        content: stringifyJson(item.output)
-      }]
-    }
-
-    default: {
-      return []
-    }
-  }
-}
-
-const toAssistantChatMessageContent = (
-  content: ReadonlyArray<{
-    readonly type: string
-    readonly [x: string]: unknown
-  }>
-): string => {
-  let text = ""
-  for (const part of content) {
-    if (part.type === "output_text" && typeof part.text === "string") {
-      text += part.text
-    }
-    if (part.type === "refusal" && typeof part.refusal === "string") {
-      text += part.refusal
-    }
-  }
-  return text
-}
-
 const toChatMessageContent = (
   content: string | ReadonlyArray<InputContent>
 ): string | ReadonlyArray<ChatCompletionContentPart> => {
   if (typeof content === "string") {
     return content
+  }
+
+  if (content.length === 1 && content[0].type === "input_text") {
+    return content[0].text
   }
 
   const parts: Array<ChatCompletionContentPart> = []
@@ -1759,13 +1773,14 @@ const toChatMessageContent = (
         break
       }
       case "input_file": {
-        if (part.file_url !== undefined) {
-          parts.push({ type: "text", text: part.file_url })
-        } else if (part.file_data !== undefined) {
-          parts.push({ type: "text", text: part.file_data })
-        } else if (part.file_id !== undefined) {
-          parts.push({ type: "text", text: `openai://file/${part.file_id}` })
-        }
+        parts.push({
+          type: "file",
+          file: {
+            ...(part.filename !== undefined ? { filename: part.filename } : undefined),
+            ...(part.file_data !== undefined ? { file_data: part.file_data } : undefined),
+            ...(Predicate.isNotNullish(part.file_id) ? { file_id: part.file_id } : undefined)
+          }
+        })
         break
       }
     }
@@ -1782,11 +1797,6 @@ const toChatMessageContent = (
   return parts
 }
 
-const stringifyJson = (value: unknown): string =>
-  typeof value === "string"
-    ? value
-    : JSON.stringify(value)
-
 // =============================================================================
 // Utilities
 // =============================================================================
@@ -1794,26 +1804,33 @@ const stringifyJson = (value: unknown): string =>
 const isFileId = (data: string, config: typeof Config.Service): boolean =>
   config.fileIdPrefixes != null && config.fileIdPrefixes.some((prefix) => data.startsWith(prefix))
 
-const getItemId = (
-  part:
-    | Prompt.TextPart
-    | Prompt.ReasoningPart
-    | Prompt.ToolCallPart
-    | Prompt.ToolResultPart
-): string | null => part.options.openai?.itemId ?? null
-const getStatus = (
-  part:
-    | Prompt.TextPart
-    | Prompt.ToolCallPart
-    | Prompt.ToolResultPart
-): MessageStatus | null => part.options.openai?.status ?? null
-const getEncryptedContent = (
-  part: Prompt.ReasoningPart
-): string | null => part.options.openai?.encryptedContent ?? null
+const getExtraContent = (
+  part: Prompt.ToolCallPart
+): Schema.JsonObject | null => part.options["openai-compat"]?.extraContent ?? null
 
-const getImageDetail = (part: Prompt.FilePart): ImageDetail => part.options.openai?.imageDetail ?? "auto"
+/**
+ * The chat message field carrying reasoning text. Providers differ: DeepSeek,
+ * Kimi and GLM use `reasoning_content`, while Groq uses `reasoning` and
+ * rejects `reasoning_content` on request messages.
+ */
+type ReasoningField = "reasoning" | "reasoning_content"
+
+const getResponseReasoningField = (message: {
+  readonly reasoning?: string | null | undefined
+  readonly reasoning_content?: string | null | undefined
+}): ReasoningField | undefined =>
+  Predicate.isNotNullish(message.reasoning)
+    ? "reasoning"
+    : Predicate.isNotNullish(message.reasoning_content)
+    ? "reasoning_content"
+    : undefined
+
+const getImageDetail = (part: Prompt.FilePart): ImageDetail => part.options["openai-compat"]?.imageDetail ?? "auto"
 
 const makeItemIdMetadata = (itemId: string | undefined) => itemId !== undefined ? { itemId } : undefined
+
+const makeExtraContentMetadata = (extraContent: Schema.JsonObject | undefined) =>
+  extraContent !== undefined ? { extraContent } : undefined
 
 const normalizeServiceTier = (
   serviceTier: string | undefined
@@ -1851,54 +1868,6 @@ const prepareResponseFormat = Effect.fnUntraced(function*({ config, options }: {
   return { type: "text" }
 })
 
-interface ModelCapabilities {
-  readonly isReasoningModel: boolean
-  readonly systemMessageMode: "remove" | "system" | "developer"
-  readonly supportsFlexProcessing: boolean
-  readonly supportsPriorityProcessing: boolean
-  /**
-   * Allow temperature, topP, logProbs when reasoningEffort is none.
-   */
-  readonly supportsNonReasoningParameters: boolean
-}
-
-const getModelCapabilities = (modelId: string): ModelCapabilities => {
-  const supportsFlexProcessing = modelId.startsWith("o3") ||
-    modelId.startsWith("o4-mini") ||
-    (modelId.startsWith("gpt-5") && !modelId.startsWith("gpt-5-chat"))
-
-  const supportsPriorityProcessing = modelId.startsWith("gpt-4") ||
-    modelId.startsWith("gpt-5-mini") ||
-    (modelId.startsWith("gpt-5") &&
-      !modelId.startsWith("gpt-5-nano") &&
-      !modelId.startsWith("gpt-5-chat")) ||
-    modelId.startsWith("o3") ||
-    modelId.startsWith("o4-mini")
-
-  // Use allowlist approach: only known reasoning models should use 'developer' role
-  // This prevents issues with fine-tuned models, third-party models, and custom models
-  const isReasoningModel = modelId.startsWith("o1") ||
-    modelId.startsWith("o3") ||
-    modelId.startsWith("o4-mini") ||
-    modelId.startsWith("codex-mini") ||
-    modelId.startsWith("computer-use-preview") ||
-    (modelId.startsWith("gpt-5") && !modelId.startsWith("gpt-5-chat"))
-
-  // https://platform.openai.com/docs/guides/latest-model#gpt-5-1-parameter-compatibility
-  // GPT-5.1 and GPT-5.2 support temperature, topP, logProbs when reasoningEffort is none
-  const supportsNonReasoningParameters = modelId.startsWith("gpt-5.1") || modelId.startsWith("gpt-5.2")
-
-  const systemMessageMode = isReasoningModel ? "developer" : "system"
-
-  return {
-    supportsFlexProcessing,
-    supportsPriorityProcessing,
-    isReasoningModel,
-    systemMessageMode,
-    supportsNonReasoningParameters
-  }
-}
-
 const getUsage = (usage: CreateResponse200["usage"]): Response.Usage => {
   if (Predicate.isNullish(usage)) {
     return {
@@ -1918,15 +1887,19 @@ const getUsage = (usage: CreateResponse200["usage"]): Response.Usage => {
 
   const inputTokens = usage.prompt_tokens
   const outputTokens = usage.completion_tokens
-  const cachedTokens = getUsageDetailNumber(usage.prompt_tokens_details, "cached_tokens") ?? 0
+  const promptDetails = usage.prompt_tokens_details
+  const cachedTokens = getUsageDetailNumber(promptDetails, "cached_tokens") ?? 0
+  const cacheWriteTokens = getUsageDetailNumber(promptDetails, "cache_write_tokens") ??
+    getUsageDetailNumber(promptDetails, "cache_creation_tokens") ??
+    getUsageDetailNumber(promptDetails, "cached_creation_tokens")
   const reasoningTokens = getUsageDetailNumber(usage.completion_tokens_details, "reasoning_tokens") ?? 0
 
   return {
     inputTokens: {
-      uncached: inputTokens - cachedTokens,
+      uncached: inputTokens - cachedTokens - (cacheWriteTokens ?? 0),
       total: inputTokens,
       cacheRead: cachedTokens,
-      cacheWrite: undefined
+      cacheWrite: cacheWriteTokens
     },
     outputTokens: {
       total: outputTokens,

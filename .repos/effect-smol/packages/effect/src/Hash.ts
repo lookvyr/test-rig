@@ -7,11 +7,23 @@
  * reference-based hashes, plus functions for combining and optimizing numeric
  * hash values.
  *
+ * @stability stable
  * @since 2.0.0
  */
 import { dual } from "./Function.ts"
-import { byReferenceInstances, getAllObjectKeys } from "./internal/equal.ts"
-import { hasProperty } from "./Predicate.ts"
+import {
+  addBackEdge,
+  backEdges,
+  byReferenceInstances,
+  combine as combineDataFirst,
+  getAllObjectKeys,
+  hashCache,
+  mix,
+  objectKind,
+  opaqueKey,
+  toBytes
+} from "./internal/equal.ts"
+import { hasProperty } from "./internal/predicate.ts"
 
 /**
  * Defines the unique identifier used to identify objects that implement the Hash interface.
@@ -25,10 +37,11 @@ import { hasProperty } from "./Predicate.ts"
  * @see {@link isHash} for checking whether a value implements `Hash`
  * @see {@link hash} for computing hash values
  *
+ * @stability stable
  * @category symbols
  * @since 2.0.0
  */
-export const symbol = "~effect/interfaces/Hash"
+export const symbol = "~effect/Hash"
 
 /**
  * A type that represents an object that can be hashed.
@@ -44,7 +57,7 @@ export const symbol = "~effect/interfaces/Hash"
  *
  * **Example** (Implementing Hash)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Hash } from "effect"
  *
  * class MyClass implements Hash.Hash {
@@ -55,10 +68,10 @@ export const symbol = "~effect/interfaces/Hash"
  *   }
  * }
  *
- * const instance = new MyClass(42)
- * console.log(instance[Hash.symbol]()) // hash value of 42
+ * new MyClass(42)[Hash.symbol]() // => 42
  * ```
  *
+ * @stability stable
  * @category models
  * @since 2.0.0
  */
@@ -79,6 +92,11 @@ export interface Hash {
  * This function can hash primitives (numbers, strings, booleans, etc.) as well as
  * objects, arrays, and other complex data structures. It automatically handles
  * different types and provides a consistent hash value for equivalent inputs.
+ * Functions, DOM nodes, DOM ranges, `Headers`, `FormData`, and iterators
+ * (generators, built-in iterators, and anything else inheriting from
+ * `Iterator.prototype` or `AsyncIterator.prototype`) without a `Hash`
+ * implementation hash by reference; `URLSearchParams` hash by their string
+ * serialization.
  *
  * **Gotchas**
  *
@@ -88,22 +106,21 @@ export interface Hash {
  * objects, implement a custom `Hash` interface that hashes the object reference
  * rather than its content.
  *
+ * Values from another realm (an iframe or a `node:vm` context) are not
+ * supported: built-in types are recognised through this realm's constructors
+ * and prototypes.
+ *
  * **Example** (Hashing different values)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Hash } from "effect"
  *
- * // Hash primitive values
- * console.log(Hash.hash(42)) // numeric hash
- * console.log(Hash.hash("hello")) // string hash
- * console.log(Hash.hash(true)) // boolean hash
- *
- * // Hash objects and arrays
- * console.log(Hash.hash({ name: "John", age: 30 }))
- * console.log(Hash.hash([1, 2, 3]))
- * console.log(Hash.hash({ id: "user-1", roles: ["admin", "editor"] }))
+ * Hash.hash(42) === Hash.hash(42) // => true
+ * Hash.hash("hello") === Hash.hash("hello") // => true
+ * Hash.hash([1, 2, 3]) === Hash.hash([1, 2, 3]) // => true
  * ```
  *
+ * @stability stable
  * @category hashing
  * @since 2.0.0
  */
@@ -113,52 +130,66 @@ export const hash: <A>(self: A) => number = <A>(self: A) => {
       return number(self)
     case "bigint":
       return string(self.toString(10))
-    case "boolean":
-      return string(String(self))
-    case "symbol":
-      return string(String(self))
     case "string":
       return string(self)
-    case "undefined":
-      return string("undefined")
     case "function":
     case "object": {
       if (self === null) {
-        return string("null")
-      } else if (self instanceof Date) {
-        return string(self.toISOString())
-      } else if (self instanceof RegExp) {
-        return string(self.toString())
+        break
+      }
+      const kind = objectKind(self)
+      if (kind === 1) {
+        if (Number.isNaN((self as any as Date).getTime())) {
+          return string("Invalid Date")
+        }
+        return string((self as any as Date).toISOString())
+      } else if (kind === 2) {
+        return string((self as any as RegExp).toString())
       } else {
         if (byReferenceInstances.has(self)) {
           return random(self)
         }
-        if (hashCache.has(self)) {
-          return hashCache.get(self)!
+        const cached = hashCache.get(self)
+        if (cached !== undefined) {
+          return cached
         }
-        const h = withVisitedTracking(self, () => {
+        if (visitedObjects.has(self)) {
+          addBackEdge()
+          return string("[Circular]")
+        }
+        visitedObjects.add(self)
+        const seen = backEdges
+        let h: number
+        try {
           if (isHash(self)) {
-            return self[symbol]()
+            h = (self as Hash)[symbol]()
           } else if (typeof self === "function") {
-            return random(self)
-          } else if (Array.isArray(self) || ArrayBuffer.isView(self)) {
-            return array(self as any)
-          } else if (self instanceof Map) {
-            return hashMap(self)
-          } else if (self instanceof Set) {
-            return hashSet(self)
+            h = random(self)
+          } else if (kind >= 7) {
+            const bytes = toBytes(self as any, kind)
+            h = bytes === undefined ? random(self) : hashIndexed(bytes)
+          } else if (kind >= 5) {
+            h = hashIndexed(self as any)
+          } else if (kind === 3) {
+            h = hashUnordered(mapSeed, self as any as Map<unknown, unknown>, hashMapEntry)
+          } else if (kind === 4) {
+            h = hashUnordered(setSeed, self as any as Set<unknown>, hashSetElement)
+          } else {
+            const key = opaqueKey(self)
+            h = typeof key === "string" ? string(key) : key ? random(self) : structure(self)
           }
-          return structure(self)
-        })
-        hashCache.set(self, h)
+        } finally {
+          visitedObjects.delete(self)
+        }
+        // Hashes containing a back-edge depend on the entry point.
+        if (seen === backEdges) {
+          hashCache.set(self, h)
+        }
         return h
       }
     }
-    default:
-      throw new Error(
-        `BUG: unhandled typeof ${typeof self} - please report an issue at https://github.com/Effect-TS/effect/issues`
-      )
   }
+  return optimize(mix(string(String(self))))
 }
 
 /**
@@ -176,27 +207,27 @@ export const hash: <A>(self: A) => number = <A>(self: A) => {
  *
  * **Example** (Hashing objects by reference)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Hash } from "effect"
  *
  * const obj1 = { a: 1 }
  * const obj2 = { a: 1 }
  *
- * // Same object always returns the same hash
- * console.log(Hash.random(obj1) === Hash.random(obj1)) // true
+ * Hash.random(obj1) === Hash.random(obj1) // => true
  *
- * // Different objects get different hashes
- * console.log(Hash.random(obj1) === Hash.random(obj2)) // false
+ * typeof Hash.random(obj2) // => "number"
  * ```
  *
+ * @stability stable
  * @category hashing
  * @since 2.0.0
  */
 export const random: <A extends object>(self: A) => number = (self) => {
-  if (!randomHashCache.has(self)) {
-    randomHashCache.set(self, number(Math.floor(Math.random() * Number.MAX_SAFE_INTEGER)))
+  let h = randomHashCache.get(self)
+  if (h === undefined) {
+    randomHashCache.set(self, h = optimize((Math.random() * 0x100000000) | 0))
   }
-  return randomHashCache.get(self)!
+  return h
 }
 
 /**
@@ -209,35 +240,31 @@ export const random: <A extends object>(self: A) => number = (self) => {
  *
  * **Details**
  *
- * Supports both direct and pipeable usage. The implementation combines two
- * hash values with `(self * 53) ^ b`.
+ * Supports direct and pipeable usage. Argument order affects the result.
  *
  * **Example** (Combining hash values)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Hash, pipe } from "effect"
- *
- * // Can also be used with pipe
  *
  * const hash1 = Hash.hash("hello")
  * const hash2 = Hash.hash("world")
  *
- * // Combine two hash values
  * const combined = Hash.combine(hash2)(hash1)
- * console.log(combined)
- * const result = pipe(hash1, Hash.combine(hash2))
+ * combined === pipe(hash1, Hash.combine(hash2)) // => true
  * ```
  *
  * @see {@link hash} for computing hash values from arbitrary inputs
  * @see {@link structureKeys} for hashing selected object fields without manual combination
  *
+ * @stability stable
  * @category hashing
  * @since 2.0.0
  */
 export const combine: {
   (b: number): (self: number) => number
   (self: number, b: number): number
-} = dual(2, (self: number, b: number): number => (self * 53) ^ b)
+} = dual(2, combineDataFirst)
 
 /**
  * Applies bit manipulation techniques to optimize a hash value.
@@ -253,17 +280,13 @@ export const combine: {
  *
  * **Example** (Optimizing a hash value)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Hash } from "effect"
  *
- * const rawHash = 1234567890
- * const optimizedHash = Hash.optimize(rawHash)
- * console.log(optimizedHash) // optimized hash value
- *
- * // Often used internally by other hash functions
- * const stringHash = Hash.optimize(Hash.string("hello"))
+ * Hash.optimize(1234567890) // => 160826066
  * ```
  *
+ * @stability stable
  * @category hashing
  * @since 2.0.0
  */
@@ -278,12 +301,13 @@ export const optimize = (n: number): number => (n & 0xbfffffff) | ((n >>> 1) & 0
  *
  * **Details**
  *
- * This function determines whether a given value has the Hash symbol property,
- * indicating that it can provide its own hash value implementation.
+ * This function determines whether a given value has a function under the Hash
+ * symbol, indicating that it can provide its own hash value implementation.
+ * Data that merely carries the key, such as parsed JSON, is hashed as data.
  *
  * **Example** (Checking for Hash support)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Hash } from "effect"
  *
  * class MyHashable implements Hash.Hash {
@@ -292,16 +316,18 @@ export const optimize = (n: number): number => (n & 0xbfffffff) | ((n >>> 1) & 0
  *   }
  * }
  *
- * const obj = new MyHashable()
- * console.log(Hash.isHash(obj)) // true
- * console.log(Hash.isHash({})) // false
- * console.log(Hash.isHash("string")) // false
+ * Hash.isHash(new MyHashable()) // => true
+ * Hash.isHash({}) // => false
+ * Hash.isHash("string") // => false
  * ```
  *
+ * @stability stable
  * @category guards
  * @since 2.0.0
  */
-export const isHash = (u: unknown): u is Hash => hasProperty(u, symbol)
+export const isHash = (u: unknown): u is Hash => hasProperty(u, symbol) && typeof u[symbol] === "function"
+
+const float64 = new DataView(new ArrayBuffer(8))
 
 /**
  * Computes a hash value for a number.
@@ -312,45 +338,32 @@ export const isHash = (u: unknown): u is Hash => hasProperty(u, symbol)
  *
  * **Details**
  *
- * This function creates a hash value for numeric inputs, handling special cases
- * like NaN, Infinity, and -Infinity with distinct hash values. It uses bitwise operations to ensure good distribution
- * of hash values across different numeric inputs.
+ * Int32 values hash to themselves. Other numbers hash from their IEEE-754 bits,
+ * with a canonical representation for `NaN`.
  *
  * **Example** (Hashing numbers)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Hash } from "effect"
  *
- * console.log(Hash.number(42)) // hash of 42
- * console.log(Hash.number(3.14)) // hash of 3.14
- * console.log(Hash.number(NaN)) // hash of "NaN"
- * console.log(Hash.number(Infinity)) // 0 (special case)
- *
- * // Same numbers produce the same hash
- * console.log(Hash.number(100) === Hash.number(100)) // true
+ * Number.isInteger(Hash.number(42)) // => true
+ * Number.isInteger(Hash.number(3.14)) // => true
+ * Hash.number(NaN) === Hash.number(NaN) // => true
+ * Hash.number(Infinity) === Hash.number(Infinity) // => true
+ * Hash.number(100) === Hash.number(100) // => true
  * ```
  *
+ * @stability stable
  * @category hashing
  * @since 2.0.0
  */
 export const number = (n: number) => {
-  if (n !== n) {
-    return string("NaN")
+  const h = n | 0
+  if (h === n) {
+    return optimize(h)
   }
-  if (n === Infinity) {
-    return string("Infinity")
-  }
-  if (n === -Infinity) {
-    return string("-Infinity")
-  }
-  let h = n | 0
-  if (h !== n) {
-    h ^= n * 0xffffffff
-  }
-  while (n > 0xffffffff) {
-    h ^= n /= 0xffffffff
-  }
-  return optimize(h)
+  float64.setFloat64(0, n !== n ? NaN : n)
+  return optimize(combineDataFirst(float64.getInt32(0), float64.getInt32(4)))
 }
 
 /**
@@ -369,17 +382,16 @@ export const number = (n: number) => {
  *
  * **Example** (Hashing strings)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Hash } from "effect"
  *
- * console.log(Hash.string("hello")) // hash of "hello"
- * console.log(Hash.string("world")) // hash of "world"
- * console.log(Hash.string("")) // hash of empty string
- *
- * // Same strings produce the same hash
- * console.log(Hash.string("test") === Hash.string("test")) // true
+ * Hash.string("hello") // => 181380007
+ * Hash.string("world") // => 164394279
+ * Hash.string("") // => 5381
+ * Hash.string("test") === Hash.string("test") // => true
  * ```
  *
+ * @stability stable
  * @category hashing
  * @since 2.0.0
  */
@@ -406,34 +418,28 @@ export const string = (str: string) => {
  *
  * **Example** (Hashing selected object keys)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Hash } from "effect"
  *
  * const person = { name: "John", age: 30, city: "New York" }
  *
- * // Hash only specific keys
  * const hash1 = Hash.structureKeys(person, ["name", "age"])
  * const hash2 = Hash.structureKeys(person, ["name", "city"])
  *
- * console.log(hash1) // hash based on name and age
- * console.log(hash2) // hash based on name and city
+ * hash1 // => -731887653
+ * hash2 // => 148523102
  *
- * // Same keys produce the same hash
  * const person2 = { name: "John", age: 30, city: "Boston" }
  * const hash3 = Hash.structureKeys(person2, ["name", "age"])
- * console.log(hash1 === hash3) // true
+ * hash1 === hash3 // => true
  * ```
  *
+ * @stability stable
  * @category hashing
  * @since 2.0.0
  */
-export const structureKeys = (o: object, keys: Iterable<PropertyKey>) => {
-  let h = 12289
-  for (const key of keys) {
-    h ^= combine(hash(key), hash((o as any)[key]))
-  }
-  return optimize(h)
-}
+export const structureKeys = (o: object, keys: Iterable<PropertyKey>) =>
+  hashUnordered(12289, keys, (key) => combineDataFirst(hash(key), hash((o as any)[key])))
 
 /**
  * Computes a structural hash for an object using Effect's object key collection.
@@ -449,27 +455,26 @@ export const structureKeys = (o: object, keys: Iterable<PropertyKey>) => {
  *
  * **Example** (Hashing object structures)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Hash } from "effect"
  *
  * const obj1 = { name: "John", age: 30 }
  * const obj2 = { name: "Jane", age: 25 }
  * const obj3 = { name: "John", age: 30 }
  *
- * console.log(Hash.structure(obj1)) // hash of obj1
- * console.log(Hash.structure(obj2)) // different hash
- * console.log(Hash.structure(obj3)) // same as obj1
- *
- * // Objects with same properties produce same hash
- * console.log(Hash.structure(obj1) === Hash.structure(obj3)) // true
+ * Hash.structure(obj1) // => -731887653
+ * Hash.structure(obj2) // => -222100417
+ * Hash.structure(obj3) // => -731887653
+ * Hash.structure(obj1) === Hash.structure(obj3) // => true
  * ```
  *
+ * @stability stable
  * @category hashing
  * @since 2.0.0
  */
 export const structure = <A extends object>(o: A) => structureKeys(o, getAllObjectKeys(o))
 
-const iterableWith = (seed: number, f: (el: any) => number) => (iter: Iterable<any>) => {
+const hashUnordered = <A>(seed: number, iter: Iterable<A>, f: (el: A) => number): number => {
   let h = seed
   for (const element of iter) {
     h ^= f(element)
@@ -486,54 +491,52 @@ const iterableWith = (seed: number, f: (el: any) => number) => (iter: Iterable<a
  *
  * **Details**
  *
- * The implementation folds element hashes from the seed `6151` with XOR and
- * then optimizes the final hash.
+ * Folds element hashes with {@link combine}, so order and length affect the
+ * result.
  *
  * **Gotchas**
  *
- * A hash is not an equality proof. Because this implementation uses XOR,
- * reordered inputs can produce the same hash.
+ * A hash is not an equality proof. Distinct inputs can still share a hash.
  *
  * **Example** (Hashing arrays)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Hash } from "effect"
  *
  * const arr1 = [1, 2, 3]
  * const arr2 = [1, 2, 3]
  * const arr3 = [3, 2, 1]
  *
- * console.log(Hash.array(arr1)) // hash of [1, 2, 3]
- * console.log(Hash.array(arr2)) // same hash as arr1
- * console.log(Hash.array(arr3)) // may match reordered inputs
- *
- * console.log(Hash.array(arr1) === Hash.array(arr2)) // true
- * console.log(Hash.array(arr1) === Hash.array(arr3)) // true
+ * Hash.array(arr1) === Hash.array(arr2) // => true
+ * Hash.array(arr1) === Hash.array(arr3) // => false
  * ```
  *
  * @see {@link hash} for the general-purpose hash dispatcher
  *
+ * @stability stable
  * @category hashing
  * @since 2.0.0
  */
-export const array: <A>(arr: Iterable<A>) => number = iterableWith(6151, hash)
+export const array = <A>(arr: Iterable<A>): number => {
+  let h = 6151
+  for (const element of arr) {
+    h = combineDataFirst(h, hash(element))
+  }
+  return optimize(h)
+}
 
-const hashMap: <K, V>(map: Iterable<readonly [K, V]>) => number = iterableWith(
-  string("Map"),
-  ([k, v]) => combine(hash(k), hash(v))
-)
-const hashSet: <A>(set: Iterable<A>) => number = iterableWith(string("Set"), hash)
+const hashIndexed = (arr: ArrayLike<unknown>): number => {
+  let h = 6151
+  for (let i = 0; i < arr.length; i++) {
+    h = combineDataFirst(h, hash(arr[i]))
+  }
+  return optimize(h)
+}
+
+const mapSeed = string("Map")
+const setSeed = string("Set")
+const hashMapEntry = ([k, v]: [unknown, unknown]) => combineDataFirst(hash(k), hash(v))
+const hashSetElement = (element: unknown) => combineDataFirst(setSeed, hash(element))
 
 const randomHashCache = new WeakMap<any, number>()
-const hashCache = new WeakMap<any, number>()
 const visitedObjects = new WeakSet<object>()
-
-function withVisitedTracking<T>(obj: object, fn: () => T): T {
-  if (visitedObjects.has(obj)) {
-    return string("[Circular]") as T
-  }
-  visitedObjects.add(obj)
-  const result = fn()
-  visitedObjects.delete(obj)
-  return result
-}

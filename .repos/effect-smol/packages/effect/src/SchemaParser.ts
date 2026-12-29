@@ -8,49 +8,21 @@
  * synchronous functions that throw. It also contains the lower-level runner that
  * walks a schema AST and reports schema failures as `SchemaIssue.Issue` values.
  *
+ * @stability stable
  * @since 4.0.0
  */
-import * as Arr from "./Array.ts"
 import * as Cause from "./Cause.ts"
 import * as Effect from "./Effect.ts"
 import * as Exit from "./Exit.ts"
-import { memoize } from "./Function.ts"
+import { effectIsExit } from "./internal/effect.ts"
 import * as InternalSchemaCause from "./internal/schema/cause.ts"
+import * as CompilerRegistry from "./internal/schema/compilerRegistry.ts"
+import * as InternalParser from "./internal/schema/parser.ts"
 import * as Option from "./Option.ts"
-import * as Predicate from "./Predicate.ts"
 import * as Result from "./Result.ts"
 import type * as Schema from "./Schema.ts"
 import * as SchemaAST from "./SchemaAST.ts"
 import * as SchemaIssue from "./SchemaIssue.ts"
-
-// Converts a type-side AST into its constructor form by recursively restoring
-// constructor encodings for nested classes and fields with constructor defaults.
-const toConstructorAST = memoize((ast: SchemaAST.AST): SchemaAST.AST => {
-  switch (ast._tag) {
-    case "Declaration": {
-      const getLink = ast.annotations?.[SchemaAST.ClassTypeId]
-      if (Predicate.isFunction(getLink)) {
-        const link = getLink(ast.typeParameters)
-        return SchemaAST.replaceEncoding(ast, [SchemaAST.mapLink(link, toConstructorAST)])
-      }
-      return ast
-    }
-    case "Objects":
-    case "Arrays":
-      return ast.recur((ast) => {
-        const defaultValue = ast.context?.defaultValue
-        if (defaultValue) {
-          const out = toConstructorAST(ast)
-          return SchemaAST.replaceEncoding(out, out.encoding ? [...out.encoding, ...defaultValue] : defaultValue)
-        }
-        return toConstructorAST(ast)
-      })
-    case "Suspend":
-      return ast.recur(toConstructorAST)
-    default:
-      return ast
-  }
-})
 
 /**
  * Creates an effectful maker for the schema's decoded type side.
@@ -66,20 +38,19 @@ const toConstructorAST = memoize((ast: SchemaAST.AST): SchemaAST.AST => {
  * runs type-side validation unless checks are disabled, and fails with a
  * `SchemaIssue.Issue` when construction fails.
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */
 export function makeEffect<S extends Schema.Constraint>(schema: S) {
-  const ast = toConstructorAST(SchemaAST.toType(schema.ast))
-  const parser = run<S["Type"], never>(ast)
-  return (input: S["~type.make.in"], options?: Schema.MakeOptions): Effect.Effect<S["Type"], SchemaIssue.Issue> => {
-    return parser(
+  const ast = schema.ast
+  let entry: CompilerRegistry.Entry | undefined
+  return (input: S["~type.make.in"], options?: Schema.MakeOptions): Effect.Effect<S["Type"], SchemaIssue.Issue> =>
+    constructEffect<S["Type"]>(
+      entry ??= CompilerRegistry.resolve(SchemaAST.toType(ast)),
       input,
-      options?.disableChecks
-        ? options?.parseOptions ? { ...options.parseOptions, disableChecks: true } : { disableChecks: true }
-        : options?.parseOptions
+      constructorParseOptions(options)
     )
-  }
 }
 
 /**
@@ -97,19 +68,14 @@ export function makeEffect<S extends Schema.Constraint>(schema: S) {
  * Causes that contain defects, interruptions, or asynchronous work at this
  * synchronous boundary throw an `Error` whose cause is the underlying `Cause`.
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */
 export function makeOption<S extends Schema.Constraint>(schema: S) {
   const parser = makeEffect(schema)
-  return (input: S["~type.make.in"], options?: Schema.MakeOptions): Option.Option<S["Type"]> => {
-    const exit = Effect.runSyncExit(parser(input, options))
-    if (Exit.isSuccess(exit)) {
-      return Option.some(exit.value)
-    }
-    InternalSchemaCause.getSchemaIssueOrThrow(exit.cause, "Option adapter can only return none for schema issues")
-    return Option.none()
-  }
+  return (input: S["~type.make.in"], options?: Schema.MakeOptions): Option.Option<S["Type"]> =>
+    exitToOption(Effect.runSyncExit(parser(input, options)))
 }
 
 /**
@@ -124,6 +90,9 @@ export function makeOption<S extends Schema.Constraint>(schema: S) {
  *
  * The returned function constructs a value from constructor input and throws an
  * `Error` with the `SchemaIssue.Issue` in its `cause` when construction fails.
+ * Schema validation failures use the generic message `"Schema validation failed"`.
+ * Format the `cause` explicitly with `SchemaIssue.makeFormatterDefault()` when
+ * human-readable details are needed.
  *
  * **Gotchas**
  *
@@ -131,22 +100,12 @@ export function makeOption<S extends Schema.Constraint>(schema: S) {
  * synchronous boundary throw an `Error` whose cause is the underlying `Cause`,
  * instead of being converted to a schema validation error.
  *
+ * @stability stable
  * @category constructors
  * @since 4.0.0
  */
 export function make<S extends Schema.Constraint>(schema: S) {
-  const parser = makeEffect(schema)
-  return (input: S["~type.make.in"], options?: Schema.MakeOptions): S["Type"] => {
-    const exit = Effect.runSyncExit(parser(input, options))
-    if (Exit.isSuccess(exit)) {
-      return exit.value
-    }
-    const issue = InternalSchemaCause.getSchemaIssueOrThrow(
-      exit.cause,
-      "Constructor adapter can only throw schema issues"
-    )
-    throw new Error(issue.toString(), { cause: issue })
-  }
+  return makeConstructorSync<S["Type"], S["~type.make.in"]>(SchemaAST.toType(schema.ast))
 }
 
 /**
@@ -169,7 +128,8 @@ export function make<S extends Schema.Constraint>(schema: S) {
  * that contain defects, interruptions, or asynchronous work at this synchronous
  * boundary throw an `Error` whose cause is the underlying `Cause`.
  *
- * @category Asserting
+ * @stability stable
+ * @category guards
  * @since 3.10.0
  */
 export function is<S extends Schema.Constraint>(schema: S): <I>(input: I) => input is I & S["Type"] {
@@ -177,16 +137,41 @@ export function is<S extends Schema.Constraint>(schema: S): <I>(input: I) => inp
 }
 
 /** @internal */
-export function _is<T>(ast: SchemaAST.AST) {
-  const parser = asExit(run<T, never>(SchemaAST.toType(ast)))
-  return <I>(input: I): input is I & T => {
-    const exit = parser(input, SchemaAST.defaultParseOptions)
-    if (Exit.isSuccess(exit)) {
-      return true
+export function makeIs<T>(ast: SchemaAST.AST): <I>(input: I) => input is I & T {
+  const entry = CompilerRegistry.compilerAdaptersEnabled ? CompilerRegistry.resolve(ast) : undefined
+  const guard = entry?.is
+  if (guard !== undefined) {
+    return <I>(input: I): input is I & T => {
+      try {
+        return guard(input, SchemaAST.defaultParseOptions)
+      } catch (error) {
+        InternalSchemaCause.getSchemaIssueOrThrow(
+          Cause.die(error),
+          "Type guard adapter can only return false for schema issues"
+        )
+        return false
+      }
     }
+  }
+  const parse = run<T, never>(ast, false, entry?.parser)
+  return <I>(input: I): input is I & T => {
+    const exit = Effect.runSyncExit(parse(input))
+    if (Exit.isSuccess(exit)) return true
     InternalSchemaCause.getSchemaIssueOrThrow(exit.cause, "Type guard adapter can only return false for schema issues")
     return false
   }
+}
+
+/** @internal */
+export function _is<T>(ast: SchemaAST.AST) {
+  const typeAST = SchemaAST.toType(ast)
+  // Resolve on first use so a compiler can still be installed. Replacing the
+  // initializer avoids a branch on every subsequent call to a small guard.
+  let guard: <I>(input: I) => input is I & T = <I>(input: I): input is I & T => {
+    guard = makeIs<T>(typeAST)
+    return guard(input)
+  }
+  return <I>(input: I): input is I & T => guard(input)
 }
 
 /** @internal */
@@ -214,6 +199,9 @@ export function _issue<T>(ast: SchemaAST.AST) {
  * The assertion returns normally when validation succeeds. When the input does
  * not satisfy the schema with a schema-only failure, it throws an `Error` with
  * the `SchemaIssue.Issue` in its `cause`.
+ * Schema validation failures use the generic message `"Schema validation failed"`.
+ * Format the `cause` explicitly with `SchemaIssue.makeFormatterDefault()` when
+ * human-readable details are needed.
  *
  * **Gotchas**
  *
@@ -221,18 +209,20 @@ export function _issue<T>(ast: SchemaAST.AST) {
  * synchronous boundary throw an `Error` whose cause is the underlying `Cause`,
  * instead of being converted to a schema validation error.
  *
- * @category Asserting
+ * @stability stable
+ * @category guards
  * @since 4.0.0
  */
 export function asserts<S extends Schema.Constraint, I>(schema: S, input: I): asserts input is I & S["Type"] {
-  const parser = asExit(run<S["Type"], never>(SchemaAST.toType(schema.ast)))
-  const exit = parser(input, SchemaAST.defaultParseOptions)
+  const ast = SchemaAST.toType(schema.ast)
+  const result = CompilerRegistry.resolve(ast).parser(input, SchemaAST.defaultParseOptions)
+  const exit = Effect.runSyncExit(parserResult<S["Type"], never>(result, input))
   if (Exit.isFailure(exit)) {
     const issue = InternalSchemaCause.getSchemaIssueOrThrow(
       exit.cause,
       "Assertion adapter can only throw schema issues"
     )
-    throw new Error(issue.toString(), { cause: issue })
+    throw new Error("Schema validation failed", { cause: issue })
   }
 }
 
@@ -254,6 +244,7 @@ export function asserts<S extends Schema.Constraint, I>(schema: S, input: I): as
  *
  * @see {@link decodeEffect} for input already typed as the schema's `Encoded` type
  *
+ * @stability stable
  * @category decoding
  * @since 4.0.0
  */
@@ -265,9 +256,7 @@ export function decodeUnknownEffect<S extends Schema.Constraint>(
   options?: SchemaAST.ParseOptions
 ) => Effect.Effect<S["Type"], SchemaIssue.Issue, S["DecodingServices"]> {
   const parser = run<S["Type"], S["DecodingServices"]>(schema.ast)
-  return options === undefined
-    ? parser
-    : (input, overrideOptions) => parser(input, mergeParseOptions(options, overrideOptions))
+  return withParseOptions(parser, options)
 }
 
 /**
@@ -289,6 +278,7 @@ export function decodeUnknownEffect<S extends Schema.Constraint>(
  * @see {@link decodeUnknownEffect} for untyped boundary input
  * @see {@link encodeEffect} for the opposite direction
  *
+ * @stability stable
  * @category decoding
  * @since 4.0.0
  */
@@ -312,6 +302,9 @@ export const decodeEffect: <S extends Schema.Constraint>(
  *
  * The returned function resolves with the decoded `Type` on success and rejects
  * with an `Error` whose cause is a `SchemaIssue.Issue` on decoding failure.
+ * Schema validation failures use the generic message `"Schema validation failed"`.
+ * Format the `cause` explicitly with `SchemaIssue.makeFormatterDefault()` when
+ * human-readable details are needed.
  *
  * **Gotchas**
  *
@@ -321,6 +314,7 @@ export const decodeEffect: <S extends Schema.Constraint>(
  * @see {@link decodePromise} for input already typed as the schema's `Encoded` type
  * @see {@link decodeUnknownEffect} for schemas that require decoding services or when failures should remain in `Effect`
  *
+ * @stability stable
  * @category decoding
  * @since 3.10.0
  */
@@ -344,6 +338,9 @@ export function decodeUnknownPromise<S extends Schema.ConstraintDecoder<unknown>
  *
  * The returned function resolves with the decoded `Type` on success and rejects
  * with an `Error` whose cause is a `SchemaIssue.Issue` on decoding failure.
+ * Schema validation failures use the generic message `"Schema validation failed"`.
+ * Format the `cause` explicitly with `SchemaIssue.makeFormatterDefault()` when
+ * human-readable details are needed.
  *
  * **Gotchas**
  *
@@ -353,6 +350,7 @@ export function decodeUnknownPromise<S extends Schema.ConstraintDecoder<unknown>
  * @see {@link decodeUnknownPromise} for untyped input returning a JavaScript `Promise`
  * @see {@link decodeEffect} for preserving decoding services and failures in `Effect`
  *
+ * @stability stable
  * @category decoding
  * @since 3.10.0
  */
@@ -389,6 +387,7 @@ export function decodePromise<S extends Schema.ConstraintDecoder<unknown>>(
  * @see {@link decodeUnknownResult} for returning schema issues as data
  * @see {@link decodeUnknownSync} for throwing on decoding failure
  *
+ * @stability stable
  * @category decoding
  * @since 4.0.0
  */
@@ -396,7 +395,7 @@ export function decodeUnknownExit<S extends Schema.ConstraintDecoder<unknown>>(
   schema: S,
   options?: SchemaAST.ParseOptions
 ): (input: unknown, options?: SchemaAST.ParseOptions) => Exit.Exit<S["Type"], SchemaIssue.Issue> {
-  return asExit(decodeUnknownEffect(schema, options))
+  return makeExit(schema.ast, options)
 }
 
 /**
@@ -422,6 +421,7 @@ export function decodeUnknownExit<S extends Schema.ConstraintDecoder<unknown>>(
  * @see {@link decodeUnknownExit} for untyped input with the same `Exit` result shape
  * @see {@link decodeEffect} for preserving decoding services and failures in `Effect`
  *
+ * @stability stable
  * @category decoding
  * @since 4.0.0
  */
@@ -436,7 +436,7 @@ export function decodeUnknownOption<S extends Schema.ConstraintDecoder<unknown>>
   schema: S,
   options?: SchemaAST.ParseOptions
 ): (input: unknown, options?: SchemaAST.ParseOptions) => Option.Option<S["Type"]> {
-  return asOption(decodeUnknownEffect(schema, options))
+  return asOption(syncParser<S["Type"]>(schema.ast, options))
 }
 
 /** @internal */
@@ -468,6 +468,7 @@ export const decodeOption: <S extends Schema.ConstraintDecoder<unknown>>(
  * @see {@link decodeResult} for input already typed as the schema's `Encoded` type
  * @see {@link decodeUnknownEffect} for effectful or service-requiring decoding
  *
+ * @stability stable
  * @category decoding
  * @since 4.0.0
  */
@@ -475,7 +476,7 @@ export function decodeUnknownResult<S extends Schema.ConstraintDecoder<unknown>>
   schema: S,
   options?: SchemaAST.ParseOptions
 ): (input: unknown, options?: SchemaAST.ParseOptions) => Result.Result<S["Type"], SchemaIssue.Issue> {
-  return asResult(decodeUnknownEffect(schema, options))
+  return asResult(decodeUnknownExit(schema, options))
 }
 
 /**
@@ -501,6 +502,7 @@ export function decodeUnknownResult<S extends Schema.ConstraintDecoder<unknown>>
  * @see {@link decodeUnknownResult} for untyped input with the same `Result` shape
  * @see {@link decodeEffect} for effectful or service-requiring decoding
  *
+ * @stability stable
  * @category decoding
  * @since 4.0.0
  */
@@ -522,6 +524,9 @@ export const decodeResult: <S extends Schema.ConstraintDecoder<unknown>>(
  *
  * The returned function returns the decoded `Type` on success and throws an
  * `Error` with the `SchemaIssue.Issue` in its `cause` on decoding failure.
+ * Schema validation failures use the generic message `"Schema validation failed"`.
+ * Format the `cause` explicitly with `SchemaIssue.makeFormatterDefault()` when
+ * human-readable details are needed.
  *
  * **Gotchas**
  *
@@ -533,6 +538,7 @@ export const decodeResult: <S extends Schema.ConstraintDecoder<unknown>>(
  * @see {@link decodeUnknownEffect} for preserving decoding failures in `Effect`
  * @see {@link decodeUnknownResult} for returning schema issues as data
  *
+ * @stability stable
  * @category decoding
  * @since 3.10.0
  */
@@ -540,7 +546,9 @@ export function decodeUnknownSync<S extends Schema.ConstraintDecoder<unknown>>(
   schema: S,
   options?: SchemaAST.ParseOptions
 ): (input: unknown, options?: SchemaAST.ParseOptions) => S["Type"] {
-  return asSync(decodeUnknownEffect(schema, options))
+  return CompilerRegistry.compilerAdaptersEnabled
+    ? makeSync(schema.ast, options)
+    : asSync(syncParser<S["Type"]>(schema.ast, options))
 }
 
 /**
@@ -556,6 +564,9 @@ export function decodeUnknownSync<S extends Schema.ConstraintDecoder<unknown>>(
  *
  * The returned function returns the decoded `Type` on success and throws an
  * `Error` with the `SchemaIssue.Issue` in its `cause` on decoding failure.
+ * Schema validation failures use the generic message `"Schema validation failed"`.
+ * Format the `cause` explicitly with `SchemaIssue.makeFormatterDefault()` when
+ * human-readable details are needed.
  *
  * **Gotchas**
  *
@@ -567,6 +578,7 @@ export function decodeUnknownSync<S extends Schema.ConstraintDecoder<unknown>>(
  * @see {@link decodeResult} for returning schema issues as data
  * @see {@link decodeEffect} for preserving decoding failures in `Effect`
  *
+ * @stability stable
  * @category decoding
  * @since 3.10.0
  */
@@ -593,6 +605,7 @@ export const decodeSync: <S extends Schema.ConstraintDecoder<unknown>>(
  *
  * @see {@link encodeEffect} for the typed-input variant when the value is already typed as the schema's decoded `Type`
  *
+ * @stability stable
  * @category encoding
  * @since 4.0.0
  */
@@ -604,9 +617,7 @@ export function encodeUnknownEffect<S extends Schema.Constraint>(
   options?: SchemaAST.ParseOptions
 ) => Effect.Effect<S["Encoded"], SchemaIssue.Issue, S["EncodingServices"]> {
   const parser = run<S["Encoded"], S["EncodingServices"]>(SchemaAST.flip(schema.ast))
-  return options === undefined
-    ? parser
-    : (input, overrideOptions) => parser(input, mergeParseOptions(options, overrideOptions))
+  return withParseOptions(parser, options)
 }
 
 /**
@@ -627,6 +638,7 @@ export function encodeUnknownEffect<S extends Schema.Constraint>(
  *
  * @see {@link encodeUnknownEffect} for encoding unknown input before the value is statically typed as the schema's `Type`
  *
+ * @stability stable
  * @category encoding
  * @since 4.0.0
  */
@@ -650,6 +662,9 @@ export const encodeEffect: <S extends Schema.Constraint>(
  *
  * The returned function resolves with the schema's `Encoded` value on success and
  * rejects with an `Error` whose cause is a `SchemaIssue.Issue` on encoding failure.
+ * Schema validation failures use the generic message `"Schema validation failed"`.
+ * Format the `cause` explicitly with `SchemaIssue.makeFormatterDefault()` when
+ * human-readable details are needed.
  *
  * **Gotchas**
  *
@@ -659,6 +674,7 @@ export const encodeEffect: <S extends Schema.Constraint>(
  * @see {@link encodePromise} for input already typed as the schema's decoded `Type`
  * @see {@link encodeUnknownEffect} for schemas that require encoding services or when failures should remain in `Effect`
  *
+ * @stability stable
  * @category encoding
  * @since 3.10.0
  */
@@ -681,6 +697,9 @@ export const encodeUnknownPromise = <S extends Schema.ConstraintEncoder<unknown>
  *
  * The returned function resolves with the schema's `Encoded` value on success and
  * rejects with an `Error` whose cause is a `SchemaIssue.Issue` on encoding failure.
+ * Schema validation failures use the generic message `"Schema validation failed"`.
+ * Format the `cause` explicitly with `SchemaIssue.makeFormatterDefault()` when
+ * human-readable details are needed.
  *
  * **Gotchas**
  *
@@ -690,6 +709,7 @@ export const encodeUnknownPromise = <S extends Schema.ConstraintEncoder<unknown>
  * @see {@link encodeUnknownPromise} for encoding untyped input
  * @see {@link encodeEffect} for effectful encoding or schemas with encoding service requirements
  *
+ * @stability stable
  * @category encoding
  * @since 3.10.0
  */
@@ -721,6 +741,7 @@ export const encodePromise: <S extends Schema.ConstraintEncoder<unknown>>(
  * @see {@link encodeExit} for input already typed as the schema's decoded `Type`
  * @see {@link encodeUnknownEffect} for effectful encoding that preserves service requirements
  *
+ * @stability stable
  * @category encoding
  * @since 4.0.0
  */
@@ -728,7 +749,7 @@ export function encodeUnknownExit<S extends Schema.ConstraintEncoder<unknown>>(
   schema: S,
   options?: SchemaAST.ParseOptions
 ): (input: unknown, options?: SchemaAST.ParseOptions) => Exit.Exit<S["Encoded"], SchemaIssue.Issue> {
-  return asExit(encodeUnknownEffect(schema, options))
+  return makeExit(SchemaAST.flip(schema.ast), options)
 }
 
 /**
@@ -754,6 +775,7 @@ export function encodeUnknownExit<S extends Schema.ConstraintEncoder<unknown>>(
  * @see {@link encodeUnknownExit} for unknown input with the same `Exit` result shape
  * @see {@link encodeEffect} for effectful encoding that preserves service requirements
  *
+ * @stability stable
  * @category encoding
  * @since 4.0.0
  */
@@ -768,7 +790,7 @@ export function encodeUnknownOption<S extends Schema.ConstraintEncoder<unknown>>
   schema: S,
   options?: SchemaAST.ParseOptions
 ): (input: unknown, options?: SchemaAST.ParseOptions) => Option.Option<S["Encoded"]> {
-  return asOption(encodeUnknownEffect(schema, options))
+  return asOption(syncParser<S["Encoded"]>(SchemaAST.flip(schema.ast), options))
 }
 
 /** @internal */
@@ -802,6 +824,7 @@ export const encodeOption: <S extends Schema.ConstraintEncoder<unknown>>(
  * @see {@link encodeResult} for input already typed as the schema's decoded `Type`
  * @see {@link encodeUnknownEffect} for effectful encoding, including schemas with encoding service requirements
  *
+ * @stability stable
  * @category encoding
  * @since 4.0.0
  */
@@ -809,7 +832,7 @@ export function encodeUnknownResult<S extends Schema.ConstraintEncoder<unknown>>
   schema: S,
   options?: SchemaAST.ParseOptions
 ): (input: unknown, options?: SchemaAST.ParseOptions) => Result.Result<S["Encoded"], SchemaIssue.Issue> {
-  return asResult(encodeUnknownEffect(schema, options))
+  return asResult(encodeUnknownExit(schema, options))
 }
 
 /**
@@ -835,6 +858,7 @@ export function encodeUnknownResult<S extends Schema.ConstraintEncoder<unknown>>
  *
  * @see {@link encodeUnknownResult} for the same `Result` shape when the input is not already typed
  *
+ * @stability stable
  * @category encoding
  * @since 4.0.0
  */
@@ -856,6 +880,9 @@ export const encodeResult: <S extends Schema.ConstraintEncoder<unknown>>(
  *
  * The returned function returns the schema's `Encoded` value on success and throws
  * an `Error` with the `SchemaIssue.Issue` in its `cause` on encoding failure.
+ * Schema validation failures use the generic message `"Schema validation failed"`.
+ * Format the `cause` explicitly with `SchemaIssue.makeFormatterDefault()` when
+ * human-readable details are needed.
  *
  * **Gotchas**
  *
@@ -866,6 +893,7 @@ export const encodeResult: <S extends Schema.ConstraintEncoder<unknown>>(
  * @see {@link encodeSync} for input already typed as the schema's decoded `Type`
  * @see {@link encodeUnknownEffect} for effectful encoding that preserves service requirements
  *
+ * @stability stable
  * @category encoding
  * @since 3.10.0
  */
@@ -873,7 +901,9 @@ export function encodeUnknownSync<S extends Schema.ConstraintEncoder<unknown>>(
   schema: S,
   options?: SchemaAST.ParseOptions
 ): (input: unknown, options?: SchemaAST.ParseOptions) => S["Encoded"] {
-  return asSync(encodeUnknownEffect(schema, options))
+  return CompilerRegistry.compilerAdaptersEnabled
+    ? makeSync(SchemaAST.flip(schema.ast), options)
+    : asSync(syncParser<S["Encoded"]>(SchemaAST.flip(schema.ast), options))
 }
 
 /**
@@ -889,6 +919,9 @@ export function encodeUnknownSync<S extends Schema.ConstraintEncoder<unknown>>(
  *
  * The returned function returns the schema's `Encoded` value on success and throws
  * an `Error` with the `SchemaIssue.Issue` in its `cause` on encoding failure.
+ * Schema validation failures use the generic message `"Schema validation failed"`.
+ * Format the `cause` explicitly with `SchemaIssue.makeFormatterDefault()` when
+ * human-readable details are needed.
  *
  * **Gotchas**
  *
@@ -900,6 +933,7 @@ export function encodeUnknownSync<S extends Schema.ConstraintEncoder<unknown>>(
  * @see {@link encodeResult} for returning schema issues as data
  * @see {@link encodeEffect} for effectful encoding that preserves service requirements
  *
+ * @stability stable
  * @category encoding
  * @since 3.10.0
  */
@@ -908,21 +942,48 @@ export const encodeSync: <S extends Schema.ConstraintEncoder<unknown>>(
   options?: SchemaAST.ParseOptions
 ) => (input: S["Type"], options?: SchemaAST.ParseOptions) => S["Encoded"] = encodeUnknownSync
 
-const mergeParseOptions = (
-  options: SchemaAST.ParseOptions,
-  overrideOptions: SchemaAST.ParseOptions | undefined
-): SchemaAST.ParseOptions => overrideOptions === undefined ? options : { ...options, ...overrideOptions }
+function withParseOptions<T>(
+  parse: (input: unknown, options?: SchemaAST.ParseOptions) => T,
+  options?: SchemaAST.ParseOptions
+) {
+  return options === undefined ?
+    parse :
+    (input: unknown, overrides?: SchemaAST.ParseOptions) =>
+      parse(input, overrides ? { ...options, ...overrides } : options)
+}
+
+const getValue = (value: unknown): Effect.Effect<any, SchemaIssue.Issue> => {
+  if (value === InternalParser.missing) {
+    return Effect.fail(new SchemaIssue.InvalidValue())
+  }
+  return Effect.succeed(value)
+}
 
 /** @internal */
-export function run<T, R>(ast: SchemaAST.AST) {
-  const parser = recur(ast)
-  return (input: unknown, options?: SchemaAST.ParseOptions): Effect.Effect<T, SchemaIssue.Issue, R> =>
-    Effect.flatMapEager(parser(Option.some(input), options ?? SchemaAST.defaultParseOptions), (oa) => {
-      if (oa._tag === "None") {
-        return Effect.fail(new SchemaIssue.InvalidValue(oa))
-      }
-      return Effect.succeed(oa.value as T)
-    })
+export function run<T, R>(ast: SchemaAST.AST, mode?: InternalParser.Mode, parser?: Parser) {
+  return (input: unknown, options?: SchemaAST.ParseOptions): Effect.Effect<T, SchemaIssue.Issue, R> => {
+    parser ??= CompilerRegistry.resolve(ast).parser
+    const result = mode !== undefined && options === undefined && !CompilerRegistry.hasCustomDecoders
+      ? parser(input, SchemaAST.defaultParseOptions, mode)
+      : parser(input, options ?? SchemaAST.defaultParseOptions)
+    return parserResult<T, R>(result, input)
+  }
+}
+
+function parserResult<T, R>(
+  result: Effect.Effect<unknown, SchemaIssue.Issue, any>,
+  input: unknown
+): Effect.Effect<T, SchemaIssue.Issue, R> {
+  if (InternalParser.isSameExit(result)) {
+    return Effect.succeed(input) as Effect.Effect<T, SchemaIssue.Issue, R>
+  }
+  if (!effectIsExit(result)) {
+    return Effect.flatMapEager(result, getValue)
+  }
+  return (result as InternalParser.Success<unknown, SchemaIssue.Issue>)[InternalParser.args] ===
+      InternalParser.missing
+    ? getValue(InternalParser.missing)
+    : result as Effect.Effect<T, SchemaIssue.Issue, R>
 }
 
 function asPromise<T, E>(
@@ -937,37 +998,38 @@ function asPromise<T, E>(
         exit.cause,
         "Promise adapter can only reject schema issues"
       )
-      throw new Error(issue.toString(), { cause: issue })
+      throw new Error("Schema validation failed", { cause: issue })
     })
 }
 
-function asExit<T, E, R>(
-  parser: (input: E, options?: SchemaAST.ParseOptions) => Effect.Effect<T, SchemaIssue.Issue, R>
-): (input: E, options?: SchemaAST.ParseOptions) => Exit.Exit<T, SchemaIssue.Issue> {
-  return (input: E, options?: SchemaAST.ParseOptions) => Effect.runSyncExit(parser(input, options) as any)
+function syncParser<T>(ast: SchemaAST.AST, options?: SchemaAST.ParseOptions) {
+  return withParseOptions(run<T, never>(ast, Effect.mapErrorEager), options)
+}
+
+function makeExit<T>(ast: SchemaAST.AST, options?: SchemaAST.ParseOptions) {
+  const parser = syncParser<T>(ast, options)
+  return (input: unknown, overrides?: SchemaAST.ParseOptions) => Effect.runSyncExit(parser(input, overrides))
 }
 
 /** @internal */
 export function asOption<T, E, R>(
   parser: (input: E, options?: SchemaAST.ParseOptions) => Effect.Effect<T, SchemaIssue.Issue, R>
 ): (input: E, options?: SchemaAST.ParseOptions) => Option.Option<T> {
-  const parserExit = asExit(parser)
-  return (input: E, options?: SchemaAST.ParseOptions) => {
-    const exit = parserExit(input, options)
-    if (Exit.isSuccess(exit)) {
-      return Option.some(exit.value)
-    }
-    InternalSchemaCause.getSchemaIssueOrThrow(exit.cause, "Option adapter can only return none for schema issues")
-    return Option.none()
-  }
+  return (input, options) =>
+    exitToOption(Effect.runSyncExit(parser(input, options) as Effect.Effect<T, SchemaIssue.Issue>))
 }
 
-function asResult<T, E, R>(
-  parser: (input: E, options?: SchemaAST.ParseOptions) => Effect.Effect<T, SchemaIssue.Issue, R>
+function exitToOption<T>(exit: Exit.Exit<T, SchemaIssue.Issue>): Option.Option<T> {
+  if (Exit.isSuccess(exit)) return Option.some(exit.value)
+  InternalSchemaCause.getSchemaIssueOrThrow(exit.cause, "Option adapter can only return none for schema issues")
+  return Option.none()
+}
+
+function asResult<T, E>(
+  parser: (input: E, options?: SchemaAST.ParseOptions) => Exit.Exit<T, SchemaIssue.Issue>
 ): (input: E, options?: SchemaAST.ParseOptions) => Result.Result<T, SchemaIssue.Issue> {
-  const parserExit = asExit(parser)
   return (input: E, options?: SchemaAST.ParseOptions) => {
-    const exit = parserExit(input, options)
+    const exit = parser(input, options)
     if (Exit.isSuccess(exit)) {
       return Result.succeed(exit.value)
     }
@@ -977,116 +1039,142 @@ function asResult<T, E, R>(
   }
 }
 
+function makeSync<T>(
+  ast: SchemaAST.AST,
+  options?: SchemaAST.ParseOptions
+): (input: unknown, options?: SchemaAST.ParseOptions) => T {
+  let run: ((input: unknown, options?: SchemaAST.ParseOptions) => T) | undefined
+  return (input, overrideOptions) =>
+    (run ??= makeSyncEntry<T>(CompilerRegistry.resolve(ast), options))(input, overrideOptions)
+}
+
+function makeSyncEntry<T>(
+  entry: CompilerRegistry.Entry,
+  options?: SchemaAST.ParseOptions
+): (input: unknown, options?: SchemaAST.ParseOptions) => T {
+  const decode = entry.decode
+  let detailed: ((input: unknown, options?: SchemaAST.ParseOptions) => T) | undefined
+  const run = decode === undefined
+    ? (input: unknown, parseOptions?: SchemaAST.ParseOptions): T =>
+      (detailed ??= makeDetailedSync<T>(entry))(input, parseOptions)
+    : (input: unknown, parseOptions = SchemaAST.defaultParseOptions): T => {
+      if (input === InternalParser.missing) {
+        return (detailed ??= makeDetailedSync<T>(entry))(input, parseOptions)
+      }
+      let output: unknown
+      try {
+        output = decode(input, parseOptions)
+      } catch (error) {
+        InternalSchemaCause.getSchemaIssueOrThrow(Cause.die(error), "Sync adapter can only throw schema issues")
+        throw error
+      }
+      if (output !== CompilerRegistry.invalid) return output as T
+      return (detailed ??= makeDetailedSync<T>(entry))(input, parseOptions)
+    }
+  return withParseOptions(run, options)
+}
+
+function makeDetailedSync<T>(
+  entry: CompilerRegistry.Entry
+): (input: unknown, options?: SchemaAST.ParseOptions) => T {
+  return asSync(run<T, never>(entry.ast, Effect.mapErrorEager, entry.decodeEffect))
+}
+
 function asSync<T, E>(
   parser: (input: E, options?: SchemaAST.ParseOptions) => Effect.Effect<T, SchemaIssue.Issue>
 ): (input: E, options?: SchemaAST.ParseOptions) => T {
-  const parserExit = asExit(parser)
-  return (input: E, options?: SchemaAST.ParseOptions) => {
-    const exit = parserExit(input, options)
-    if (Exit.isSuccess(exit)) {
-      return exit.value
-    }
-    const issue = InternalSchemaCause.getSchemaIssueOrThrow(exit.cause, "Sync adapter can only throw schema issues")
-    throw new Error(issue.toString(), { cause: issue })
-  }
+  return (input, options) => runSync(parser(input, options), "Sync adapter can only throw schema issues")
 }
 
-function mapSchemaIssueEffect<A, R>(
-  self: Effect.Effect<A, SchemaIssue.Issue, R>,
-  f: (issue: SchemaIssue.Issue) => SchemaIssue.Issue
-): Effect.Effect<A, SchemaIssue.Issue, R> {
-  return Effect.catchCause(self, (cause) => Effect.failCauseSync(() => Cause.map(cause, f)))
+function runSync<T>(effect: Effect.Effect<T, SchemaIssue.Issue>, message: string): T {
+  const exit = Effect.runSyncExit(effect)
+  if (Exit.isSuccess(exit)) {
+    return exit.value
+  }
+  const issue = InternalSchemaCause.getSchemaIssueOrThrow(exit.cause, message)
+  throw new Error("Schema validation failed", { cause: issue })
+}
+
+const constructorDefectMessage = "Constructor adapter can only throw schema issues"
+
+function throwConstructorDefect(error: unknown): never {
+  throw new Error(constructorDefectMessage, { cause: Cause.die(error) })
+}
+
+function makeConstructorSync<T, E>(
+  ast: SchemaAST.AST
+): (input: E, options?: Schema.MakeOptions) => T {
+  let entry: CompilerRegistry.Entry | undefined
+  return (input, options) => constructSync(entry ??= CompilerRegistry.resolve(ast), input, options)
+}
+
+function constructorParseOptions(options: Schema.MakeOptions | undefined): SchemaAST.ParseOptions {
+  return options?.disableChecks
+    ? { ...options.parseOptions, disableChecks: true }
+    : options?.parseOptions ?? SchemaAST.defaultParseOptions
+}
+
+function constructEffect<T>(entry: CompilerRegistry.Entry, input: unknown, options: SchemaAST.ParseOptions) {
+  return parserResult<T, never>(entry.makeEffect(input, options), input)
+}
+
+function constructSync<T>(entry: CompilerRegistry.Entry, input: unknown, options: Schema.MakeOptions | undefined): T {
+  const parseOptions = constructorParseOptions(options)
+  const make = CompilerRegistry.compilerAdaptersEnabled ? entry.make : undefined
+  if (make !== undefined && input !== InternalParser.missing) {
+    let output: unknown
+    try {
+      output = make(input, parseOptions)
+    } catch (error) {
+      throwConstructorDefect(error)
+    }
+    if (output !== CompilerRegistry.invalid && output !== InternalParser.missing) return output as T
+  }
+  return runSync(constructEffect<T>(entry, input, parseOptions), constructorDefectMessage)
+}
+
+/**
+ * Constructs a class instance from its type-side declaration.
+ *
+ * When the declaration has no compiled constructor, the fields are validated first
+ * and the instance is built outside the parser, so stacks captured by the
+ * class constructor keep the caller's frames.
+ *
+ * @internal
+ */
+export function makeClassSync<T>(
+  ast: SchemaAST.AST,
+  input: unknown,
+  options: Schema.MakeOptions | undefined,
+  construct: (fields: object) => T
+): T {
+  const entry = CompilerRegistry.resolve(ast)
+  const descriptor = SchemaAST.getConstructorDescriptor(ast)
+  if (descriptor === undefined || entry.make !== undefined || entry.compiledMakeEffect !== undefined) {
+    return constructSync(entry, input, options)
+  }
+  if (descriptor.isConstructed(input)) return input as T
+  const fields = constructSync<object>((entry.resolve ?? CompilerRegistry.resolve)(descriptor.link.to), input, options)
+  try {
+    return construct(fields)
+  } catch (error) {
+    throwConstructorDefect(error)
+  }
 }
 
 /** @internal */
 export interface Parser {
   (
-    input: Option.Option<unknown>,
-    options: SchemaAST.ParseOptions
-  ): Effect.Effect<Option.Option<unknown>, SchemaIssue.Issue, any>
+    input: unknown,
+    options: SchemaAST.ParseOptions,
+    mode?: InternalParser.Mode,
+    // Only the compiled array loop supplies a destination for a completed element.
+    output?: Array<unknown>,
+    index?: number
+  ): Effect.Effect<unknown, SchemaIssue.Issue, any>
 }
 
-const recur = memoize(
-  (ast: SchemaAST.AST): Parser => {
-    let parser: Parser
-    const checks = ast.checks
-    const encoding = ast.encoding
-    const links = encoding
-    const len = links?.length ?? 0
-    const encodingChecks = (ast as any).encodingChecks
-    const astOptions = (checks ? checks[checks.length - 1].annotations : ast.annotations)
-      ?.["parseOptions"]
-    if (!ast.context && !encoding && !checks && !encodingChecks) {
-      return (ou, options) => {
-        parser ??= ast.getParser(recur)
-        if (astOptions) {
-          options = { ...options, ...astOptions }
-        }
-        return parser(ou, options)
-      }
-    }
-    return (ou, options) => {
-      if (astOptions) {
-        options = { ...options, ...astOptions }
-      }
-      let srou: Effect.Effect<Option.Option<unknown>, SchemaIssue.Issue, unknown> | undefined
-      if (links) {
-        for (let i = len - 1; i >= 0; i--) {
-          const link = links[i]
-          const to = link.to
-          const parser = recur(to)
-          srou = srou ? Effect.flatMapEager(srou, (ou) => parser(ou, options)) : parser(ou, options)
-          if (link.transformation._tag === "Transformation") {
-            const getter = link.transformation.decode
-            srou = Effect.flatMapEager(srou, (ou) => getter.run(ou, options))
-          } else {
-            srou = link.transformation.decode(srou, options)
-          }
-        }
-        srou = mapSchemaIssueEffect(srou!, (issue) => new SchemaIssue.Encoding(ast, ou, issue))
-      }
-
-      parser ??= ast.getParser(recur)
-      const parseLocal = (localOu: Option.Option<unknown>) => {
-        let sroa = parser(localOu, options)
-
-        if (encodingChecks && !options?.disableChecks) {
-          sroa = Effect.flatMapEager(sroa, (oa) => {
-            if (Option.isSome(localOu) && Option.isSome(oa)) {
-              const issues: Array<SchemaIssue.Issue> = []
-
-              SchemaAST.collectIssues(encodingChecks, localOu.value, issues, ast, options)
-
-              if (Arr.isArrayNonEmpty(issues)) {
-                return Effect.fail(new SchemaIssue.Composite(ast, localOu, issues))
-              }
-            }
-            return Effect.succeed(oa)
-          })
-        }
-
-        if (checks && !options?.disableChecks) {
-          sroa = Effect.flatMapEager(sroa, (oa) => {
-            if (Option.isSome(oa)) {
-              const value = oa.value
-              const issues: Array<SchemaIssue.Issue> = []
-
-              SchemaAST.collectIssues(checks, value, issues, ast, options)
-
-              if (Arr.isArrayNonEmpty(issues)) {
-                return Effect.fail(new SchemaIssue.Composite(ast, oa, issues))
-              }
-            }
-            return Effect.succeed(oa)
-          })
-        }
-
-        return sroa
-      }
-
-      const sroa = srou ? Effect.flatMapEager(srou, parseLocal) : parseLocal(ou)
-
-      return sroa
-    }
-  }
-)
+/** @internal */
+export interface Compiler {
+  (ast: SchemaAST.AST): Parser
+}

@@ -1,51 +1,23 @@
-# `effect` Core Package
+# Effect
 
-The `effect` package is the heart of the Effect framework, providing robust primitives for managing side effects, ensuring type safety, and supporting concurrency in your TypeScript applications.
+Effect is a comprehensive ecosystem for building reliable, production-grade software in TypeScript. It combines a rich standard library, a powerful runtime, and a growing collection of application frameworks, all built around a single, composable programming model.
 
-## Requirements
+From everyday data transformations to distributed systems, Effect gives you the tools to tackle complexity at every scale.
 
-- **TypeScript 5.9 or Newer:**
-  Ensure you are using a compatible TypeScript version.
+Start with a single function or build your entire application with Effect.
 
-- **Strict Type-Checking:**
-  The `strict` flag must be enabled in your `tsconfig.json`. For example:
+[Documentation](https://effect.website) · [API reference](https://effect.website/docs/v4/api/effect) · [GitHub](https://github.com/Effect-TS/effect) · [Discord](https://discord.gg/effect-ts)
 
-  ```json
-  {
-    "compilerOptions": {
-      "strict": true
-      // ...other options
-    }
-  }
-  ```
-
-## Installation
-
-Install the core package using your preferred package manager. For example, with npm:
-
-```bash
+```sh
 npm install effect
 ```
 
-## Documentation
+[Explore the ecosystem](https://github.com/Effect-TS/effect#explore-the-ecosystem)
 
-- **Website:**
-  For detailed information and usage examples, visit the [Effect website](https://www.effect.website/).
+## Compatibility and support
 
-- **API Reference:**
-  For a complete API reference of the core package `effect`, see the [Effect API documentation](https://effect-ts.github.io/effect/).
+Use TypeScript 5.9 or newer with `"strict": true` in your `tsconfig.json`. We recommend TypeScript 7 with [Effect's TypeScript tooling](https://github.com/Effect-TS/tsgo#installation). On Node.js, use 22.19 or newer.
 
-## Overview of Effect Modules
+Effect 4.x has [long-term support](https://github.com/Effect-TS/effect#long-term-support) with at least three years of bug and security fixes. [Report a bug](https://github.com/Effect-TS/effect/issues) or [contact the maintainers](mailto:contact@effectful.co) about production support.
 
-The `effect` package provides a collection of modules designed for functional programming in TypeScript. Below is a brief overview of the core modules:
-
-| Module   | Description                                                                                                                |
-| -------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Effect   | The core abstraction for managing side effects, concurrency, and error handling in a structured way.                       |
-| Context  | A lightweight dependency injection mechanism that enables passing services through computations without direct references. |
-| Layer    | A system for managing dependencies, allowing for modular and composable resource allocation.                               |
-| Fiber    | Lightweight virtual threads with resource-safe cancellation capabilities, enabling many features in Effect.                |
-| Stream   | A powerful abstraction for handling asynchronous, event-driven data processing.                                            |
-| Schedule | A module for defining retry and repeat policies with composable schedules.                                                 |
-| Scope    | Manages the lifecycle of resources, ensuring proper acquisition and release.                                               |
-| Schema   | A powerful library for defining, validating, and transforming structured data with type-safe encoding and decoding.        |
+[MIT license](https://github.com/Effect-TS/effect/blob/main/LICENSE) · [Third-party notices](https://github.com/Effect-TS/effect/blob/main/packages/effect/THIRD_PARTY_NOTICES.md)

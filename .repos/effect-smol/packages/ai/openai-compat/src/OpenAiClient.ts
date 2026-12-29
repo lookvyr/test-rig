@@ -5,23 +5,25 @@
  * typed helpers for non-streaming chat completions, streaming chat completions,
  * and embedding requests.
  *
+ * @stability unstable
  * @since 4.0.0
  */
+import type * as AiError from "effect/ai/AiError"
 import * as Array from "effect/Array"
 import type * as Config from "effect/Config"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
+import * as Sse from "effect/encoding/Sse"
 import { identity } from "effect/Function"
+import * as Headers from "effect/http/Headers"
+import * as HttpClient from "effect/http/HttpClient"
+import * as HttpClientRequest from "effect/http/HttpClientRequest"
+import * as HttpClientResponse from "effect/http/HttpClientResponse"
 import * as Layer from "effect/Layer"
 import * as Redacted from "effect/Redacted"
+import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
-import type * as AiError from "effect/unstable/ai/AiError"
-import * as Sse from "effect/unstable/encoding/Sse"
-import * as Headers from "effect/unstable/http/Headers"
-import * as HttpClient from "effect/unstable/http/HttpClient"
-import * as HttpClientRequest from "effect/unstable/http/HttpClientRequest"
-import * as HttpClientResponse from "effect/unstable/http/HttpClientResponse"
 import * as Errors from "./internal/errors.ts"
 import { OpenAiConfig } from "./OpenAiConfig.ts"
 
@@ -34,7 +36,8 @@ import { OpenAiConfig } from "./OpenAiConfig.ts"
  * completions, streaming chat completions, and embeddings. Transport and
  * schema decoding failures are mapped to `AiError`.
  *
- * @category models
+ * @stability unstable
+ * @category services
  * @since 4.0.0
  */
 export interface Service {
@@ -77,6 +80,7 @@ export interface Service {
  * @see {@link layer} for providing the service from explicit options
  * @see {@link layerConfig} for loading client settings from `Config`
  *
+ * @stability unstable
  * @category services
  * @since 4.0.0
  */
@@ -87,6 +91,7 @@ export class OpenAiClient extends Context.Service<OpenAiClient, Service>()(
 /**
  * Configuration options used to construct an OpenAI-compatible client.
  *
+ * @stability unstable
  * @category options
  * @since 4.0.0
  */
@@ -130,6 +135,7 @@ const withRedactedHeaders = Effect.updateService(
  * @see {@link layer} for providing this client from explicit options
  * @see {@link layerConfig} for loading client settings from `Config`
  *
+ * @stability unstable
  * @category constructors
  * @since 4.0.0
  */
@@ -211,13 +217,14 @@ export const make = Effect.fnUntraced(
       const stream = response.stream.pipe(
         Stream.decodeText(),
         Stream.pipeThroughChannel(Sse.decode()),
-        Stream.flatMap((event) => {
+        Stream.filterMap((event) => {
           const data = decodeChatCompletionSseData(event.data)
-          return Stream.fromIterable(data !== undefined ? [data] : [])
+          return data !== undefined ? Result.succeed(data) : Result.failVoid
         }),
         Stream.takeUntil((event) => event === "[DONE]"),
         Stream.catchTags({
           Retry: (error) => Stream.die(error),
+          SseError: (error) => Stream.fail(Errors.mapSseError(error, "createResponseStream")),
           HttpClientError: (error) => Stream.fromEffect(Errors.mapHttpClientError(error, "createResponseStream"))
         })
       ) as any
@@ -287,6 +294,7 @@ export const make = Effect.fnUntraced(
  * @see {@link make} for constructing the client service effectfully
  * @see {@link layerConfig} for loading client settings from `Config`
  *
+ * @stability unstable
  * @category layers
  * @since 4.0.0
  */
@@ -311,6 +319,7 @@ export const layer = (options: Options): Layer.Layer<OpenAiClient, never, HttpCl
  * @see {@link make} for constructing the client service effectfully
  * @see {@link layer} for providing the client from already-resolved options
  *
+ * @stability unstable
  * @category layers
  * @since 4.0.0
  */
@@ -351,7 +360,8 @@ type JsonObject = { readonly [x: string]: Schema.Json }
 /**
  * Optional response fields that can be requested with the `include` parameter.
  *
- * @category response
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type IncludeEnum =
@@ -362,6 +372,7 @@ export type IncludeEnum =
 /**
  * Lifecycle status shared by message, reasoning, and tool-call items.
  *
+ * @stability unstable
  * @category models
  * @since 4.0.0
  */
@@ -390,7 +401,8 @@ type InputFileContent = {
 /**
  * Content blocks accepted in input messages.
  *
- * @category request
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type InputContent = InputTextContent | InputImageContent | InputFileContent
@@ -398,7 +410,8 @@ export type InputContent = InputTextContent | InputImageContent | InputFileConte
 /**
  * Text content block used for model-provided reasoning summaries.
  *
- * @category response
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type SummaryTextContent = {
@@ -460,7 +473,8 @@ type FilePathAnnotation = {
 /**
  * Citation and file-path annotations attached to output text content.
  *
- * @category response
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type Annotation =
@@ -499,7 +513,8 @@ type OutputMessage = {
  * Reasoning output item containing encrypted reasoning content, summaries, and
  * optional reasoning text.
  *
- * @category response
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type ReasoningItem = {
@@ -517,6 +532,7 @@ type FunctionCall = {
   readonly call_id: string
   readonly name: string
   readonly arguments: string
+  readonly extra_content?: JsonObject | undefined
   readonly status?: MessageStatus | undefined
 }
 
@@ -556,7 +572,8 @@ type ItemReference = {
  * Supports input messages, output messages, tool calls, tool outputs, reasoning
  * items, custom tool interactions, and item references.
  *
- * @category request
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type InputItem =
@@ -597,7 +614,8 @@ type CustomToolParam = {
 /**
  * Tool definitions that can be supplied to a Responses-style request.
  *
- * @category request
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type Tool =
@@ -626,6 +644,7 @@ type ToolChoice =
  * Text output format configuration for plain text, JSON object, or JSON Schema
  * responses.
  *
+ * @stability unstable
  * @category configuration
  * @since 4.0.0
  */
@@ -648,7 +667,8 @@ export type TextResponseFormatConfiguration =
  * Request options for creating a Responses-style response with an
  * OpenAI-compatible provider.
  *
- * @category request
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type CreateResponse = {
@@ -688,7 +708,8 @@ export type CreateResponse = {
 /**
  * Token accounting reported on Responses-style response objects.
  *
- * @category response
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type ResponseUsage = {
@@ -709,7 +730,8 @@ type OutputItem =
  * Responses-style response object returned by compatible providers or embedded
  * in response stream lifecycle events.
  *
- * @category response
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type Response = {
@@ -838,6 +860,7 @@ type UnknownResponseStreamEvent = {
 /**
  * Server-sent event shapes emitted by Responses-style response streams.
  *
+ * @stability unstable
  * @category streaming
  * @since 4.0.0
  */
@@ -866,19 +889,21 @@ export type ResponseStreamEvent =
  * string. The `index` field identifies the input item that produced this
  * embedding.
  *
- * @category response
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type Embedding = {
   readonly embedding: ReadonlyArray<number> | string
   readonly index: number
-  readonly object?: string | undefined
+  readonly object?: string | null | undefined
 }
 
 /**
  * Request payload for the embeddings endpoint.
  *
- * @category request
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type CreateEmbeddingRequest = {
@@ -892,37 +917,44 @@ export type CreateEmbeddingRequest = {
 /**
  * Successful response payload returned by the embeddings endpoint.
  *
- * @category response
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type CreateEmbeddingResponse = {
   readonly data: ReadonlyArray<Embedding>
   readonly model: string
-  readonly object?: "list" | undefined
-  readonly usage?: {
-    readonly prompt_tokens: number
-    readonly total_tokens: number
-  } | undefined
+  readonly object?: "list" | null | undefined
+  readonly usage?:
+    | {
+      readonly prompt_tokens: number
+      readonly total_tokens: number
+    }
+    | null
+    | undefined
 }
 
 /**
  * JSON request body accepted by the embeddings endpoint.
  *
- * @category request
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type CreateEmbeddingRequestJson = CreateEmbeddingRequest
 /**
  * Decoded successful embeddings response body.
  *
- * @category response
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type CreateEmbedding200 = CreateEmbeddingResponse
 /**
  * Structured content parts accepted in chat completion messages.
  *
- * @category request
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type ChatCompletionContentPart =
@@ -937,10 +969,19 @@ export type ChatCompletionContentPart =
       readonly detail?: "low" | "high" | "auto" | undefined
     }
   }
+  | {
+    readonly type: "file"
+    readonly file: {
+      readonly filename?: string | undefined
+      readonly file_data?: string | undefined
+      readonly file_id?: string | undefined
+    }
+  }
 /**
  * Tool call data attached to an assistant chat completion message.
  *
- * @category request
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type ChatCompletionRequestToolCall = {
@@ -950,11 +991,13 @@ export type ChatCompletionRequestToolCall = {
     readonly name: string
     readonly arguments: string
   }
+  readonly extra_content?: JsonObject | undefined
 }
 /**
  * Message shapes accepted by the chat completions endpoint.
  *
- * @category request
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type ChatCompletionRequestMessage =
@@ -962,6 +1005,15 @@ export type ChatCompletionRequestMessage =
     readonly role: "system" | "developer" | "user" | "assistant"
     readonly content: string | ReadonlyArray<ChatCompletionContentPart> | null
     readonly tool_calls?: ReadonlyArray<ChatCompletionRequestToolCall> | undefined
+    /**
+     * Assistant reasoning replayed for providers that read it from
+     * `reasoning_content`.
+     */
+    readonly reasoning_content?: string | undefined
+    /**
+     * Assistant reasoning replayed for providers that read it from `reasoning`.
+     */
+    readonly reasoning?: string | undefined
   }
   | {
     readonly role: "tool"
@@ -971,7 +1023,8 @@ export type ChatCompletionRequestMessage =
 /**
  * Function tool definition accepted by the chat completions endpoint.
  *
- * @category request
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type ChatCompletionTool = {
@@ -986,6 +1039,7 @@ export type ChatCompletionTool = {
 /**
  * Controls whether the model may call tools and can force a specific function.
  *
+ * @stability unstable
  * @category configuration
  * @since 4.0.0
  */
@@ -1002,6 +1056,7 @@ export type ChatCompletionToolChoice =
 /**
  * JSON response format configuration for chat completion requests.
  *
+ * @stability unstable
  * @category configuration
  * @since 4.0.0
  */
@@ -1021,7 +1076,8 @@ export type ChatCompletionResponseFormat =
 /**
  * Request payload for the OpenAI-compatible chat completions endpoint.
  *
- * @category request
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type ChatCompletionRequest = {
@@ -1047,20 +1103,23 @@ export type ChatCompletionRequest = {
 /**
  * JSON request body used by this client when creating a chat completion response.
  *
- * @category request
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type CreateResponseRequestJson = ChatCompletionRequest
 /**
  * Decoded successful chat completion response body returned by `createResponse`.
  *
- * @category response
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type CreateResponse200 = ChatCompletionResponse
 /**
  * Decoded server-sent event payload emitted by `createResponseStream`.
  *
+ * @stability unstable
  * @category streaming
  * @since 4.0.0
  */
@@ -1069,22 +1128,22 @@ export type CreateResponse200Sse = ChatCompletionStreamEvent
 const EmbeddingSchema = Schema.Struct({
   embedding: Schema.Union([Schema.Array(Schema.Finite), Schema.String]),
   index: Schema.Int,
-  object: Schema.optionalKey(Schema.String)
+  object: Schema.optionalKey(Schema.NullOr(Schema.String))
 })
 
 const CreateEmbeddingResponseSchema = Schema.Struct({
   data: Schema.Array(EmbeddingSchema),
   model: Schema.String,
-  object: Schema.optionalKey(Schema.Literal("list")),
-  usage: Schema.optionalKey(Schema.Struct({
+  object: Schema.optionalKey(Schema.NullOr(Schema.Literal("list"))),
+  usage: Schema.optionalKey(Schema.NullOr(Schema.Struct({
     prompt_tokens: Schema.Int,
     total_tokens: Schema.Int
-  }))
+  })))
 })
 
 const ChatCompletionToolFunction = Schema.Struct({
   name: Schema.String,
-  arguments: Schema.optionalKey(Schema.String)
+  arguments: Schema.optionalKey(Schema.NullOr(Schema.String))
 })
 
 const ChatCompletionToolFunctionDelta = Schema.Struct({
@@ -1092,20 +1151,23 @@ const ChatCompletionToolFunctionDelta = Schema.Struct({
   // streamed tool-call continuation fragments. `name` must be nullable, else
   // the whole chunk fails validation and its argument delta is dropped.
   name: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  arguments: Schema.optionalKey(Schema.String)
+  arguments: Schema.optionalKey(Schema.NullOr(Schema.String))
 })
 
 const ChatCompletionToolCall = Schema.Struct({
-  id: Schema.optionalKey(Schema.String),
+  id: Schema.optionalKey(Schema.NullOr(Schema.String)),
   index: Schema.optionalKey(Schema.Int),
-  type: Schema.optionalKey(Schema.String),
+  type: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  extra_content: Schema.optionalKey(Schema.NullOr(Schema.JsonObject)),
   function: Schema.optionalKey(ChatCompletionToolFunction)
 })
 
 const ChatCompletionToolCallDelta = Schema.Struct({
-  id: Schema.optionalKey(Schema.String),
+  // Some providers send `id: null` on tool-call continuation fragments.
+  id: Schema.optionalKey(Schema.NullOr(Schema.String)),
   index: Schema.optionalKey(Schema.Int),
-  type: Schema.optionalKey(Schema.String),
+  type: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  extra_content: Schema.optionalKey(Schema.NullOr(Schema.JsonObject)),
   function: Schema.optionalKey(ChatCompletionToolFunctionDelta)
 })
 
@@ -1114,15 +1176,21 @@ const ChatCompletionMessage = Schema.Struct({
   content: Schema.optionalKey(Schema.NullOr(Schema.String)),
   reasoning: Schema.optionalKey(Schema.NullOr(Schema.String)),
   reasoning_content: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  tool_calls: Schema.optionalKey(Schema.Array(ChatCompletionToolCall))
+  refusal: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  tool_calls: Schema.optionalKey(Schema.NullOr(Schema.Array(ChatCompletionToolCall)))
 })
 
 const ChatCompletionDelta = Schema.Struct({
-  role: Schema.optionalKey(Schema.String),
+  // Some providers send `role: null` on streamed text deltas.
+  role: Schema.optionalKey(Schema.NullOr(Schema.String)),
   content: Schema.optionalKey(Schema.NullOr(Schema.String)),
   reasoning: Schema.optionalKey(Schema.NullOr(Schema.String)),
   reasoning_content: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  tool_calls: Schema.optionalKey(Schema.Array(ChatCompletionToolCallDelta))
+  refusal: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  // Some OpenAI-compatible providers send `tool_calls: null` when a streamed
+  // chunk contains only text. Accepting null keeps the text-bearing chunk from
+  // being classified as an unknown event.
+  tool_calls: Schema.optionalKey(Schema.NullOr(Schema.Array(ChatCompletionToolCallDelta)))
 })
 
 const ChatCompletionChoice = Schema.Struct({
@@ -1146,7 +1214,7 @@ const ChatCompletionResponse = Schema.Struct({
   created: Schema.Int,
   choices: Schema.Array(ChatCompletionChoice),
   usage: Schema.optionalKey(Schema.NullOr(ChatCompletionUsage)),
-  service_tier: Schema.optionalKey(Schema.String)
+  service_tier: Schema.optionalKey(Schema.NullOr(Schema.String))
 })
 
 const ChatCompletionChunk = Schema.Struct({
@@ -1155,59 +1223,77 @@ const ChatCompletionChunk = Schema.Struct({
   created: Schema.Int,
   choices: Schema.Array(ChatCompletionChoice),
   usage: Schema.optionalKey(Schema.NullOr(ChatCompletionUsage)),
-  service_tier: Schema.optionalKey(Schema.String)
+  service_tier: Schema.optionalKey(Schema.NullOr(Schema.String))
 })
 
 /**
  * Decoded tool-call object from a chat completion response or streaming chunk.
  *
- * @category response
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type ChatCompletionToolCall = typeof ChatCompletionToolCall.Type
 /**
  * Decoded message object from a non-streaming chat completion choice.
  *
- * @category response
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type ChatCompletionMessage = typeof ChatCompletionMessage.Type
 /**
  * Decoded choice object returned by chat completion responses and chunks.
  *
- * @category response
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type ChatCompletionChoice = typeof ChatCompletionChoice.Type
 /**
  * Decoded token usage summary returned by chat completions.
  *
- * @category response
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type ChatCompletionUsage = typeof ChatCompletionUsage.Type
 /**
  * Decoded successful response from the chat completions endpoint.
  *
- * @category response
+ * @stability unstable
+ * @category models
  * @since 4.0.0
  */
 export type ChatCompletionResponse = typeof ChatCompletionResponse.Type
 /**
  * Decoded streaming chunk emitted by the chat completions endpoint.
  *
+ * @stability unstable
  * @category streaming
  * @since 4.0.0
  */
 export type ChatCompletionChunk = typeof ChatCompletionChunk.Type
 /**
- * Streaming chat completion event, including decoded chunks and the `[DONE]`
- * sentinel.
+ * A parsed chat completion event that does not match the expected chunk schema.
  *
+ * @stability unstable
  * @category streaming
  * @since 4.0.0
  */
-export type ChatCompletionStreamEvent = ChatCompletionChunk | "[DONE]"
+export interface UnknownChatCompletionEvent {
+  readonly _tag: "UnknownChatCompletionEvent"
+  readonly data: unknown
+}
+/**
+ * Streaming chat completion event, including decoded chunks, unknown parsed
+ * events, and the `[DONE]` sentinel.
+ *
+ * @stability unstable
+ * @category streaming
+ * @since 4.0.0
+ */
+export type ChatCompletionStreamEvent = ChatCompletionChunk | UnknownChatCompletionEvent | "[DONE]"
 
 const parseJson = (value: string): unknown => {
   try {
@@ -1226,7 +1312,11 @@ const decodeChatCompletionSseData = (
     return data
   }
   const parsed = parseJson(data)
-  return isChatCompletionChunk(parsed)
-    ? parsed
-    : undefined
+  if (parsed === undefined) {
+    return undefined
+  }
+  return isChatCompletionChunk(parsed) ? parsed : {
+    _tag: "UnknownChatCompletionEvent",
+    data: parsed
+  }
 }

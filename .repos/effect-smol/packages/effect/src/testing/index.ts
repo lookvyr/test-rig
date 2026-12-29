@@ -1,25 +1,42 @@
 /**
+ * @stability unstable
  * @since 4.0.0
  */
 
 // @barrel: Auto-generated exports. Do not edit manually.
 
 /**
- * @since 3.10.0
+ * @stability unstable
+ * @since 4.2.2
  */
-export * as FastCheck from "./FastCheck.ts"
+export * as Assert from "./Assert.ts"
 
 /**
+ * @stability unstable
+ * @since 4.2.2
+ */
+export * as Spy from "./Spy.ts"
+
+/**
+ * @stability stable
  * @since 2.0.0
  */
 export * as TestClock from "./TestClock.ts"
 
 /**
+ * @stability unstable
  * @since 4.0.0
  */
 export * as TestConsole from "./TestConsole.ts"
 
 /**
+ * @stability unstable
  * @since 4.0.0
  */
 export * as TestSchema from "./TestSchema.ts"
+
+/**
+ * @stability unstable
+ * @since 4.1.8
+ */
+export * as TestTerminal from "./TestTerminal.ts"

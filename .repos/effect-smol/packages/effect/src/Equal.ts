@@ -7,12 +7,22 @@
  * comparison builders, and helpers for marking objects that should compare only
  * by reference.
  *
+ * @stability stable
  * @since 2.0.0
  */
 import type { Equivalence } from "./Equivalence.ts"
 import * as Hash from "./Hash.ts"
-import { byReferenceInstances, getAllObjectKeys } from "./internal/equal.ts"
-import { hasProperty } from "./Predicate.ts"
+import {
+  addBackEdge,
+  backEdges,
+  byReferenceInstances,
+  getAllObjectKeys,
+  hashCache,
+  objectKind,
+  opaqueKey,
+  toBytes
+} from "./internal/equal.ts"
+import { hasProperty } from "./internal/predicate.ts"
 
 /**
  * Defines the unique string identifier for the `Equal` interface.
@@ -28,7 +38,7 @@ import { hasProperty } from "./Predicate.ts"
  *
  * **Example** (Implementing Equal on a class)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Equal, Hash } from "effect"
  *
  * class UserId implements Equal.Equal {
@@ -42,14 +52,18 @@ import { hasProperty } from "./Predicate.ts"
  *     return Hash.string(this.id)
  *   }
  * }
+ *
+ * Equal.equals(new UserId("1"), new UserId("1")) // => true
+ * Equal.equals(new UserId("1"), new UserId("2")) // => false
  * ```
  *
  * @see {@link Equal} — the interface that uses this symbol
  * @see {@link isEqual} — type guard for `Equal` implementors
+ * @stability stable
  * @category symbols
  * @since 2.0.0
  */
-export const symbol = "~effect/interfaces/Equal"
+export const symbol = "~effect/Equal"
 
 /**
  * The interface for types that define their own equality logic.
@@ -76,7 +90,7 @@ export const symbol = "~effect/interfaces/Equal"
  *
  * **Example** (Comparing coordinates by value)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Equal, Hash } from "effect"
  *
  * class Coordinate implements Equal.Equal {
@@ -93,13 +107,14 @@ export const symbol = "~effect/interfaces/Equal"
  *   }
  * }
  *
- * console.log(Equal.equals(new Coordinate(1, 2), new Coordinate(1, 2))) // true
- * console.log(Equal.equals(new Coordinate(1, 2), new Coordinate(3, 4))) // false
+ * Equal.equals(new Coordinate(1, 2), new Coordinate(1, 2)) // => true
+ * Equal.equals(new Coordinate(1, 2), new Coordinate(3, 4)) // => false
  * ```
  *
  * @see {@link symbol} — the property key used by the equality method
  * @see {@link equals} — the main comparison function
  * @see {@link isEqual} — type guard for `Equal` implementors
+ * @stability stable
  * @category models
  * @since 2.0.0
  */
@@ -121,53 +136,61 @@ export interface Equal extends Hash.Hash {
  * `[Equal.symbol]` method; if only one operand implements `Equal`, the result
  * is `false`.
  *
- * Dates compare by ISO string, RegExps compare by string representation,
- * arrays compare element-by-element, Maps and Sets compare entries
- * order-independently, and plain objects compare enumerable keys recursively.
- * Functions without an `Equal` implementation compare by reference. Circular
- * references are handled when both structures are circular at the same depth.
+ * Dates compare by ISO string, RegExps and `URLSearchParams` compare by
+ * string representation, arrays compare element-by-element (a hole differs
+ * from `undefined`), Maps and Sets compare entries order-independently, and
+ * plain objects compare enumerable keys recursively. Functions, DOM nodes, DOM
+ * ranges, `Headers`, `FormData`, and iterators (generators, built-in
+ * iterators, and anything else inheriting from `Iterator.prototype` or
+ * `AsyncIterator.prototype`) without an `Equal` implementation compare by
+ * reference. Circular structures use coinductive equality.
  *
- * Hash values are checked first as a fast-path rejection. The function also
- * supports dual data-last usage: call it with one argument to get a curried
- * predicate.
+ * Custom `Hash` implementations and already-cached structural hashes are
+ * checked first as a fast-path rejection. The function also supports dual
+ * data-last usage: call it with one argument to get a curried predicate.
  *
  * **Gotchas**
  *
- * - Results are cached per object pair in a WeakMap. **Objects must not be
+ * - Object-pair results are cached in a WeakMap. **Objects must not be
  *   mutated after their first comparison.**
- * - Map and Set comparisons are O(n²) in size.
+ * - Map and Set entries are matched within groups of equal hashes, so they
+ *   are O(n) for well-distributed hashes and O(n²) when every hash collides.
+ * - Only state reachable through properties is compared. Values that keep it
+ *   elsewhere, such as `Promise`, `Blob`, or classes with `#private`
+ *   fields, can compare equal when their contents differ. Implement `Equal`
+ *   or use {@link byReference} for them.
+ * - Values from another realm (an iframe or a `node:vm` context) are not
+ *   supported. Built-in types such as Dates, Maps, Sets, and iterators are
+ *   recognised through this realm's constructors and prototypes, so foreign
+ *   ones can compare incorrectly or throw.
  *
  * **Example** (Comparing values)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Equal } from "effect"
  *
- * // Primitives
- * console.log(Equal.equals(1, 1))         // true
- * console.log(Equal.equals(NaN, NaN))     // true
- * console.log(Equal.equals("a", "b"))     // false
+ * Equal.equals(1, 1) // => true
+ * Equal.equals(NaN, NaN) // => true
+ * Equal.equals("a", "b") // => false
  *
- * // Objects and arrays
- * console.log(Equal.equals({ a: 1, b: 2 }, { a: 1, b: 2 })) // true
- * console.log(Equal.equals([1, [2, 3]], [1, [2, 3]]))         // true
+ * Equal.equals({ a: 1, b: 2 }, { a: 1, b: 2 }) // => true
+ * Equal.equals([1, [2, 3]], [1, [2, 3]]) // => true
  *
- * // Dates
- * console.log(Equal.equals(new Date("2024-01-01"), new Date("2024-01-01"))) // true
+ * Equal.equals(new Date("2024-01-01"), new Date("2024-01-01")) // => true
  *
- * // Maps (order-independent)
  * const m1 = new Map([["a", 1], ["b", 2]])
  * const m2 = new Map([["b", 2], ["a", 1]])
- * console.log(Equal.equals(m1, m2)) // true
+ * Equal.equals(m1, m2) // => true
  *
- * // Curried form
  * const is5 = Equal.equals(5)
- * console.log(is5(5)) // true
- * console.log(is5(3)) // false
+ * is5(5) // => true
+ * is5(3) // => false
  * ```
  *
  * @see {@link Equal} — the interface for custom equality
  * @see {@link isEqual} — check whether a value implements `Equal`
  * @see {@link asEquivalence} — wrap `equals` as an `Equivalence`
+ * @stability stable
  * @category equality
  * @since 2.0.0
  */
@@ -181,131 +204,125 @@ export function equals(): any {
 }
 
 function compareBoth(self: unknown, that: unknown): boolean {
-  if (self === that) return true
-  if (self == null || that == null) return false
+  if (self == null || that == null) return self === that
   const selfType = typeof self
-  if (selfType !== typeof that) {
-    return false
+  if (selfType !== "object" && selfType !== "function") {
+    return self === that || (self !== self && that !== that)
   }
-  // Special case for NaN: NaN should be considered equal to NaN
-  if (selfType === "number" && self !== self && that !== that) {
+  if (self === that) {
+    // A shared reference can close a cycle on one side; hashing records any back-edge.
+    if (pathLeft.length > 0 && !hashCache.has(self)) Hash.hash(self)
     return true
   }
-  if (selfType !== "object" && selfType !== "function") {
+  if (selfType !== typeof that || byReferenceInstances.has(self) || byReferenceInstances.has(that)) {
     return false
   }
-
-  if (byReferenceInstances.has(self) || byReferenceInstances.has(that)) {
-    return false
-  }
-
-  // For objects and functions, use cached comparison
-  return withCache(self, that, compareObjects)
+  return compareObjects(self, that)
 }
 
-/** Helper to run comparison with proper visited tracking */
-function withVisitedTracking(
-  self: object,
-  that: object,
-  fn: () => boolean
-): boolean {
-  const hasLeft = visitedLeft.has(self)
-  const hasRight = visitedRight.has(that)
-  // Check for circular references before adding
-  if (hasLeft && hasRight) {
-    return true // Both are circular at the same level
-  }
-  if (hasLeft || hasRight) {
-    return false // Only one is circular
-  }
-  visitedLeft.add(self)
-  visitedRight.add(that)
-  const result = fn()
-  visitedLeft.delete(self)
-  visitedRight.delete(that)
-  return result
-}
-
-const visitedLeft = new WeakSet<object>()
-const visitedRight = new WeakSet<object>()
-
-/** Helper to perform cached object comparison */
 function compareObjects(self: object, that: object): boolean {
-  if (Hash.hash(self) !== Hash.hash(that)) {
-    return false
-  } else if (self instanceof Date) {
-    if (!(that instanceof Date)) return false
-    return self.toISOString() === that.toISOString()
-  } else if (self instanceof RegExp) {
-    if (!(that instanceof RegExp)) return false
-    return self.toString() === that.toString()
+  const depth = pathLeft.length
+  const prev = seen.get(self)
+  if (prev === that) return true
+  let known: WeakMap<object, boolean> | undefined
+  if (!depth || prev !== undefined) {
+    known = results.get(self)
+    const cached = known?.get(that)
+    if (cached !== undefined) return cached
   }
-  const selfIsEqual = isEqual(self)
-  const thatIsEqual = isEqual(that)
-  if (selfIsEqual !== thatIsEqual) return false
-  const bothEquals = selfIsEqual && thatIsEqual
-  if (typeof self === "function" && !bothEquals) {
-    return false
-  }
-  return withVisitedTracking(self, that, () => {
-    if (bothEquals) {
-      return (self as any)[symbol](that)
-    } else if (Array.isArray(self)) {
-      if (!Array.isArray(that) || self.length !== that.length) {
-        return false
-      }
-      return compareArrays(self, that)
-    } else if (ArrayBuffer.isView(self)) {
-      if (!ArrayBuffer.isView(that) || self.byteLength !== that.byteLength) {
-        return false
-      }
-      return compareTypedArrays(self as Uint8Array, that as Uint8Array)
-    } else if (self instanceof Map) {
-      if (!(that instanceof Map) || self.size !== that.size) {
-        return false
-      }
-      return compareMaps(self, that)
-    } else if (self instanceof Set) {
-      if (!(that instanceof Set) || self.size !== that.size) {
-        return false
-      }
-      return compareSets(self, that)
+  let revisited = false
+  for (let i = depth; i-- > 0;) {
+    const sameLeft = pathLeft[i] === self
+    if (sameLeft || pathRight[i] === that) {
+      addBackEdge()
+      // A repeated pair closes a cycle under coinductive equality.
+      if (sameLeft && pathRight[i] === that) return true
+      revisited = true
     }
-    return compareRecords(self as any, that as any)
-  })
-}
-
-function withCache(self: object, that: object, f: (a: any, b: any) => boolean): boolean {
-  // Check cache first
-  let selfMap = equalityCache.get(self)
-  if (!selfMap) {
-    selfMap = new WeakMap()
-    equalityCache.set(self, selfMap)
-  } else if (selfMap.has(that)) {
-    return selfMap.get(that)!
   }
-
-  // Perform the comparison
-  const result = f(self, that)
-
-  // Cache the result bidirectionally
-  selfMap.set(that, result)
-
-  let thatMap = equalityCache.get(that)
-  if (!thatMap) {
-    thatMap = new WeakMap()
-    equalityCache.set(that, thatMap)
+  // Reject mismatched cycle lengths instead of unrolling both loops.
+  if (revisited && Hash.hash(self) !== Hash.hash(that)) return false
+  const seenBack = backEdges
+  pathLeft.push(self)
+  pathRight.push(that)
+  let result: boolean
+  try {
+    result = compareStructure(self, that)
+  } finally {
+    pathLeft.pop()
+    pathRight.pop()
+    if (!depth) seen.clear()
   }
-  thatMap.set(self, result)
-
+  // Cyclic hashes depend on entry point; verify hash agreement.
+  if (seenBack !== backEdges) return result && Hash.hash(self) === Hash.hash(that)
+  // Only cache acyclic results so nested lookups never skip a back-edge.
+  if (depth && prev === undefined) {
+    if (result) seen.set(self, that)
+  } else {
+    if (!known) results.set(self, known = new WeakMap())
+    known.set(that, result)
+  }
   return result
 }
 
-const equalityCache = new WeakMap<object, WeakMap<object, boolean>>()
+// The pairs on the current comparison's path (the coinductive assumptions).
+const pathLeft: Array<object> = []
+const pathRight: Array<object> = []
+const seen = new Map<object, object>()
+const results = new WeakMap<object, WeakMap<object, boolean>>()
+
+function compareStructure(self: object, that: object): boolean {
+  const selfHash = hashCache.get(self)
+  if (selfHash !== undefined && selfHash !== (hashCache.get(that) ?? selfHash)) return false
+  const kind = objectKind(self)
+  if (kind === 1 || kind === 2) {
+    if (objectKind(that) !== kind) return false
+    if (kind === 2) return self.toString() === that.toString()
+    if (Hash.hash(self) !== Hash.hash(that)) return false
+    const a = (self as Date).getTime()
+    const b = (that as Date).getTime()
+    return a === b || (a !== a && b !== b)
+  }
+  const bothEquals = isEqual(self)
+  if (bothEquals !== isEqual(that) || (typeof self === "function" && !bothEquals)) {
+    return false
+  }
+  if ((bothEquals || Hash.isHash(self) || Hash.isHash(that)) && Hash.hash(self) !== Hash.hash(that)) {
+    return false
+  }
+  if (bothEquals) {
+    return (self as Equal)[symbol](that as Equal)
+  }
+  if (kind !== objectKind(that)) {
+    return false
+  }
+  if (kind >= 7) {
+    const selfBytes = toBytes(self as ArrayBufferLike | DataView, kind)
+    const thatBytes = toBytes(that as ArrayBufferLike | DataView, kind)
+    return selfBytes !== undefined && thatBytes !== undefined && compareTypedArrays(selfBytes, thatBytes)
+  } else if (kind === 5) {
+    return compareArrays(self as Array<unknown>, that as Array<unknown>)
+  } else if (kind === 6) {
+    return (self as ArrayBufferView).byteLength === (that as ArrayBufferView).byteLength &&
+      compareTypedArrays(self as Uint8Array, that as Uint8Array)
+  } else if (kind === 3) {
+    return (self as Map<unknown, unknown>).size === (that as Map<unknown, unknown>).size &&
+      compareHashed(self as Map<unknown, unknown>, that as Map<unknown, unknown>, entryHash, equalEntries)
+  } else if (kind === 4) {
+    return (self as Set<unknown>).size === (that as Set<unknown>).size &&
+      compareHashed(self as Set<unknown>, that as Set<unknown>, Hash.hash, compareBoth)
+  }
+  const key = opaqueKey(self)
+  return key === opaqueKey(that) && (key !== undefined || compareRecords(self as any, that as any))
+}
 
 function compareArrays(self: Array<unknown>, that: Array<unknown>): boolean {
+  if (self.length !== that.length) {
+    return false
+  }
   for (let i = 0; i < self.length; i++) {
-    if (!compareBoth(self[i], that[i])) {
+    // A hole differs from an own `undefined` element.
+    if (i in self !== i in that || !compareBoth(self[i], that[i])) {
       return false
     }
   }
@@ -331,63 +348,71 @@ function compareRecords(
 ): boolean {
   const selfKeys = getAllObjectKeys(self)
   const thatKeys = getAllObjectKeys(that)
-
-  if (selfKeys.size !== thatKeys.size) {
+  const thatIsSet = thatKeys instanceof Set
+  if ((selfKeys instanceof Set ? selfKeys.size : selfKeys.length) !== (thatIsSet ? thatKeys.size : thatKeys.length)) {
     return false
   }
-
   for (const key of selfKeys) {
-    if (!(thatKeys.has(key)) || !compareBoth(self[key], that[key])) {
+    if (!(thatIsSet ? thatKeys.has(key) : Object.hasOwn(that, key)) || !compareBoth(self[key], that[key])) {
       return false
     }
   }
-
   return true
 }
 
-/** @internal */
-export function makeCompareMap<K, V>(keyEquivalence: Equivalence<K>, valueEquivalence: Equivalence<V>) {
-  return function compareMaps(self: Iterable<[K, V]>, that: Iterable<[K, V]>): boolean {
-    for (const [selfKey, selfValue] of self) {
-      let found = false
-      for (const [thatKey, thatValue] of that) {
-        if (keyEquivalence(selfKey, thatKey) && valueEquivalence(selfValue, thatValue)) {
-          found = true
-          break
+// Match items one-to-one within equal-hash groups.
+function compareHashed<A>(
+  self: Iterable<A>,
+  that: Iterable<A>,
+  hashOf: (item: A) => number,
+  equivalent: (self: A, that: A) => boolean
+): boolean {
+  const groups = new Map<number, Array<A>>()
+  let remaining = 0
+  for (const item of that) {
+    const h = hashOf(item)
+    const group = groups.get(h)
+    if (group) group.push(item)
+    else groups.set(h, [item])
+    remaining++
+  }
+  outer: for (const item of self) {
+    const group = groups.get(hashOf(item))
+    if (group) {
+      for (let i = 0; i < group.length; i++) {
+        if (equivalent(item, group[i])) {
+          group[i] = group[group.length - 1]
+          group.pop()
+          remaining--
+          continue outer
         }
       }
-      if (!found) {
-        return false
-      }
     }
-
-    return true
+    return false
   }
+  return remaining === 0
 }
 
-const compareMaps = makeCompareMap(compareBoth, compareBoth)
+const entryHash = (entry: readonly [unknown, unknown]): number => Hash.hash(entry[0])
+
+const equalEntries = <K, V>(self: readonly [K, V], that: readonly [K, V]): boolean =>
+  compareBoth(self[0], that[0]) && compareBoth(self[1], that[1])
+
+const sameGroup = (): number => 0
+
+/** @internal */
+export function makeCompareMap<K, V>(keyEquivalence: Equivalence<K>, valueEquivalence: Equivalence<V>) {
+  return makeCompareSet<readonly [K, V]>((self, that) =>
+    keyEquivalence(self[0], that[0]) && valueEquivalence(self[1], that[1])
+  )
+}
 
 /** @internal */
 export function makeCompareSet<A>(equivalence: Equivalence<A>) {
   return function compareSets(self: Iterable<A>, that: Iterable<A>): boolean {
-    for (const selfValue of self) {
-      let found = false
-      for (const thatValue of that) {
-        if (equivalence(selfValue, thatValue)) {
-          found = true
-          break
-        }
-      }
-      if (!found) {
-        return false
-      }
-    }
-
-    return true
+    return compareHashed(self, that, sameGroup, equivalence)
   }
 }
-
-const compareSets = makeCompareSet(compareBoth)
 
 /**
  * Checks whether a value implements the {@link Equal} interface.
@@ -400,13 +425,13 @@ const compareSets = makeCompareSet(compareBoth)
  * **Details**
  *
  * - Pure function, no side effects.
- * - Returns `true` if and only if `u` has a property keyed by
- *   {@link symbol}.
+ * - Returns `true` if and only if `u` has a function keyed by {@link symbol}.
+ *   Data that merely carries the key, such as parsed JSON, is not `Equal`.
  * - Acts as a TypeScript type guard, narrowing the input to {@link Equal}.
  *
  * **Example** (Checking Equal values)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Equal, Hash } from "effect"
  *
  * class Token implements Equal.Equal {
@@ -419,17 +444,18 @@ const compareSets = makeCompareSet(compareBoth)
  *   }
  * }
  *
- * console.log(Equal.isEqual(new Token("abc"))) // true
- * console.log(Equal.isEqual({ x: 1 }))         // false
- * console.log(Equal.isEqual(42))                // false
+ * Equal.isEqual(new Token("abc")) // => true
+ * Equal.isEqual({ x: 1 }) // => false
+ * Equal.isEqual(42) // => false
  * ```
  *
  * @see {@link Equal} — the interface being checked
  * @see {@link symbol} — the property key that signals `Equal` support
+ * @stability stable
  * @category guards
  * @since 2.0.0
  */
-export const isEqual = (u: unknown): u is Equal => hasProperty(u, symbol)
+export const isEqual = (u: unknown): u is Equal => hasProperty(u, symbol) && typeof u[symbol] === "function"
 
 /**
  * Wraps {@link equals} as an `Equivalence<A>`.
@@ -447,15 +473,14 @@ export const isEqual = (u: unknown): u is Equal => hasProperty(u, symbol)
  *
  * **Example** (Deduplicating with Equal semantics)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Array, Equal } from "effect"
  *
- * const eq = Equal.asEquivalence<number>()
- * const result = Array.dedupeWith([1, 2, 2, 3, 1], eq)
- * console.log(result) // [1, 2, 3]
+ * Array.dedupeWith([1, 2, 2, 3, 1], Equal.asEquivalence<number>()) // => [1, 2, 3]
  * ```
  *
  * @see {@link equals} — the underlying comparison function
+ * @stability stable
  * @category instances
  * @since 4.0.0
  */
@@ -481,23 +506,24 @@ export const asEquivalence: <A>() => Equivalence<A> = () => equals
  *
  * **Example** (Opting out of structural equality)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Equal } from "effect"
  *
  * const a = { x: 1 }
  * const b = { x: 1 }
  *
- * console.log(Equal.equals(a, b)) // true  (structural)
+ * Equal.equals(a, b) // => true
  *
  * const aRef = Equal.byReference(a)
- * console.log(Equal.equals(aRef, b))    // false (reference)
- * console.log(Equal.equals(aRef, aRef)) // true  (same reference)
- * console.log(aRef.x)                   // 1     (proxy reads through)
+ * Equal.equals(aRef, b) // => false
+ * Equal.equals(aRef, aRef) // => true
+ * aRef.x // => 1
  * ```
  *
  * @see {@link byReferenceUnsafe} — same effect without a proxy (mutates the
  *   original)
  * @see {@link equals} — the comparison function affected by this opt-out
+ * @stability stable
  * @category equality
  * @since 4.0.0
  */
@@ -526,21 +552,22 @@ export const byReference = <T extends object>(obj: T): T => byReferenceUnsafe(ne
  *
  * **Example** (Marking an object for reference equality)
  *
- * ```ts
+ * ```ts import.meta.vitest
  * import { Equal } from "effect"
  *
  * const obj1 = { a: 1, b: 2 }
  * const obj2 = { a: 1, b: 2 }
  *
- * Equal.byReferenceUnsafe(obj1)
+ * const marked = Equal.byReferenceUnsafe(obj1)
  *
- * console.log(Equal.equals(obj1, obj2))   // false (reference)
- * console.log(Equal.equals(obj1, obj1))   // true  (same reference)
- * console.log(obj1 === Equal.byReferenceUnsafe(obj1)) // true (same object)
+ * Equal.equals(obj1, obj2) // => false
+ * Equal.equals(obj1, obj1) // => true
+ * marked === obj1 // => true
  * ```
  *
  * @see {@link byReference} — safer alternative that creates a proxy
  * @see {@link equals} — the comparison function affected by this opt-out
+ * @stability stable
  * @category unsafe
  * @since 4.0.0
  */
