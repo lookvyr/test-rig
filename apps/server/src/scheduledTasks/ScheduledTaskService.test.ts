@@ -669,6 +669,31 @@ const slowLaunchLayer = ScheduledTaskService.layer.pipe(
   ),
 );
 
+it.effect(
+  "the first poll corrects a future interval slot without launching or changing paused tasks",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const saved = "2026-11-01T09:00:00.000Z";
+      const next = "2026-11-01T09:01:00.000Z";
+      yield* TestClock.setTime(Date.parse("2026-11-01T06:00:00Z"));
+      yield* insertRow(sql, { id: "active", next, enabled: 1, status: "never" }, saved);
+      yield* insertRow(sql, { id: "paused", next, enabled: 0, status: "never" }, saved);
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        // Registration forks the first poll. Drain it without advancing the next tick.
+        yield* TestClock.adjust(0);
+        const { tasks } = yield* service.list();
+        assert.equal(
+          tasks.find((task) => task.id === "active")?.nextRunAt,
+          "2026-11-01T06:01:00.000Z",
+        );
+        assert.equal(tasks.find((task) => task.id === "paused")?.nextRunAt, next);
+        assert.isTrue(tasks.every((task) => task.runCount === 0));
+      }).pipe(Effect.provide(slowLaunchLayer), Effect.scoped);
+    }).pipe(Effect.provide(SqlitePersistenceMemory)),
+);
+
 it.effect("runs a one-time schedule once and rejects past times", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse("2026-11-01T07:59:00.000Z"));

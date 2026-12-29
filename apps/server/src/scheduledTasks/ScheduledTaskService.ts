@@ -48,6 +48,8 @@ import {
   currentFixedTimeSlot,
   isMissedFixedTimeRun,
   isSameSchedule,
+  makeSlotCorrections,
+  rezonedFixedTimeSlot,
   nextScheduledRunAt,
 } from "./Schedule.ts";
 
@@ -146,7 +148,8 @@ const UNSUCCESSFUL_RUN_ERRORS = {
   cancelled: "The run was cancelled.",
   rolled_back: "The run was rolled back.",
 } as const;
-const localNow = DateTime.withCurrentZoneLocal(DateTime.nowInCurrentZone);
+// Resolve the local zone on every read. A running server can move between zones.
+const localNow = Effect.map(DateTime.now, (now) => DateTime.setZone(now, DateTime.zoneMakeLocal()));
 
 function nextRunAt(
   task: Pick<ScheduledTask, "enabled" | "schedule">,
@@ -1315,8 +1318,69 @@ export const layer = Layer.effect(
       if (updated.length > 0) yield* notifyChanged;
     });
 
+    const slotCorrections = makeSlotCorrections();
+    // Saved slots are instants, so a zone change leaves them at the old zone's time of day,
+    // and a clock that was ahead leaves them further away than the schedule allows.
+    const correctSlots = Effect.fn("ScheduledTaskService.correctSlots")(function* (
+      now: DateTime.Zoned,
+    ) {
+      const rows = yield* sql<{
+        readonly task_id: string;
+        readonly schedule_json: string;
+        readonly next_run_at: string;
+        readonly last_run_at: string | null;
+        readonly saved_at: string;
+      }>`
+        SELECT task_id, schedule_json, next_run_at, last_run_at,
+          -- A run that ends after the clock is put back still counted from its start.
+          MAX(updated_at, COALESCE(last_run_at, updated_at)) AS saved_at
+        FROM scheduled_tasks
+        WHERE enabled = 1 AND next_run_at IS NOT NULL AND last_run_status <> 'running'
+      `;
+      for (const row of rows) {
+        const schedule = yield* Effect.option(decodeScheduleJson(row.schedule_json));
+        const saved = DateTime.make(row.next_run_at);
+        if (Option.isNone(schedule) || Option.isNone(saved)) continue;
+        const savedAt = Option.getOrUndefined(DateTime.make(row.saved_at));
+        const slot =
+          slotCorrections.correct(
+            row.task_id,
+            schedule.value,
+            saved.value,
+            now,
+            savedAt,
+            row.last_run_at === null
+              ? undefined
+              : Option.getOrUndefined(DateTime.make(row.last_run_at)),
+          ) ?? rezonedFixedTimeSlot(schedule.value, saved.value, now);
+        if (slot === null) continue;
+        const changed = yield* sql`
+          UPDATE scheduled_tasks SET next_run_at = ${iso(slot)}, updated_at = ${iso(now)}
+          WHERE task_id = ${row.task_id} AND next_run_at = ${row.next_run_at}
+            AND schedule_json = ${row.schedule_json} AND enabled = 1 AND last_run_status <> 'running'
+          RETURNING task_id
+        `;
+        if (changed.length > 0) yield* notifyChanged;
+      }
+    });
+    // Unset until the first poll, which also covers a zone change while the server was off.
+    const slotsZone = yield* Ref.make<string | null>(null);
+
     const runDueTasks = Effect.fn("ScheduledTaskService.runDueTasks")(function* () {
       const now = yield* localNow;
+      const zone = DateTime.zoneToString(now.zone);
+      const clock = slotCorrections.observe(DateTime.toEpochMillis(now));
+      const previousZone = yield* Ref.get(slotsZone);
+      // A run that was already in flight when time moved back can still save an old slot.
+      if (previousZone !== zone || clock.returned || clock.behind) {
+        yield* correctSlots(now).pipe(
+          Effect.mapError((cause) =>
+            taskError("Could not correct the next run of scheduled tasks.", { cause }),
+          ),
+        );
+        yield* Ref.set(slotsZone, zone);
+        if (previousZone !== null && previousZone !== zone) yield* notifyChanged;
+      }
       const tasks = yield* listDueTasks(now).pipe(
         Effect.mapError((cause) => taskError("Could not list schedule tasks.", { cause })),
       );
@@ -1499,7 +1563,7 @@ export const layer = Layer.effect(
       listRows().pipe(
         Effect.map((tasks) => ({
           tasks,
-          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          timeZone: DateTime.zoneToString(DateTime.zoneMakeLocal()),
         })),
         Effect.mapError((cause) => taskError("Could not list schedule tasks.", { cause })),
       );

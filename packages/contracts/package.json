@@ -20,6 +20,7 @@
     "./providerInstance": "./src/providerInstance.ts",
     "./providerPolicy": "./src/providerPolicy.ts",
     "./pullRequest": "./src/pullRequest.ts",
+    "./scheduledTask": "./src/scheduledTask.ts",
     "./settings": {
       "types": "./src/settings.ts",
       "import": "./src/settings.ts"

@@ -10,6 +10,7 @@
  *
  * @module ServerSettings
  */
+import { watchDirectoryEntry, watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
 import {
   DEFAULT_TEXT_GENERATION_MODEL,
   DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
@@ -673,7 +674,17 @@ const make = Effect.gen(function* () {
         Option.match({
           onNone: () => Stream.empty,
           onSome: (linkTargetPath) =>
-            watchFileChanges(linkTargetPath).pipe(Stream.ignore({ log: true })),
+            // An atomic directory replacement leaves the old watch on the old inode.
+            watchDirectoryReplacements(
+              (ready) => watchDirectoryEntry(pathService.dirname(linkTargetPath), ready),
+              Stream.merge(
+                watchFileChanges(linkTargetPath).pipe(
+                  Stream.as(undefined),
+                  Stream.ignore({ log: true }),
+                ),
+                Stream.make(undefined),
+              ),
+            ),
         }),
       ),
     );
