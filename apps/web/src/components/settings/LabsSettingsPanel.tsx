@@ -287,7 +287,7 @@ function WorkflowsRows() {
         {...searchableSetting("workflows-beta")}
         serverScoped
         settingKeys={["workflowsEnabled"]}
-        description="Run trusted TypeScript files from this server’s workflows folder. Workflows can launch agents and write to enabled GitHub and Jira projects without a separate confirmation. Turning this off suspends runs."
+        description="Run multi-step workflows from files in the workflows folder of this server's Test Rig home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again."
         control={
           <ScopedSwitch
             settingKeys={["workflowsEnabled"]}
