@@ -52,6 +52,66 @@ layer("NodeSqliteClient", (it) => {
     }),
   );
 
+  it.effect("applies integer and result modes on every use of a cached statement", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const integer = sql`SELECT 42 AS n`;
+      const safe = Effect.provideService(SqlClient.SafeIntegers, true);
+      assert.deepEqual(yield* safe(integer), [{ n: 42n }]);
+      assert.deepEqual(yield* integer.values, [[42]]);
+      assert.deepEqual(yield* safe(integer.values), [[42n]]);
+      assert.deepEqual(yield* integer.raw, [{ n: 42 }]);
+      assert.deepEqual(yield* safe(integer.valuesUnprepared), [[42n]]);
+      assert.deepEqual(yield* integer, [{ n: 42 }]);
+      assert.deepEqual(yield* safe(integer.unprepared), [{ n: 42n }]);
+      assert.deepEqual(yield* safe(sql`SELECT 9223372036854775807 AS n`.values), [
+        [9223372036854775807n],
+      ]);
+    }),
+  );
+
+  it.effect("does not strand a transaction after inserting a 64-bit rowid", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE huge (id INTEGER PRIMARY KEY)`;
+      yield* sql`CREATE TABLE unrelated (value TEXT)`;
+      const insert = (id: bigint) => sql`INSERT INTO huge VALUES (${id})`;
+      yield* insert(9007199254740993n);
+      yield* insert(9007199254740994n).values;
+      yield* insert(9007199254740995n).unprepared;
+      yield* insert(9007199254740996n).valuesUnprepared;
+      const result = yield* insert(9007199254740997n).raw.pipe(
+        Effect.provideService(SqlClient.SafeIntegers, true),
+      );
+      assert.deepEqual(result, { changes: 1n, lastInsertRowid: 9007199254740997n });
+      const count = sql`SELECT count(*) AS n FROM unrelated`;
+      assert.deepEqual(yield* sql.withTransaction(count), [{ n: 0 }]);
+      assert.deepEqual(yield* sql.withTransaction(count), [{ n: 0 }]);
+      const failed = yield* sql
+        .withTransaction(
+          sql`INSERT INTO unrelated VALUES ('rollback')`.pipe(Effect.andThen(Effect.fail("abort"))),
+        )
+        .pipe(Effect.flip);
+      assert.equal(failed, "abort");
+      assert.deepEqual(yield* sql.withTransaction(count), [{ n: 0 }]);
+      assert.deepEqual(yield* insert(5n).raw, { changes: 1, lastInsertRowid: 5 });
+    }),
+  );
+
+  it.effect("rolls back a failed deferred commit before returning the connection", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA foreign_keys = ON`;
+      yield* sql`CREATE TABLE parent (id INTEGER PRIMARY KEY)`;
+      yield* sql`CREATE TABLE child (pid INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)`;
+      const failure = yield* sql
+        .withTransaction(sql`INSERT INTO child VALUES (123)`)
+        .pipe(Effect.flip);
+      assert.equal(failure.reason._tag, "ConstraintError");
+      assert.deepEqual(yield* sql.withTransaction(sql`SELECT * FROM child`), []);
+    }),
+  );
+
   it.effect("returns a typed failure when an unprepared statement cannot be prepared", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

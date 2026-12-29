@@ -160,98 +160,75 @@ const make = Effect.fn("makeWithDatabase")(function* (
         Exit.isSuccess(exit) ? (options.prepareCacheTTL ?? Duration.minutes(10)) : Duration.zero,
     });
 
-    const runStatement = (
-      statement: NodeSqlite.StatementSync,
+    // Node's statement type doesn't reflect setReturnArrays or the difference
+    // between rows and the change record returned by run().
+    function run(
+      sql: string,
       params: ReadonlyArray<unknown>,
-      raw: boolean,
-    ) =>
-      Effect.withFiber<ReadonlyArray<any>, SqlError>((fiber) => {
-        try {
-          statement.setReadBigInts(Boolean(Context.get(fiber.context, Client.SafeIntegers)));
-          if (hasRows(statement)) {
-            return Effect.succeed(statement.all(...(params as any)));
-          }
-          const result = statement.run(...(params as any));
-          return Effect.succeed(raw ? (result as unknown as ReadonlyArray<any>) : []);
-        } catch (cause) {
-          return Effect.fail(
-            new SqlError({
-              reason: classifyError(cause, "Failed to execute statement", "execute"),
-            }),
-          );
-        }
-      });
-
-    const run = (sql: string, params: ReadonlyArray<unknown>, raw = false) =>
-      Effect.flatMap(Cache.get(prepareCache, sql), (s) => runStatement(s, params, raw));
-
-    const runStatementValues = (
-      statement: NodeSqlite.StatementSync,
+      mode: "rows",
+      cached?: boolean,
+    ): Effect.Effect<ReadonlyArray<object>, SqlError>;
+    function run(
+      sql: string,
       params: ReadonlyArray<unknown>,
-    ) =>
-      Effect.acquireUseRelease(
-        Effect.succeed(statement),
-        (statement) =>
+      mode: "values",
+      cached?: boolean,
+    ): Effect.Effect<ReadonlyArray<ReadonlyArray<unknown>>, SqlError>;
+    function run(
+      sql: string,
+      params: ReadonlyArray<unknown>,
+      mode: "raw",
+    ): Effect.Effect<unknown, SqlError>;
+    function run(
+      sql: string,
+      params: ReadonlyArray<unknown>,
+      mode: "rows" | "raw" | "values",
+      cached = true,
+    ): Effect.Effect<unknown, SqlError> {
+      return Effect.flatMap(cached ? Cache.get(prepareCache, sql) : prepare(sql), (statement) =>
+        Effect.withFiber((fiber) =>
           Effect.try({
             try: () => {
-              if (hasRows(statement)) {
-                statement.setReturnArrays(true);
-                // Safe to cast to array after we've setReturnArrays(true)
-                return statement.all(...(params as any)) as unknown as ReadonlyArray<
-                  ReadonlyArray<unknown>
-                >;
+              // Both switches persist on cached statements. Set them on every use.
+              const rows = hasRows(statement);
+              const safe = Context.get(fiber.context, Client.SafeIntegers);
+              // Even BEGIN reports the last insert rowid. If it exceeded 2^53,
+              // converting an unused result to number can throw after BEGIN succeeded.
+              statement.setReadBigInts(safe || (!rows && mode !== "raw"));
+              const bindings = params as ReadonlyArray<NodeSqlite.SQLInputValue>;
+              if (!rows) {
+                const result = statement.run(...bindings);
+                return mode === "raw" ? result : [];
               }
-              statement.run(...(params as any));
-              return [];
+              statement.setReturnArrays(mode === "values");
+              return statement.all(...bindings);
             },
             catch: (cause) =>
               new SqlError({
                 reason: classifyError(cause, "Failed to execute statement", "execute"),
               }),
           }),
-        (statement) =>
-          Effect.try({
-            try: () => {
-              if (hasRows(statement)) {
-                statement.setReturnArrays(false);
-              }
-            },
-            catch: (cause) =>
-              new SqlError({
-                reason: classifyError(
-                  cause,
-                  "Failed to reset statement result mode",
-                  "resetResultMode",
-                ),
-              }),
-          }).pipe(Effect.orDie),
+        ),
       );
-
-    const runValues = (sql: string, params: ReadonlyArray<unknown>) =>
-      Effect.flatMap(Cache.get(prepareCache, sql), (statement) =>
-        runStatementValues(statement, params),
-      );
+    }
 
     return identity<Connection>({
       execute(sql, params, rowTransform) {
-        return rowTransform ? Effect.map(run(sql, params), rowTransform) : run(sql, params);
+        const result = run(sql, params, "rows");
+        return rowTransform ? Effect.map(result, rowTransform) : result;
       },
       executeRaw(sql, params) {
-        return run(sql, params, true);
+        return run(sql, params, "raw");
       },
       executeValues(sql, params) {
-        return runValues(sql, params);
+        return run(sql, params, "values");
       },
       executeValuesUnprepared(sql, params) {
-        return Effect.flatMap(prepare(sql), (statement) =>
-          runStatementValues(statement, params ?? []),
-        );
+        return run(sql, params ?? [], "values", false);
       },
       executeUnprepared(sql, params, rowTransform) {
-        const effect = prepare(sql).pipe(
-          Effect.flatMap((statement) => runStatement(statement, params ?? [], false)),
-        );
-        return rowTransform ? Effect.map(effect, rowTransform) : effect;
+        const result = run(sql, params ?? [], "rows", false);
+        return rowTransform ? Effect.map(result, rowTransform) : result;
       },
       executeStream(_sql, _params) {
         return Stream.die(new UnsupportedNodeSqliteOperationError());
@@ -277,6 +254,8 @@ const make = Effect.fn("makeWithDatabase")(function* (
     acquirer,
     compiler,
     transactionAcquirer,
+    // A deferred constraint can fail at COMMIT with the transaction still open.
+    onCommitFailure: (conn) => Effect.asVoid(conn.executeUnprepared("ROLLBACK", [], undefined)),
     // Take the write lock before any reads so another writer cannot invalidate
     // a read-to-write upgrade. Read-only connections keep deferred transactions.
     beginTransaction: options.readonly === true ? "BEGIN" : "BEGIN IMMEDIATE",
