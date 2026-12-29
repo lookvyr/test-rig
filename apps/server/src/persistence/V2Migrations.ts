@@ -44,6 +44,8 @@ const v2Entries = [
   ["058_PullRequestWatches", pullRequestWatches],
 ] as const;
 
+export const V2_MIGRATION_HEAD = Math.max(...v2Entries.map(([key]) => Number.parseInt(key, 10)));
+
 export const runV2Migrations = Effect.fn("runV2Migrations")(function* ({
   toMigrationInclusive,
 }: RunMigrationsOptions = {}) {

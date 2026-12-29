@@ -13,6 +13,7 @@ import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { v2Now, v2Projection } from "../orchestration-v2/testkit/fixtures.ts";
+import { holdServerOwnershipLock } from "../serverOwnership.ts";
 import { runDoctor } from "../cli/doctor.ts";
 import { compactDatabase, inspectDatabase } from "./DatabaseMaintenance.ts";
 import { makeV2SqlitePersistenceLive } from "./Layers/V2Sqlite.ts";
@@ -79,6 +80,22 @@ it.effect("doctor is read-only by default and --dry-run overrides --fix", () =>
     yield* runDoctor(databasePath, { fix: true, dryRun: true });
     assert.deepEqual(yield* fs.readFile(databasePath), before);
     assert.isFalse((yield* fs.readDirectory(directory)).some((name) => name.endsWith(".backups")));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("doctor requires ownership for writes even before a server opens its database", () =>
+  Effect.gen(function* () {
+    const { databasePath, directory } = yield* fixture;
+    yield* holdServerOwnershipLock(`${directory}/server-runtime.json`);
+    yield* runDoctor(databasePath, { fix: true, dryRun: true });
+    for (const fix of [true, false]) {
+      const denied = yield* runDoctor(databasePath, {
+        fix,
+        dryRun: false,
+        removeLegacyDatabase: !fix,
+      }).pipe(Effect.flip);
+      assert.equal(denied._tag, "ServerAlreadyRunningError");
+    }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

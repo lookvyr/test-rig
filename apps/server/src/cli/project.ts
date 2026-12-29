@@ -30,7 +30,7 @@ import { ProjectServiceLayerLive } from "../orchestration-v2/runtimeLayer.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
-import { layerConfig as SqlitePersistenceLayerLive } from "../persistence/Layers/Sqlite.ts";
+import { holdServerOwnershipLock } from "../serverOwnership.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import {
@@ -201,7 +201,6 @@ const ProjectCliRuntimeLive = ProjectServiceLayerLive.pipe(
   Layer.provideMerge(ProjectEnrichmentService.layer),
   Layer.provideMerge(ProjectFaviconResolver.layer.pipe(Layer.provide(T3ProjectFileLoader.layer))),
   Layer.provideMerge(RepositoryIdentityResolver.layer),
-  Layer.provideMerge(SqlitePersistenceLayerLive),
   Layer.provideMerge(WorkspacePaths.layer),
 );
 
@@ -365,7 +364,6 @@ const tryResolveLiveProjectExecutionMode = Effect.fn("tryResolveLiveProjectExecu
       origin: runtimeState.value.origin,
       cause: attempted.failure,
     });
-    yield* clearPersistedServerRuntimeState(config.serverRuntimeStatePath);
     return Option.none<{ readonly origin: string }>();
   },
 );
@@ -411,6 +409,10 @@ const runProjectMutation = Effect.fn("runProjectMutation")(function* (
       );
     }
 
+    // A failed HTTP probe is not permission to clear a live server's discovery
+    // record or bypass its project service.
+    yield* holdServerOwnershipLock(config.serverRuntimeStatePath);
+    yield* clearPersistedServerRuntimeState(config.serverRuntimeStatePath);
     const offlineRuntimeLayer = ProjectCliRuntimeLive.pipe(
       Layer.provide(ServerConfig.layer(config)),
       Layer.provide(Layer.succeed(References.MinimumLogLevel, minimumLogLevel)),
@@ -427,6 +429,7 @@ const runProjectMutation = Effect.fn("runProjectMutation")(function* (
       yield* Console.log(output);
     }).pipe(Effect.provide(offlineRuntimeLayer));
   }).pipe(
+    Effect.scoped,
     Effect.provide(
       Layer.mergeAll(EnvironmentAuth.runtimeLayer, WorkspacePaths.layer).pipe(
         Layer.provideMerge(FetchHttpClient.layer),

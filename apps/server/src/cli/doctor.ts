@@ -1,6 +1,8 @@
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import { holdServerOwnershipLock } from "../serverOwnership.ts";
 import { Command, Flag } from "effect/cli";
 
 import {
@@ -25,6 +27,12 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
   },
 ) {
   const status = yield* inspectDatabase(databasePath);
+  if (!options.dryRun && (options.fix || options.removeLegacyDatabase)) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const realPath = yield* fs.realPath(databasePath);
+    yield* holdServerOwnershipLock(path.join(path.dirname(realPath), "server-runtime.json"));
+  }
   yield* Console.log(
     `Database: ${databasePath}\nSize: ${formatBytes(status.databaseBytes)}; unused pages: ${formatBytes(status.reclaimableBytes)}.\nIntegrity: ${status.integrityValid ? "valid" : "INVALID"}; projections: ${status.projection.valid ? "valid" : "INVALID"}.`,
   );
@@ -57,7 +65,7 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
   yield* Console.log(
     `Reclaimed: ${formatBytes(result.beforeBytes)} → ${formatBytes(result.afterBytes)}. Removed ${result.deletedEventCount} superseded events and ${result.deletedReceiptCount} imported legacy receipts.\nVerified full projection replay. Backup: ${result.backupPath}`,
   );
-});
+}, Effect.scoped);
 
 export const doctorCommand = Command.make("doctor", {
   database: Flag.String("database").pipe(

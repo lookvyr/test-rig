@@ -4,6 +4,16 @@ Settings → Maintenance → Diagnostics shows the current database size and unu
 can reuse those pages; they do not mean that conversations are missing. A notice
 appears when at least 1 GiB could be returned to disk.
 
+Only one server can use a Test Rig data directory at a time. If the desktop app
+or a second server says the directory is in use, stop the first server or start
+the second one with a different `--base-dir`. Pairing and thread commands can
+still connect to a running server. If your CLI needs to upgrade the database,
+use the CLI that matches the running server or stop it before upgrading.
+
+The operating system releases the lock even after a crash. Leave
+`server-owner.sqlite` in place. Deleting it while the app is running can let
+another server start against the same database.
+
 Copy the inspect command and run it on the machine hosting the environment. It
 names that environment's exact database. Inspection is read-only, including when
 the app is running. It checks SQLite integrity and conversation projections.

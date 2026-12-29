@@ -111,11 +111,8 @@ import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.t
 import * as IdleCompactionService from "./orchestration-v2/IdleCompactionService.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
-import {
-  clearPersistedServerRuntimeState,
-  makePersistedServerRuntimeState,
-  persistServerRuntimeState,
-} from "./serverRuntimeState.ts";
+import { acquireServerOwnership } from "./serverOwnership.ts";
+import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
 import { pullRequestHttpApiLayer } from "./pullRequest/http.ts";
 import { orchestrationHttpApiLayer } from "./orchestration-v2/http.ts";
 import * as NetService from "@t3tools/shared/Net";
@@ -504,6 +501,8 @@ export const makeRoutesLayer = Layer.mergeAll(
 export const makeServerLayer = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
+    // The enclosing layer outlives all database connections, reactors and finalizers.
+    const owner = yield* acquireServerOwnership(config.serverRuntimeStatePath);
     const activation = yield* Deferred.make<void>();
     const awaitActivation = Deferred.await(activation);
     const activationLayer = Layer.succeed(ServerActivation, awaitActivation);
@@ -520,36 +519,20 @@ export const makeServerLayer = Layer.unwrap(
       }),
     );
     const runtimeStateLayer = Layer.effectDiscard(
-      Effect.acquireRelease(
-        Effect.gen(function* () {
-          yield* Deferred.succeed(runtimeStateParked, undefined).pipe(Effect.orDie);
-          yield* awaitActivation;
-          const server = yield* HttpServer.HttpServer;
-          const address = server.address;
-          if (typeof address === "string" || !("port" in address)) {
-            return;
-          }
-
-          const state = yield* makePersistedServerRuntimeState({
-            config,
-            port: address.port,
-          });
-          yield* persistServerRuntimeState({
-            path: config.serverRuntimeStatePath,
-            state,
-          }).pipe(
+      Effect.gen(function* () {
+        yield* Deferred.succeed(runtimeStateParked, undefined);
+        yield* awaitActivation;
+        const { address } = yield* HttpServer.HttpServer;
+        if (typeof address === "string" || !("port" in address)) return;
+        const state = yield* makePersistedServerRuntimeState({ config, port: address.port });
+        yield* owner
+          .publish(state)
+          .pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Failed to persist server runtime state", { cause }),
             ),
           );
-        }),
-        () =>
-          clearPersistedServerRuntimeState(config.serverRuntimeStatePath).pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Failed to clear server runtime state", { cause }),
-            ),
-          ),
-      ),
+      }),
     );
     const runtimeServicesLive = ServerRuntimeStartup.layerWithOptions({
       activate: Deferred.succeed(activation, undefined).pipe(Effect.asVoid),

@@ -11,6 +11,7 @@ import { EnvironmentProjectsHttpApi, EventId, ThreadId } from "@t3tools/contract
 import * as NetService from "@t3tools/shared/Net";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as DateTime from "effect/DateTime";
 import * as Layer from "effect/Layer";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -22,6 +23,7 @@ import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 
 import { cli } from "./bin.ts";
+import { acquireServerOwnership, ServerAlreadyRunningError } from "./serverOwnership.ts";
 import * as ServerConfig from "./config.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -428,6 +430,25 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("bin cli parsing"
       }).pipe(Effect.provide(makeProjectPersistenceLayer(config)));
       assert.isNotNull(removedThread.thread.deletedAt);
     }),
+  );
+
+  it.effect("does not switch to offline project writes while the server is still starting", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped();
+      const config = yield* makeCliTestServerConfig(baseDir);
+      yield* Effect.scoped(Layer.build(makeProjectPersistenceLayer(config)));
+      yield* acquireServerOwnership(config.serverRuntimeStatePath);
+      const workspace = yield* fs.makeTempDirectoryScoped();
+      const error = yield* runCliWithRuntime([
+        "project",
+        "add",
+        workspace,
+        "--base-dir",
+        baseDir,
+      ]).pipe(Effect.flip);
+      assert.instanceOf(error, ServerAlreadyRunningError);
+    }).pipe(Effect.scoped, Effect.provide(CliRuntimeLayer)),
   );
 
   it.effect("routes project commands through a running server when runtime state is present", () =>
