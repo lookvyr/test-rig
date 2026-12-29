@@ -24,6 +24,7 @@ import { planNextReopen, reopenClosedView } from "../reopenClosedView";
 import { useBrowserProfiles } from "../browser/browserDefaults";
 import { previewRuntimeTabId } from "../browser/previewRuntimeTabId";
 import { previewBridge } from "./preview/previewBridge";
+import { pendingWorktreeSetup } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveVisibleWorktreeSetup, resolveWorktreeSetupProgress } from "./ChatView.logic";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
@@ -2401,7 +2402,9 @@ function ChatViewContent(props: ChatViewProps) {
   // original failed run, so a local attempt reuses its persisted content in
   // this chat after the cleared workspace reaches the projection.
   const onWorktreeSetupWorkLocally = useCallback(() => {
-    const message = threadProjection?.messages.findLast((message) => message.role === "user");
+    const message = threadProjection?.messages.findLast(
+      (message) => message.role === "user" && message.runId === activeLatestRun?.runId,
+    );
     if (
       !worktreeSetup ||
       worktreeSetup.phase !== "running" ||
@@ -2437,6 +2440,7 @@ function ChatViewContent(props: ChatViewProps) {
       }
     })();
   }, [
+    activeLatestRun?.runId,
     activeThread,
     activeThreadRef,
     cancelWorktreeSetup,
@@ -2964,6 +2968,7 @@ function ChatViewContent(props: ChatViewProps) {
           environmentId: workLocallyResend.threadRef.environmentId,
           input: {
             threadId: workLocallyResend.threadRef.threadId,
+            workLocallyAfterRunId: workLocallyResend.runId,
             message: {
               messageId: newMessageId(),
               role: "user",
@@ -4599,6 +4604,53 @@ function ChatViewContent(props: ChatViewProps) {
     }
     void handleSwitchCheckoutToThread();
   }, [gitStatusQuery.data?.hasWorkingTreeChanges, handleSwitchCheckoutToThread]);
+  const retryWorkspacePreparation = useAtomCommand(threadEnvironment.retryWorkspacePreparation);
+  const setupRuns = threadProjection?.runs;
+  const setupThread = threadProjection?.thread;
+  const setupRunning = worktreeSetup?.phase === "running";
+  const retryWorktreeBanner = useMemo<ComposerBannerStackItem[]>(() => {
+    if (
+      !setupThread ||
+      !setupRuns ||
+      setupThread.lineage.relationshipToParent === "subagent" ||
+      setupThread.archivedAt !== null ||
+      setupRunning
+    )
+      return [];
+    const run = pendingWorktreeSetup(setupRuns, setupThread.worktreePath);
+    if (!run) return [];
+    return [
+      {
+        id: `retry-worktree:${run.id}`,
+        variant: "warning",
+        icon: <GitBranchIcon />,
+        title: "Worktree setup stopped. Messages will wait for the worktree.",
+        actions: (
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={activeEnvironmentUnavailable || isConnecting}
+            onClick={() =>
+              void retryWorkspacePreparation({
+                environmentId,
+                input: { threadId: run.threadId, runId: run.id },
+              })
+            }
+          >
+            Retry setup
+          </Button>
+        ),
+      },
+    ];
+  }, [
+    activeEnvironmentUnavailable,
+    environmentId,
+    isConnecting,
+    retryWorkspacePreparation,
+    setupRuns,
+    setupThread,
+    setupRunning,
+  ]);
   const worktreeCleanupBanner = useMemo<ComposerBannerStackItem[]>(() => {
     const status = activeThreadShell?.worktreeCleanup;
     return status
@@ -4634,6 +4686,7 @@ function ChatViewContent(props: ChatViewProps) {
     const calmSystemItems = systemComposerBannerItems.filter((item) => !isUrgentSystemItem(item));
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
+        ...retryWorktreeBanner,
         ...limitRecoveryItems,
         ...urgentSystemItems,
         ...calmSystemItems,
@@ -4641,6 +4694,7 @@ function ChatViewContent(props: ChatViewProps) {
       ];
     }
     return [
+      ...retryWorktreeBanner,
       ...limitRecoveryItems,
       ...urgentSystemItems,
       ...calmSystemItems,
@@ -4688,6 +4742,7 @@ function ChatViewContent(props: ChatViewProps) {
   }, [
     activeBranchMismatchKey,
     limitRecoveryBanner,
+    retryWorktreeBanner,
     handleRestoreThreadBranch,
     isRestoringThreadBranch,
     localCheckoutBranchMismatch,

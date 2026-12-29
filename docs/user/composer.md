@@ -91,6 +91,15 @@ It discards pending wakes whose output lived only in the provider process and
 holds durable automatic notifications until you resume. Server restart recovery
 also discards those provider wakes and holds durable notifications.
 
+### Messages interrupted by a restart
+
+With **Settings → Maintenance → Continue threads after restarts** enabled,
+Test Rig can send a thread's first message if a clean restart interrupted it
+before the agent started. The server must come back within five minutes.
+If Test Rig can't safely send an unstarted message, it keeps it in the queue
+for you to review. If the thread still needs a new worktree, choose
+[**Retry setup**](source-control.md#worktree-setup-progress) first.
+
 ## Reading earlier messages
 
 **Scroll to end** appears when the latest content is below the visible conversation,

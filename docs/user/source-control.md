@@ -215,6 +215,11 @@ Setup can be cancelled while it is still cancellable. **Work locally** is offere
 when the conversation can continue in the project checkout instead. The cancelled
 attempt stays in the history, and the original message runs again in that checkout.
 
+If setup fails or stops before the new worktree is ready, **Retry setup** above
+the composer tries the original worktree settings again. Follow-up messages wait
+in the queue until setup succeeds. This keeps the agent from accidentally running
+in your project checkout.
+
 Imported setup scripts retain their configured choice to wait for completion or
 run alongside the agent. Editing a script preserves that choice.
 

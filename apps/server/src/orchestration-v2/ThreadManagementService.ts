@@ -47,6 +47,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { providerTurnCapabilities } from "./CommandPolicy.ts";
+import { isAppOwnedChildOf } from "./DelegatedStop.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import {
   answeringRestartContinuation,
@@ -1477,7 +1478,7 @@ const make = Effect.gen(function* () {
           const { thread } = yield* orchestrator.getThreadRecords(threadId, []);
           if (
             thread.deletedAt !== null ||
-            !Orchestrator.isAppOwnedChildOf(thread, input.threadId) ||
+            !isAppOwnedChildOf(thread, input.threadId) ||
             DateTime.toEpochMillis(thread.createdAt) > Date.parse(requestedAt)
           )
             return;

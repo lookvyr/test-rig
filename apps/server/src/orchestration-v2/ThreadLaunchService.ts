@@ -62,6 +62,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as IdAllocator from "./IdAllocator.ts";
 import { makeProviderFailure } from "./ProviderFailure.ts";
 import { randomUuidV4 } from "./RandomUuid.ts";
+import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
 export type ThreadLaunchWorkspaceStrategy = OrchestrationV2ThreadLaunchWorkspaceStrategy;
@@ -148,6 +149,9 @@ export class ThreadLaunchError extends Schema.TaggedError<ThreadLaunchError>()(
 export class ThreadLaunchService extends Context.Service<
   ThreadLaunchService,
   {
+    readonly retryPreparation: (
+      input: ThreadLaunchPreparationInput,
+    ) => Effect.Effect<Orchestrator.OrchestratorV2DispatchResult, Orchestrator.OrchestratorV2Error>;
     readonly prepareRun: (input: ThreadLaunchPreparationInput) => Effect.Effect<void>;
     readonly launch: (
       input: ThreadLaunchInput,
@@ -186,7 +190,7 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const preparationScope = yield* Scope.make("sequential");
-  const scheduledLaunches = yield* Ref.make<ReadonlySet<CommandId>>(new Set());
+  const scheduledLaunches = yield* Ref.make<ReadonlyMap<CommandId, ThreadId>>(new Map());
   yield* Effect.addFinalizer(() => Scope.close(preparationScope, Exit.void));
 
   const mapError =
@@ -883,17 +887,17 @@ const make = Effect.gen(function* () {
             ),
           );
 
-  const reservePreparation = (commandId: CommandId) =>
+  const reservePreparation = (commandId: CommandId, threadId: ThreadId) =>
     Ref.modify(scheduledLaunches, (scheduled) => {
       if (scheduled.has(commandId)) return [false, scheduled] as const;
-      const next = new Set(scheduled);
-      next.add(commandId);
+      const next = new Map(scheduled);
+      next.set(commandId, threadId);
       return [true, next] as const;
     });
 
   const releasePreparation = (commandId: CommandId) =>
     Ref.update(scheduledLaunches, (scheduled) => {
-      const next = new Set(scheduled);
+      const next = new Map(scheduled);
       next.delete(commandId);
       return next;
     });
@@ -1111,7 +1115,13 @@ const make = Effect.gen(function* () {
               ...(input.initialMessage.context ? { context: input.initialMessage.context } : {}),
               ...(input.generateTitle === true ? { titleSeed: input.title } : {}),
               modelSelection: input.modelSelection,
-              dispatchMode: { type: "defer_start" },
+              dispatchMode: {
+                type: "defer_start",
+                workspaceStrategy,
+                ...(input.runSetupScript === undefined
+                  ? {}
+                  : { runSetupScript: input.runSetupScript }),
+              },
               createdBy: input.createdBy,
               creationSource: input.creationSource,
             })
@@ -1150,7 +1160,7 @@ const make = Effect.gen(function* () {
               }
             : workspaceStrategy;
         if (shouldSchedule) {
-          const ownsPreparation = yield* reservePreparation(input.commandId);
+          const ownsPreparation = yield* reservePreparation(input.commandId, threadId);
           if (ownsPreparation) {
             yield* Effect.gen(function* () {
               const preparationStillRequired =
@@ -1197,7 +1207,7 @@ const make = Effect.gen(function* () {
         messageIds: [run.userMessageId],
       });
       const message = messages.find((candidate) => candidate.id === run.userMessageId);
-      if (!(yield* reservePreparation(input.commandId))) return;
+      if (!(yield* reservePreparation(input.commandId, input.threadId))) return;
       const launchInput: ThreadLaunchInput = {
         commandId: input.commandId,
         threadId: input.threadId,
@@ -1240,7 +1250,7 @@ const make = Effect.gen(function* () {
           })
           .pipe(
             Effect.catchCause((persistCause) =>
-              Effect.logWarning("Unable to fail delegated workspace preparation", {
+              Effect.logWarning("Unable to fail workspace preparation", {
                 cause,
                 persistCause,
               }),
@@ -1251,7 +1261,28 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return ThreadLaunchService.of({ launch, prepareRun });
+  const retryPreparation: ThreadLaunchService["Service"]["retryPreparation"] = Effect.fn(
+    "ThreadLaunchService.retryPreparation",
+  )(function* (input) {
+    // A Stop can commit before the old launch finishes removing its worktree.
+    const scheduled = yield* Ref.get(scheduledLaunches);
+    if (!scheduled.has(input.commandId) && [...scheduled.values()].includes(input.threadId)) {
+      return yield* new Orchestrator.OrchestratorDispatchError({
+        commandId: input.commandId,
+        commandType: "prepared-run.retry",
+        cause: "Workspace setup is still finishing. Retry once it has stopped.",
+      });
+    }
+    return yield* Effect.uninterruptible(
+      Effect.gen(function* () {
+        const result = yield* threads.dispatch({ type: "prepared-run.retry", ...input });
+        if (!result.replayed) yield* prepareRun(input);
+        return result;
+      }),
+    );
+  });
+
+  return ThreadLaunchService.of({ launch, prepareRun, retryPreparation });
 });
 
 export const layer = Layer.effect(ThreadLaunchService, make);

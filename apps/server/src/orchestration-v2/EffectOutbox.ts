@@ -5,6 +5,8 @@ import {
   MessageId,
   ProviderSessionId,
   ProviderInstanceId,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2Run,
   type OrchestrationV2StoredEvent,
   RunAttemptId,
   ProviderApprovalDecision,
@@ -26,6 +28,20 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { makeDelegateLaunches } from "./DelegateLaunches.ts";
 import * as SqlClient from "effect/sql/SqlClient";
+
+/** Record lineage once at enqueue. Legacy effects and ordinary threads stay immediately eligible. */
+export function providerStartRequest(thread: OrchestrationV2AppThread, run: OrchestrationV2Run) {
+  const parent = thread.lineage.parentThreadId;
+  return {
+    type: "provider-turn.start" as const,
+    runId: run.id,
+    ...(thread.lineage.relationshipToParent !== "subagent" || parent === null
+      ? {}
+      : {
+          delegate: { parentThreadId: parent, instanceId: run.providerInstanceId },
+        }),
+  };
+}
 
 export const OrchestrationEffectRequestV2 = Schema.Union([
   /** Retired with temporary side chats. Kept so old outbox rows still decode. */

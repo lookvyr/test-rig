@@ -62,7 +62,7 @@ function StageIcon({ status }: { status: WorktreeSetupStage["status"] }) {
     case "done":
       return <CheckIcon aria-hidden className={className} />;
     case "running":
-      return <Spinner size="md" className="shrink-0" />;
+      return <Spinner className={className} />;
     case "failed":
       return <XIcon aria-hidden className={className} />;
     case "warning":

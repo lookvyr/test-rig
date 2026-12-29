@@ -301,7 +301,7 @@ function makeHarness(options: HarnessOptions = {}) {
       externalServices,
     ).pipe(
       Layer.provideMerge(projectedProjects),
-      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-thread-launch-" })),
+      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-thread-launch-" })),
       Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     ),
     createWorktree,
@@ -2090,6 +2090,75 @@ it.effect("shows the fetch diagnosis when preparing a worktree from origin fails
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect(
+  "a failed worktree retries once through command intake with the original run and message",
+  () =>
+    Effect.gen(function* () {
+      const harness = makeHarness();
+      harness.createWorktree.mockImplementationOnce(() =>
+        Effect.fail(new Error("checkout failed") as never),
+      );
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const { threadId } = yield* launches.launch({
+          ...launchInput({
+            command: "launch:retry",
+            thread: "thread:retry",
+            message: "Run the checks",
+            workspace: { type: "worktree", baseRef: "main" },
+          }),
+          runSetupScript: false,
+        });
+        const awaitStatus = (status: "failed" | "starting") =>
+          threads.streamStoredEventsFrom({ threadId, eventType: "run.updated" }).pipe(
+            Stream.filter(
+              (stored) =>
+                stored.event.type === "run.updated" && stored.event.payload.status === status,
+            ),
+            Stream.runHead,
+          );
+        yield* awaitStatus("failed");
+        yield* TestClock.adjust(0);
+        const before = yield* threads.getThreadProjection(threadId);
+        const run = before.runs[0]!;
+        const retry = {
+          type: "prepared-run.retry" as const,
+          threadId,
+          runId: run.id,
+          commandId: CommandId.make("retry:checkout"),
+        };
+        const first = yield* ThreadMessageIntake.dispatchCommand(retry);
+        const replay = yield* ThreadMessageIntake.dispatchCommand(retry);
+        assert.equal(replay.sequence, first.sequence);
+        assert.isTrue(replay.replayed);
+        yield* awaitStatus("starting");
+        const after = yield* threads.getThreadProjection(threadId);
+        assert.equal(after.thread.worktreePath, "/repo-worktrees/feature");
+        assert.lengthOf(after.runs, 1);
+        assert.equal(after.runs[0]?.id, run.id);
+        assert.deepEqual(after.messages, before.messages);
+        assert.equal(after.checkpointScopes[0]?.cwd, after.thread.worktreePath);
+        assert.isFalse(
+          after.turnItems.some((item) => item.type === "error" && item.status === "failed"),
+        );
+        assert.equal(harness.createWorktree.mock.calls.length, 2);
+        assert.equal(harness.runSetup.mock.calls.length, 0);
+        const starts = yield* outbox.listByCommandId(CommandId.make(`${retry.commandId}:release`));
+        assert.deepEqual(
+          starts.map((effect) => effect.request),
+          [{ type: "provider-turn.start", runId: run.id }],
+        );
+        const stale = yield* ThreadMessageIntake.dispatchCommand({
+          ...retry,
+          commandId: CommandId.make("retry:stale"),
+        }).pipe(Effect.flip);
+        assert.equal(stale._tag, "OrchestratorDispatchError");
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
 it.effect.each(["worktree", "setup"] as const)(
   "%s failure keeps the thread and message visible and emits failure items",
   (failurePoint) =>
@@ -2700,6 +2769,7 @@ it.effect("shared intake preserves durable attachment bytes after a lost launch 
     };
     const failed = yield* ThreadMessageIntake.launchThread(input).pipe(
       Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+        retryPreparation: launches.retryPreparation,
         prepareRun: launches.prepareRun,
         launch: (request) =>
           launches.launch(request).pipe(
@@ -2919,6 +2989,17 @@ it.effect("cancels tracked setup before provider work is released", () =>
       const launched = yield* launches.launch(withContext);
       yield* Deferred.await(entered);
       assert.equal((yield* tracker.get(launched.threadId))?.phase, "running");
+      const followUp = yield* threads.sendToThread({
+        projectId,
+        commandId: CommandId.make("cancel-tracked:queued"),
+        threadId: launched.threadId,
+        messageId: MessageId.make("cancel-tracked:queued"),
+        text: "Follow up",
+        attachments: [],
+        mode: "queue",
+        createdBy: "user",
+        creationSource: "web",
+      });
       assert.isTrue(yield* tracker.cancel(launched.threadId));
       assert.equal((yield* tracker.get(launched.threadId))?.phase, "cancelled");
       const setupTerminal = harness.runSetup.mock.calls[0]?.[0]?.preferredTerminalId;
@@ -2926,12 +3007,18 @@ it.effect("cancels tracked setup before provider work is released", () =>
       assert.equal(harness.closeTerminal.mock.calls[0]?.[0].terminalId, setupTerminal);
       const projection = yield* threads.getThreadProjection(launched.threadId);
       assert.equal(projection.runs[0]?.status, "failed");
+      assert.include(projection.runs[1], {
+        id: followUp.run.id,
+        status: "queued",
+        queueHeld: true,
+      });
       assert.isNull(projection.thread.worktreePath);
       assert.isEmpty(yield* outbox.listByCommandId(CommandId.make(`${input.commandId}:release`)));
       const original = projection.messages.find((message) => message.role === "user")!;
       yield* threads.dispatch({
         type: "message.dispatch",
         commandId: CommandId.make("cancel-tracked:continue-locally"),
+        workLocallyAfterRunId: projection.runs[0]!.id,
         threadId: launched.threadId,
         messageId: MessageId.make("cancel-tracked:local-message"),
         text: original.text,
@@ -2947,10 +3034,16 @@ it.effect("cancels tracked setup before provider work is released", () =>
       assert.equal(continued.thread.runtimeMode, input.runtimeMode);
       assert.equal(continued.thread.interactionMode, input.interactionMode);
       assert.equal(continued.runs[0]?.status, "failed");
-      assert.equal(continued.runs[1]?.status, "starting");
-      assert.equal(continued.messages.at(-1)?.text, original.text);
-      assert.deepEqual(continued.messages.at(-1)?.attachments, original.attachments);
-      assert.deepEqual(continued.messages.at(-1)?.context, original.context);
+      assert.include(continued.runs[1], {
+        id: followUp.run.id,
+        status: "queued",
+        queueHeld: false,
+      });
+      assert.equal(continued.runs[2]?.status, "starting");
+      const resent = continued.messages.find((message) => message.runId === continued.runs[2]?.id);
+      assert.equal(resent?.text, original.text);
+      assert.deepEqual(resent?.attachments, original.attachments);
+      assert.deepEqual(resent?.context, original.context);
     }).pipe(Effect.provide(harness.layer));
   }),
 );

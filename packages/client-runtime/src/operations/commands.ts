@@ -186,6 +186,7 @@ interface StartThreadBootstrap {
 
 export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly manualContinuationOfRunId?: RunId;
+  readonly workLocallyAfterRunId?: RunId;
   /** Start a clean conversation in an existing thread. This can never steer a live turn. */
   readonly freshContext?: boolean;
   readonly message: {
@@ -240,6 +241,10 @@ export interface ForkThreadFromRunInput extends CommandMetadata {
 export interface MergeThreadBackInput extends CommandMetadata {
   readonly sourceThreadId: ThreadId;
   readonly targetThreadId: ThreadId;
+  readonly runId: RunId;
+}
+
+export interface RetryWorkspacePreparationInput extends ThreadCommandInput {
   readonly runId: RunId;
 }
 
@@ -779,6 +784,9 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       creationSource: input.creationSource ?? "web",
       threadId: input.threadId,
       messageId: input.message.messageId,
+      ...(input.workLocallyAfterRunId === undefined
+        ? {}
+        : { workLocallyAfterRunId: input.workLocallyAfterRunId }),
       ...(input.manualContinuationOfRunId === undefined
         ? {}
         : { manualContinuationOfRunId: input.manualContinuationOfRunId }),
@@ -1014,6 +1022,17 @@ export const mergeThreadBack = Effect.fn("EnvironmentCommands.mergeThreadBack")(
     sourcePoint: { type: "run", runId: input.runId },
   });
 });
+
+export const retryWorkspacePreparation = Effect.fn("EnvironmentCommands.retryWorkspacePreparation")(
+  function* (input: RetryWorkspacePreparationInput) {
+    return yield* dispatch({
+      type: "prepared-run.retry",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      runId: input.runId,
+    });
+  },
+);
 
 export const resumeThreadQueue = Effect.fn("EnvironmentCommands.resumeThreadQueue")(function* (
   input: ThreadCommandInput,

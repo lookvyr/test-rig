@@ -170,6 +170,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         messageIds: [source.userMessageId],
         turnItemRunIds: [source.id],
         turnItemTypes: ["run_interrupt_request"],
+        turnItemStatuses: ["completed"],
       },
     );
     if (

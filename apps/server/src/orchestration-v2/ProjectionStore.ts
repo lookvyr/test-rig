@@ -4917,7 +4917,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                       SELECT ended.run_id FROM orchestration_v2_projection_runs AS ended
                       WHERE ended.thread_id = ${threadId}
                         AND ended.provider_thread_id = roster.provider_thread_id
-                        AND ended.status NOT IN ('queued', 'rolled_back')
+                        -- Recovery can discover that the unfinished run never reached its provider.
+                        AND ended.status NOT IN (
+                          'queued', 'preparing', 'starting', 'running', 'waiting', 'rolled_back'
+                        )
                         AND NOT (
                           json_type(ended.payload_json, '$.startedAt') = 'null'
                           AND json_type(ended.payload_json, '$.restartContinuationOfRunId') IS NULL

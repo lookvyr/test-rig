@@ -60,6 +60,20 @@ export function latestExecutedRun(
   return latest;
 }
 
+/** A queued message must never turn an interrupted worktree launch into a project-root run. */
+export function pendingWorktreeSetup(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  worktreePath: string | null,
+) {
+  if (worktreePath !== null) return undefined;
+  const latest = latestExecutedRun(runs);
+  return (latest?.status === "failed" || latest?.status === "interrupted") &&
+    latest.startedAt === null &&
+    latest.workspacePreparation?.type === "worktree"
+    ? latest
+    : undefined;
+}
+
 /**
  * Whether started `run` ran after `other`. Ordinals follow submission, but a
  * run can start ahead of a held queue (a restart continuation, or a message
