@@ -1,5 +1,32 @@
 # Selected upstream ports
 
+## Workflows prerequisites
+
+Based on [nightly 6978](https://github.com/pingdotgg/t3code/tree/aeb0d6df6cba49907edc7dab83446dcfb1b85174).
+The workflow engine, definition loader, triggers and Labs UI belong to a later port.
+
+- Followed the [stable Effect migration](https://github.com/pingdotgg/t3code/pull/16138)
+  and [4.2 upgrade](https://github.com/pingdotgg/t3code/pull/47767). Test Rig keeps
+  the browser and Bun clients and its existing contract imports. Server and shared
+  code now use one Node SQLite driver with per-execution integer and row modes.
+- Adapted [server ownership](https://github.com/pingdotgg/t3code/blob/aeb0d6df6cba49907edc7dab83446dcfb1b85174/apps/server/src/serverOwnership.ts)
+  for local servers and offline migrations. The server holds the lock from before
+  database initialization until shutdown. CLI clients can still attach to it.
+- Ported [restart-aware interruption](https://github.com/pingdotgg/t3code/pull/46465)
+  with the [dispatch lock check](https://github.com/pingdotgg/t3code/pull/65324).
+  Only server callers targeting a specific run can follow its continuation.
+  The ordinary Stop action retains Test Rig's descendant and watch handling.
+- Adapted recovery for [unsent prompts](https://github.com/pingdotgg/t3code/pull/60406),
+  [worktree setup](https://github.com/pingdotgg/t3code/pull/63090) and
+  [first messages](https://github.com/pingdotgg/t3code/pull/65465). The composer
+  can retry the saved launch after interrupted setup. Test Rig already preserves
+  [typed answers across restarts](https://github.com/pingdotgg/t3code/pull/66995).
+  Added [cycle checks](https://github.com/pingdotgg/t3code/pull/61444) for output schemas.
+- Shared the upstream [schedule calculation](https://github.com/pingdotgg/t3code/blob/aeb0d6df6cba49907edc7dab83446dcfb1b85174/apps/server/src/scheduledTasks/Schedule.ts)
+  and [directory replacement watcher](https://github.com/pingdotgg/t3code/blob/aeb0d6df6cba49907edc7dab83446dcfb1b85174/apps/server/src/watchDirectoryReplacements.ts).
+  Scheduled tasks keep their own delivery path. No cloud, relay or SSH services
+  are required.
+
 ## Captain prerequisites
 
 [Captain preparation and port checklist](captain-mode-preparation.md) records
