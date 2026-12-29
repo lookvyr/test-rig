@@ -133,6 +133,7 @@ it("refuses secret values and invalid choices, and maps an allowed choice to the
   expect(cliAnswer({ ...question, isSecret: true }, "Src")).toBeUndefined();
   expect(cliAnswer({ ...question, allowCustomAnswer: false }, "Elsewhere")).toBeUndefined();
   expect(cliAnswer({ ...question, multiSelect: true }, "Src")).toEqual(["src"]);
+  expect(cliAnswer({ ...question, multiSelect: true, minSelections: 2 }, "Src")).toBeUndefined();
   expect(cliAnswer(question, "Custom")).toBe("Custom");
 });
 

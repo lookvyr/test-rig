@@ -3,7 +3,11 @@ import {
   resolveInteractionMode,
   resolveRuntimeMode,
 } from "./OrchestratorMcpService.ts";
-import { withDispatchModeLimit } from "./dispatchAccess.ts";
+import {
+  withDispatchModeLimit,
+  awaitingCallerRun,
+  loadAfterPendingWake,
+} from "./dispatchAccess.ts";
 import {
   CommandId,
   OrchestratorMcpFailure,
@@ -126,16 +130,20 @@ const make = Effect.gen(function* () {
       );
     }
 
-    const parentShell = yield* threadManagement
-      .getThreadShell(scope.threadId)
-      .pipe(
-        Effect.mapError((error) =>
-          failure(
-            "orchestration_error",
-            `Unable to locate calling thread ${scope.threadId}: ${errorMessage(error)}`,
+    const parentShell = yield* loadAfterPendingWake(
+      scope,
+      threadManagement
+        .getThreadShell(scope.threadId)
+        .pipe(
+          Effect.mapError((error) =>
+            failure(
+              "orchestration_error",
+              `Unable to locate calling thread ${scope.threadId}: ${errorMessage(error)}`,
+            ),
           ),
         ),
-      );
+      (shell) => awaitingCallerRun(scope, shell),
+    );
     if (parentShell === null || parentShell.deletedAt !== null) {
       return yield* failure("thread_not_found", `Calling thread ${scope.threadId} was not found.`);
     }

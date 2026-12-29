@@ -61,8 +61,8 @@ it.effect(
       );
       yield* Effect.gen(function* () {
         const server = yield* McpServer.McpServer;
-        const invoke = (capabilities: Set<"orchestration">, html = "<p>Ready</p>") =>
-          server.callTool({ name: "html_preview", arguments: { html, width: 390 } }).pipe(
+        const invoke = (capabilities: Set<"orchestration">, html = "<p>Ready</p>", extra = {}) =>
+          server.callTool({ name: "html_preview", arguments: { html, width: 390, ...extra } }).pipe(
             Effect.provideService(McpInvocationContext.McpInvocationContext, {
               environmentId: EnvironmentId.make("test"),
               threadId,
@@ -101,6 +101,11 @@ it.effect(
         expect((yield* invoke(new Set())).isError).toBe(true);
         expect(calls).toBe(1);
         expect((yield* invoke(new Set(["orchestration"]), "")).isError).toBe(true);
+        const invalid = yield* invoke(new Set(["orchestration"]), "<p>Test</p>", { widht: 700 });
+        expect(invalid.content).toContainEqual({
+          type: "text",
+          text: expect.stringContaining('Unknown argument "widht"'),
+        });
         expect(calls).toBe(1);
         fail = true;
         const failure = yield* invoke(new Set(["orchestration"]));

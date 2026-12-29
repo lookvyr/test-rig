@@ -147,6 +147,27 @@ describe("native Find merge", () => {
     expect(merged.map((value) => value.id)).toEqual(["older", "recent"]);
     expect(merged[1]).toMatchObject({ position: 150, text: "updated match" });
   });
+  it("uses the durable send id, displays only the reply and drops stale failed sends", () => {
+    const hit = message("reply", 23);
+    const row = live(hit, 0);
+    if (row.item.type !== "assistant_message") throw new Error("Expected an assistant fixture");
+    const sent = {
+      ...row,
+      item: {
+        ...row.item,
+        type: "dynamic_tool" as const,
+        toolName: "mcp__test_rig__send_to_user",
+        input: { text: "private" },
+        output: { sentMessage: "Visible message" },
+      },
+    };
+    const merged = mergeThreadFindMessages([hit], [sent]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({ id: "reply", text: "Visible message", position: 23 });
+    expect(
+      mergeThreadFindMessages(merged, [{ ...sent, item: { ...sent.item, status: "failed" } }]),
+    ).toEqual([]);
+  });
   it("appends streaming-only matches in live order and retains inherited identity", () => {
     const older = message("older", 90),
       recent = message("recent", 150),

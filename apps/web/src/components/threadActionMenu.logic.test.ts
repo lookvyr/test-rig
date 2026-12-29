@@ -203,6 +203,9 @@ describe("completion eligibility", () => {
   };
   it("accepts completed and failed runs with timestamps", () => {
     expect(canMarkLatestRunUnread({ latestRun: run, runtime: null })).toBe(true);
+    expect(
+      canMarkLatestRunUnread({ latestRun: run, runtime: null, source: { latestRunQuiet: true } }),
+    ).toBe(false);
     expect(canMarkLatestRunUnread({ latestRun: { ...run, status: "failed" }, runtime: null })).toBe(
       true,
     );

@@ -633,6 +633,68 @@ describe("MessagesTimeline", () => {
     }
   });
 
+  it("links an agent answer to its own thread", async () => {
+    activityTestState.expanded = true;
+    activityTestState.expandedRuns = true;
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    const source = makeStreamingTimelineFixture().visibleTurnItems[0]!;
+    if (source.item.type !== "user_message") throw new Error("Expected a user turn");
+    const requestId = RuntimeRequestId.make("question");
+    const answeredBy = {
+      title: "Coordinator",
+      threadId: ThreadId.make("answering-thread"),
+      environmentId: ACTIVE_THREAD_ENVIRONMENT_ID,
+    };
+    const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: [
+        {
+          ...source,
+          item: {
+            ...source.item,
+            runId: RunId.make("run-1"),
+            type: "user_input_request",
+            status: "completed",
+            requestId,
+            questions: [],
+            answeredBy,
+            questionAnswer: {
+              requestId,
+              answers: { scope: "local" },
+              questionTextById: { scope: "Which repository?" },
+              attachmentsByQuestionId: {},
+            },
+          },
+        },
+      ],
+      optimisticMessages: [],
+    });
+    const onOpenThread = vi.fn();
+    let renderer: ReactTestRenderer | undefined;
+    try {
+      await act(() => {
+        renderer = create(
+          <MessagesTimeline
+            {...buildProps()}
+            timelineEntries={timelineEntries}
+            onOpenThread={onOpenThread}
+          />,
+        );
+      });
+      expect(JSON.stringify(renderer!.toJSON())).toContain("Coordinator");
+      const link = renderer!.root.find(
+        (node) =>
+          node.type === "button" &&
+          node.props["aria-label"] === "Open answering thread Coordinator",
+      );
+      await act(() => link.props.onClick({ stopPropagation: vi.fn() }));
+      expect(onOpenThread).toHaveBeenCalledWith(answeredBy.threadId);
+    } finally {
+      await act(() => renderer?.unmount());
+    }
+  });
+
   it("leads an unanswered question row with the question text", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("requestAnimationFrame", () => 0);

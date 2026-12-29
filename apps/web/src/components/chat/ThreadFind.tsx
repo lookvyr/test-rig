@@ -24,7 +24,7 @@ import {
   threadMessageFindText,
   type ThreadFindMatch,
 } from "./ThreadFind.logic";
-import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
+import { searchableTimelineMessageId, type MessagesTimelineRow } from "./MessagesTimeline.logic";
 
 interface ThreadFindProps {
   request: number;
@@ -232,11 +232,11 @@ export function ThreadFind({
     onSelectMessage(activeMessageId);
   }, [activeMessageId, onSelectMessage]);
 
-  const activeIsLive = active
+  const activeIsLive = activeMessage
     ? (Option.getOrNull(state.data)?.visibleTurnItems.some(
-        ({ item }) =>
-          (item.type === "user_message" || item.type === "assistant_message") &&
-          item.messageId === active.messageId,
+        (row) =>
+          row.sourceThreadId === activeMessage.sourceThreadId &&
+          row.sourceItemId === activeMessage.sourceItemId,
       ) ?? false)
     : false;
   const context = useEnvironmentQuery(
@@ -261,7 +261,7 @@ export function ThreadFind({
   );
 
   const rowIndex = active
-    ? rows.findIndex((row) => row.kind === "message" && row.message.id === active.messageId)
+    ? rows.findIndex((row) => searchableTimelineMessageId(row) === active.messageId)
     : -1;
   useEffect(() => {
     if (!active || rowIndex < 0 || !navigationRef.current) return;

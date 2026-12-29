@@ -3,6 +3,7 @@ import { Atom } from "effect/unstable/reactivity";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import type {
+  ModelSelection,
   OrchestrationV2ThreadProjection,
   OrchestrationV2RuntimeRequest,
   OrchestrationV2UserInputQuestion,
@@ -73,6 +74,20 @@ export interface ThreadPendingUserInput {
   readonly responseCapability: OrchestrationV2RuntimeRequest["responseCapability"]["type"];
   readonly responseMode?: "message";
   readonly dismissible: boolean;
+}
+
+/** An asynchronous reply can start a turn using the provider the user picked. */
+export function questionAnswerModel(
+  request: Pick<ThreadPendingUserInput, "responseCapability">,
+  saved: ModelSelection | undefined,
+  pick: ModelSelection | undefined,
+) {
+  return request.responseCapability === "message" &&
+    saved &&
+    pick &&
+    pick.instanceId !== saved.instanceId
+    ? { modelSelection: pick }
+    : {};
 }
 
 export interface PendingThreadRequests {

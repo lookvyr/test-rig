@@ -7,6 +7,7 @@ import {
   OrchestrationV2ShellStreamItem,
   OrchestrationV2ShellWireItem,
   ProviderInstanceId,
+  RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
 import {
@@ -93,6 +94,16 @@ describe("compact shell wire", () => {
     pinnedAt: null,
     archivedAt: v2Now,
     lastVisitedAt: v2Now,
+    lastResultAt: v2Now,
+    runningSubagentCount: 2,
+    latestRunPermissionDenied: true,
+    pendingRuntimeRequest: {
+      id: RuntimeRequestId.make("private-question"),
+      kind: "user_input",
+      createdAt: v2Now,
+      blocking: false,
+      userOnly: true,
+    },
     latestVisibleMessage: {
       id: MessageId.make("m"),
       role: "assistant",
@@ -1125,12 +1136,45 @@ describe("environment shell synchronization", () => {
       expect(removed.generation).toBe(loaded.generation);
       expect(removed.removedAt.get(gone)).toBe(2);
 
+      const parent = ThreadId.make("new-owner");
+      const worker = {
+        ...v2ThreadShell,
+        lineage: {
+          rootThreadId: parent,
+          parentThreadId: parent,
+          relationshipToParent: "subagent" as const,
+        },
+      };
+      const update = (sequence: number, thread: typeof v2ThreadShell) =>
+        Queue.offer(events, {
+          kind: "thread.updated" as const,
+          location: "active" as const,
+          sequence,
+          thread,
+        });
+      const atSequence = (sequence: number) =>
+        stateWhere((state) =>
+          Option.exists(state.snapshot, (snapshot) => snapshot.snapshotSequence === sequence),
+        ).pipe(Effect.map(Option.getOrThrow));
+      yield* update(3, { ...v2ThreadShell, title: "Rename" });
+      expect((yield* atSequence(3)).generation).toBe(loaded.generation);
+      yield* update(4, worker);
+      const moved = yield* atSequence(4);
+      expect(moved.generation).toBeGreaterThan(loaded.generation);
+      expect(moved.removedAt.get(gone)).toBe(2);
+      yield* update(3, v2ThreadShell);
+      yield* update(5, { ...worker, title: "Renamed worker" });
+      expect((yield* atSequence(5)).generation).toBe(moved.generation);
+      yield* update(6, v2ThreadShell);
+      const released = yield* atSequence(6);
+      expect(released.generation).toBeGreaterThan(moved.generation);
+
       yield* Queue.offer(events, {
         kind: "snapshot",
-        snapshot: { ...LIVE_SHELL_SNAPSHOT, snapshotSequence: 5 },
+        snapshot: { ...LIVE_SHELL_SNAPSHOT, snapshotSequence: 7 },
       });
       const reset = Option.getOrThrow(
-        yield* stateWhere((state) => state.generation > loaded.generation),
+        yield* stateWhere((state) => state.generation > released.generation),
       );
       expect(reset.removedAt.size).toBe(0);
     }),

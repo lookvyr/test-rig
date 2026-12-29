@@ -230,3 +230,66 @@ for (const [name, storeLayer] of [
       }).pipe(Effect.provide(storeLayer)),
   );
 }
+
+it.effect.each([
+  ["SQL", layer],
+  ["memory", ProjectionStore.layerMemory],
+] as const)(
+  "%s keeps only waiting secret cards outside the visible history window",
+  ([, storeLayer]) =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      yield* store.apply({
+        id: EventId.make("secret-thread"),
+        threadId: v2ThreadId,
+        type: "thread.created",
+        occurredAt: v2Now,
+        payload: v2Projection.thread,
+      });
+      const secret = {
+        ...base,
+        id: TurnItemId.make("secret"),
+        ordinal: 1,
+        type: "secret_request" as const,
+        label: "Test token",
+        reason: "Sign in",
+        status: "waiting" as const,
+        secretStatus: "pending" as const,
+        completedAt: null,
+      };
+      const append = (item: OrchestrationV2TurnItem) =>
+        store.apply({
+          id: EventId.make(`event-${item.id}-${item.status}`),
+          threadId: v2ThreadId,
+          type: "turn-item.updated",
+          occurredAt: v2Now,
+          payload: item,
+        });
+      yield* append(secret);
+      for (let ordinal = 2; ordinal < 28; ordinal++) {
+        yield* append({
+          ...base,
+          id: TurnItemId.make("later-" + ordinal),
+          ordinal,
+          type: "user_message",
+          messageId: MessageId.make("message-" + ordinal),
+          createdBy: "user",
+          creationSource: "web",
+          inputIntent: "turn_start",
+          text: "Later turn",
+          attachments: [],
+        });
+      }
+      const open = store
+        .getThreadSnapshotWindow(v2ThreadId, { rowLimit: 77, userTurnLimit: 10 })
+        .pipe(Effect.map((snapshot) => buildBoundedThreadProjection(snapshot).projection));
+      const before = yield* open;
+      assert.isFalse(before.visibleTurnItems.some((row) => row.sourceItemId === secret.id));
+      assert.deepEqual(
+        before.turnItems.find((item) => item.id === secret.id),
+        secret,
+      );
+      yield* append({ ...secret, status: "completed", secretStatus: "saved", completedAt: v2Now });
+      assert.isFalse((yield* open).turnItems.some((item) => item.id === secret.id));
+    }).pipe(Effect.provide(storeLayer)),
+);

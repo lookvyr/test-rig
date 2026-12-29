@@ -135,6 +135,7 @@ it.effect(
         const registry = McpSessionRegistry.issueActiveMcpCredential({
           threadId: ThreadId.make("thread-scratch"),
           providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          capabilities: new Set(["preview", "background-wait"]),
         });
         const credential = yield* registry;
         expect(credential).toBeDefined();
@@ -154,23 +155,28 @@ it.effect(
         expect(initResponse.status).toBe(200);
         const sessionId = initResponse.headers["mcp-session-id"];
 
-        const list = Effect.gen(function* () {
-          const listResponse = yield* httpClient.post("/mcp", {
-            headers: {
-              accept: "application/json, text/event-stream",
-              authorization: auth,
-              "mcp-protocol-version": "2025-06-18",
-              ...(sessionId ? { "mcp-session-id": sessionId } : {}),
-            },
-            body: HttpBody.text(
-              `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
-              "application/json",
-            ),
+        const request = (authorization: string, method: string, params: unknown) =>
+          httpClient
+            .post("/mcp", {
+              headers: {
+                accept: "application/json, text/event-stream",
+                authorization,
+                "mcp-protocol-version": "2025-06-18",
+                ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+              },
+              body: HttpBody.text(
+                JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                "application/json",
+              ),
+            })
+            .pipe(Effect.flatMap((response) => response.text));
+        const listFor = (authorization: string) =>
+          Effect.gen(function* () {
+            const bodyText = yield* request(authorization, "tools/list", {});
+            const payload = yield* decodeToolsListPayload(bodyText.match(/\{.*\}/s)![0]);
+            return payload.result.tools;
           });
-          const bodyText = yield* listResponse.text;
-          const payload = yield* decodeToolsListPayload(bodyText.match(/\{.*\}/s)![0]);
-          return payload.result.tools;
-        });
+        const list = listFor(auth);
         const tools = yield* list;
         expect(tools.some((tool) => tool.name === "t3_thread_group")).toBe(false);
         yield* settings.updateSettings({ threadGroupsEnabled: true });
@@ -178,6 +184,22 @@ it.effect(
         yield* settings.updateSettings({ threadGroupsEnabled: false });
         expect((yield* list).some((tool) => tool.name === "t3_thread_group")).toBe(false);
         const toolNames = tools.map((tool) => tool.name);
+        expect(toolNames).toContain("t3_background_wait");
+        const worker = yield* McpSessionRegistry.issueActiveMcpCredential({
+          threadId: ThreadId.make("thread-worker"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          subagent: true,
+        });
+        const workerAuth = worker!.config.authorizationHeader;
+        const workerNames = (yield* listFor(workerAuth)).map((tool) => tool.name);
+        expect(workerNames).toContain("link_pull_request");
+        expect(workerNames).toContain("pull_request_read");
+        // A cached tool name, even on an existing HTTP session, must not bypass discovery.
+        for (const name of ["watch_pull_request", "unwatch_pull_request", "t3_background_wait"]) {
+          expect(workerNames).not.toContain(name);
+          const response = yield* request(workerAuth, "tools/call", { name, arguments: {} });
+          expect(response).toContain(`Tool '${name}' not found`);
+        }
         // A tool list may be refreshed without reissuing the provider credential.
         const hostingTools = [
           "pull_request_list",

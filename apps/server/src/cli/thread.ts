@@ -224,7 +224,7 @@ const readMessage = Effect.fn("cli.thread.readMessage")(function* (
 });
 
 export function cliAnswer(question: OrchestrationV2UserInputQuestion, text: string) {
-  if (question.isSecret) return;
+  if (question.isSecret || (question.multiSelect && (question.minSelections ?? 1) > 1)) return;
   const option = question.options.find((item) => item.label === text || item.value === text);
   const value = option?.value ?? option?.label;
   if (value !== undefined) return question.multiSelect ? [value] : value;
@@ -665,6 +665,8 @@ const send = Command.make("send", { ...target, ...delivery, message: messageArgu
             const { runId, requestId, answers } = answer;
             yield* client[rpc.dispatchCommand]({
               type: "runtime-request.respond",
+              createdBy: "user",
+              creationSource: "server",
               threadId,
               commandId,
               requestId,

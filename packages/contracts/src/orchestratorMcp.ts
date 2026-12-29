@@ -111,7 +111,8 @@ export const OrchestratorMcpModelSelection = Schema.Union([
   CanonicalMcpModelSelection,
   Schema.Struct({
     provider: ProviderInstanceId,
-    instanceId: Schema.optionalKey(Schema.Never),
+    // A nullable instance id can accompany the historical provider alias.
+    instanceId: Schema.optionalKey(Schema.Null),
     model: TrimmedNonEmptyString,
     options: Schema.optionalKey(OrchestratorMcpTargetOptions),
   }).pipe(
@@ -205,7 +206,13 @@ export type OrchestratorMcpTerminalDelegatedTaskStatus =
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt,
-  target: Schema.optional(OrchestratorMcpTarget),
+  // Some providers serialize the whole target as JSON text.
+  target: Schema.optional(
+    Schema.Union([
+      OrchestratorMcpTarget,
+      Schema.fromJsonString(Schema.toCodecJson(OrchestratorMcpTarget)),
+    ]),
+  ),
   title: Schema.optional(OrchestratorMcpTitle),
   role: Schema.optional(OrchestratorMcpTaskRole),
   isolation: Schema.optional(
@@ -400,6 +407,8 @@ export const OrchestratorMcpThreadListInput = Schema.Struct({
   settled: Schema.optional(Schema.Boolean),
   snoozed: Schema.optional(Schema.Boolean),
   includeSubagents: Schema.optional(Schema.Boolean),
+  excludeLocalSubagents: Schema.optional(Schema.Boolean),
+  archived: Schema.optional(Schema.Boolean),
   cursor: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)),
 });
@@ -460,6 +469,7 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
   /** Provider-managed subagent. Send instructions to its parent instead. */
   readOnly: Schema.optional(Schema.Literal(true)),
+  archivedAt: Schema.optional(IsoDateTime),
   itemCount: NonNegativeInt,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -621,6 +631,7 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
   /** Snapshot of the provider receipt, present only for a live steer. */
   read: Schema.optional(Schema.Boolean),
+  next: Schema.optional(Schema.String),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
 

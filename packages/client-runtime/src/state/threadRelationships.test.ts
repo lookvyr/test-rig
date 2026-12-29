@@ -58,6 +58,30 @@ describe("thread relationships", () => {
     expect(immediateThreadRelationships(graph, parent)[0]?.edge.status).toBe("pending");
   });
 
+  it("uses live ownership over a previous task and fork source, even without a new task", () => {
+    const oldOwner = ThreadId.make("old-owner");
+    const newOwner = ThreadId.make("new-owner");
+    const child = ThreadId.make("worker");
+    const graph = deriveThreadRelationshipGraph({
+      threads: [
+        {
+          id: child,
+          status: "running",
+          forkedFrom: { type: "run", threadId: oldOwner },
+          lineage: { parentThreadId: newOwner, relationshipToParent: "subagent" },
+        },
+      ] as never,
+      projection: {
+        thread: { id: oldOwner },
+        subagents: [{ childThreadId: child, status: "completed" }],
+        contextTransfers: [],
+      } as never,
+    });
+    expect(relatedThreadIds(graph, oldOwner)).toEqual([]);
+    expect(relatedThreadIds(graph, newOwner)).toEqual([child]);
+    expect(immediateThreadRelationships(graph, newOwner)[0]?.edge.status).toBe("running");
+  });
+
   it.each([
     ["running", "completed"],
     ["completed", "running"],

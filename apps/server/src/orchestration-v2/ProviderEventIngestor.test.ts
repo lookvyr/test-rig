@@ -39,6 +39,7 @@ import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "./IdAllocator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { notificationTurnItem } from "./Notification.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { makeProviderFailure } from "./ProviderFailure.ts";
@@ -657,6 +658,35 @@ layer("ProviderEventIngestorV2", (it) => {
       const read = yield* projections.getTurnItem({ threadId, itemId });
       assert.equal(read?.type === "user_message" && read.steerDelivery, "read");
       assert.equal(read?.status, "completed");
+
+      const notification = notificationTurnItem(
+        item,
+        {
+          delegatedCompletion: {
+            parentRunId: runId,
+            generation: 1,
+            taskIds: [NodeId.make("task:steer")],
+          },
+        },
+        [],
+      );
+      const setNotification = (turnItem: OrchestrationV2TurnItem) =>
+        ingestor.ingestNormalized({
+          ...context,
+          event: { type: "turn_item.updated", driver: CODEX_DRIVER, turnItem },
+        });
+      yield* setNotification(notification);
+      assert.lengthOf(yield* ingest("pending"), 1);
+      yield* ingest("dropped");
+      assert.equal((yield* projections.getTurnItem({ threadId, itemId }))?.status, "pending");
+      yield* ingest("read");
+      assert.equal((yield* projections.getTurnItem({ threadId, itemId }))?.status, "completed");
+      yield* setNotification({ ...notification, status: "interrupted" });
+      assert.lengthOf(yield* ingest("pending"), 0);
+      assert.lengthOf(yield* ingest("read"), 0);
+      if (notification.type !== "notification") return assert.fail("Expected a delegated result.");
+      yield* setNotification({ ...notification, outcome: "updated" });
+      assert.lengthOf(yield* ingest("pending"), 0);
     }),
   );
 
@@ -918,7 +948,7 @@ layer("ProviderEventIngestorV2", (it) => {
   );
 
   it.effect.each(["completed", "interrupted", "failed", "cancelled", "control"] as const)(
-    "dismisses only native questions when a provider turn ends with %s",
+    "dismisses live questions and approvals when a provider turn ends with %s",
     (terminal) =>
       Effect.gen(function* () {
         const now = yield* DateTime.now;
@@ -955,17 +985,19 @@ layer("ProviderEventIngestorV2", (it) => {
           { key: "message", responseCapability: { type: "message" } },
           { key: "answered", responseCapability: { type: "live", providerSessionId } },
           { key: "other-turn", responseCapability: { type: "live", providerSessionId } },
+          { key: "retained-approval", responseCapability: { type: "live", providerSessionId } },
           { key: "approval", responseCapability: { type: "live", providerSessionId } },
         ] as const;
         const fixtures = specs.map((spec, ordinal) => {
           const nodeId = NodeId.make(`${threadId}:${spec.key}`);
           const resolved = spec.key === "answered";
+          const approval = spec.key === "approval" || spec.key === "retained-approval";
           const request: OrchestrationV2RuntimeRequest = {
             id: RuntimeRequestId.make(`${threadId}:${spec.key}`),
             nodeId,
             providerTurnId: spec.key === "other-turn" ? otherTurnId : providerTurnId,
             nativeRequestRef: null,
-            kind: spec.key === "approval" ? "command" : "user_input",
+            kind: approval ? "command" : "user_input",
             status: resolved ? "resolved" : "pending",
             responseCapability: spec.responseCapability,
             createdAt: now,
@@ -977,7 +1009,7 @@ layer("ProviderEventIngestorV2", (it) => {
             runId: null,
             parentNodeId: null,
             rootNodeId: nodeId,
-            kind: spec.key === "approval" ? "approval_request" : "user_input_request",
+            kind: approval ? "approval_request" : "user_input_request",
             status: resolved ? "completed" : "waiting",
             countsForRun: false,
             providerThreadId,
@@ -1003,7 +1035,7 @@ layer("ProviderEventIngestorV2", (it) => {
             startedAt: now,
             completedAt: resolved ? now : null,
             updatedAt: now,
-            ...(spec.key === "approval"
+            ...(approval
               ? { type: "approval_request", requestId: request.id, requestKind: "command" }
               : {
                   type: "user_input_request",
@@ -1030,7 +1062,9 @@ layer("ProviderEventIngestorV2", (it) => {
           }
         }
         yield* eventSink.write({ events: seedEvents });
-        const retainedRuntimeRequestIds = [RuntimeRequestId.make(`${threadId}:background`)];
+        const retainedRuntimeRequestIds = fixtures
+          .filter(({ key }) => key === "background" || key === "retained-approval")
+          .map(({ request }) => request.id);
         const input = {
           providerSessionId,
           providerInstanceId: modelSelection.instanceId,
@@ -1068,7 +1102,8 @@ layer("ProviderEventIngestorV2", (it) => {
         const stored = yield* ingestor.ingestNormalized(input);
         const projection = yield* projectionStore.getThreadProjection(threadId);
         for (const fixture of fixtures) {
-          const closed = fixture.key === "native" || fixture.key === "unavailable";
+          const closed =
+            fixture.key === "native" || fixture.key === "unavailable" || fixture.key === "approval";
           const request = projection.runtimeRequests.find(
             (item) => item.id === fixture.request.id,
           )!;
@@ -1089,14 +1124,17 @@ layer("ProviderEventIngestorV2", (it) => {
         }
         assert.equal(
           stored.filter((entry) => entry.event.type === "runtime-request.updated").length,
-          2,
+          3,
         );
         assert.deepEqual(
-          (yield* projectionStore.getPendingNativeUserInputs(
-            threadId,
-            providerTurnId,
-          )).runtimeRequests.map((request) => request.id),
-          retainedRuntimeRequestIds,
+          new Set(
+            (yield* projectionStore.getPendingNativeRequests(
+              threadId,
+              providerTurnId,
+              [],
+            )).runtimeRequests.map((request) => request.id),
+          ),
+          new Set(retainedRuntimeRequestIds),
         );
         const replayed = yield* eventStore.read({ threadId }).pipe(Stream.runCollect);
         assert.equal(
@@ -1105,16 +1143,16 @@ layer("ProviderEventIngestorV2", (it) => {
               entry.event.type === "runtime-request.updated" &&
               entry.event.payload.status === "cancelled",
           ).length,
-          2,
+          3,
         );
         const repeated = yield* ingestor.ingestNormalized(input);
         assert.isFalse(repeated.some((entry) => entry.event.type === "runtime-request.updated"));
       }),
   );
 
-  it.effect(
-    "preserves an answer committed after terminal normalization reads a pending question",
-    () =>
+  it.effect.each(["command", "user_input"] as const)(
+    "preserves a %s response committed while its turn is ending",
+    (kind) =>
       Effect.scoped(
         Effect.gen(function* () {
           const eventSink = yield* EventSink.EventSinkV2;
@@ -1142,7 +1180,7 @@ layer("ProviderEventIngestorV2", (it) => {
             nodeId,
             providerTurnId,
             nativeRequestRef: null,
-            kind: "user_input",
+            kind,
             status: "pending",
             responseCapability: { type: "live", providerSessionId },
             createdAt: now,
@@ -1154,7 +1192,7 @@ layer("ProviderEventIngestorV2", (it) => {
             runId: null,
             parentNodeId: null,
             rootNodeId: nodeId,
-            kind: "user_input_request",
+            kind: kind === "command" ? "approval_request" : "user_input_request",
             status: "waiting",
             countsForRun: false,
             providerThreadId,
@@ -1180,9 +1218,10 @@ layer("ProviderEventIngestorV2", (it) => {
             startedAt: now,
             completedAt: null,
             updatedAt: now,
-            type: "user_input_request",
             requestId: request.id,
-            questions: [],
+            ...(kind === "command"
+              ? { type: "approval_request", requestKind: "command" }
+              : { type: "user_input_request", questions: [] }),
           };
           const seedEvents: Array<OrchestrationV2DomainEvent> = [threadEvent];
           for (const payload of [
@@ -1239,7 +1278,12 @@ layer("ProviderEventIngestorV2", (it) => {
           for (const payload of [
             {
               type: "runtime-request.updated" as const,
-              payload: { ...request, status: "resolved" as const, answers, resolvedAt: now },
+              payload: {
+                ...request,
+                status: "resolved" as const,
+                ...(kind === "command" ? { decision: "accept" as const } : { answers }),
+                resolvedAt: now,
+              },
             },
             {
               type: "node.updated" as const,
@@ -1266,7 +1310,8 @@ layer("ProviderEventIngestorV2", (it) => {
           const projection = yield* projections.getThreadProjection(threadId);
           const answered = projection.runtimeRequests.find((entry) => entry.id === request.id)!;
           assert.equal(answered.status, "resolved");
-          assert.deepEqual(answered.answers, answers);
+          if (kind === "command") assert.equal(answered.decision, "accept");
+          else assert.deepEqual(answered.answers, answers);
           assert.equal(projection.nodes.find((entry) => entry.id === nodeId)!.status, "completed");
           assert.equal(
             projection.turnItems.find((entry) => entry.id === item.id)!.status,

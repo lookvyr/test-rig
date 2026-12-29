@@ -133,6 +133,32 @@ describe("subagent shell events", () => {
     );
   });
 
+  it("updates the filter on ownership changes and always refreshes secret cards", () => {
+    const subagents = new Set<string>();
+    const changeParent = (relationshipToParent: string | null) =>
+      shouldPublishShellApplicationEvent(
+        storedThreadEvent(1, "worker", {
+          type: "thread.metadata-updated",
+          payload: { lineage: { relationshipToParent } },
+        }),
+        subagents,
+      );
+    expect(changeParent("subagent")).toBe(true);
+    const transcript = stored("worker", "message.updated");
+    expect(shouldPublishShellApplicationEvent(transcript, subagents)).toBe(false);
+    expect(
+      shouldPublishShellApplicationEvent(
+        storedThreadEvent(2, "worker", {
+          type: "turn-item.updated",
+          payload: { type: "secret_request" },
+        }),
+        subagents,
+      ),
+    ).toBe(true);
+    expect(changeParent(null)).toBe(true);
+    expect(shouldPublishShellApplicationEvent(transcript, subagents)).toBe(true);
+  });
+
   it("tracks subagents created after the subscription starts", () => {
     const subagents = new Set<string>();
     const created = {

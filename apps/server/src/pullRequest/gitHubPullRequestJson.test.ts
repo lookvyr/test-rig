@@ -12,6 +12,7 @@ import {
   buildReviewerRequest,
   buildSetFilesViewedGraphQlMutation,
   decodePullRequestActivityJson,
+  decodePullRequestCheckContextsJson,
   decodePullRequestDetailJson,
   decodePullRequestFilesJson,
   decodePullRequestFilesViewedJson,
@@ -28,6 +29,7 @@ import {
   reviewThreadConversation,
   REVIEW_THREADS_GRAPHQL_QUERY,
   pullRequestCoreGraphQlQuery,
+  pullRequestChecksFromContexts,
   pullRequestSearchGraphQlQuery,
 } from "./gitHubPullRequestJson.ts";
 
@@ -415,8 +417,8 @@ describe("pull request detail decoding", () => {
   it("maps check-run status and commit-status state onto one vocabulary", () => {
     const detail = expectSuccess(decodePullRequestDetailJson(detailJson));
     expect(detail.checks.map((check) => [check.name, check.status])).toEqual([
-      ["build", "pending"],
       ["test", "failure"],
+      ["build", "pending"],
       ["ci/legacy", "success"],
     ]);
   });
@@ -463,21 +465,130 @@ describe("pull request detail decoding", () => {
     expect(detail.checksState).toBe("pending");
   });
 
+  it("marks deployment holds only when reviewers are required and lets running jobs win", () => {
+    const waiting = (totalCount: number) => ({
+      name: "deploy",
+      status: "WAITING",
+      pendingDeploymentRequest: { reviewers: { totalCount } },
+    });
+    const done = { name: "deploy", status: "COMPLETED", conclusion: "SUCCESS" };
+    for (const pair of [
+      [waiting(1), done],
+      [done, waiting(1)],
+    ]) {
+      expect(pullRequestChecksFromContexts(pair).checks).toMatchObject([
+        { status: "action-required" },
+      ]);
+    }
+    for (const pair of [
+      [waiting(1), waiting(0)],
+      [waiting(0), waiting(1)],
+    ]) {
+      expect(pullRequestChecksFromContexts(pair).checks).toMatchObject([{ status: "pending" }]);
+    }
+    expect(pullRequestCoreGraphQlQuery("github.com")).toContain("pendingDeploymentRequest");
+    for (const field of [
+      "pendingDeploymentRequest",
+      "checkSuites",
+      "requiredStatusCheckContexts",
+    ]) {
+      expect(pullRequestCoreGraphQlQuery("github.example.com")).not.toContain(field);
+    }
+  });
+
+  it("keeps failed job IDs through a paginated rollup and retires superseded matrix cancellations", () => {
+    const job = (
+      id: string,
+      name: string,
+      runNumber: number,
+      conclusion: string,
+      event = "pull_request",
+    ) => ({
+      id,
+      name,
+      status: "COMPLETED",
+      conclusion,
+      checkSuite: {
+        workflowRun: { runNumber, event, workflow: { id: "workflow-id", name: "CI" } },
+      },
+    });
+    const page = expectSuccess(
+      decodePullRequestCheckContextsJson(
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                state: "OPEN",
+                baseRefName: "main",
+                headRefOid: "abc123",
+                commits: {
+                  nodes: [
+                    {
+                      commit: {
+                        statusCheckRollup: {
+                          contexts: {
+                            pageInfo: { hasNextPage: false, endCursor: null },
+                            nodes: [
+                              job("CR_1", "unexpanded matrix", 10, "CANCELLED"),
+                              job("CR_2", "push", 10, "CANCELLED", "push"),
+                              { ...job("CR_3", "required", 10, "CANCELLED"), isRequired: true },
+                              job("CR_4", "tests / 1", 11, "SUCCESS"),
+                              job("CR_5", "tests / 2", 11, "FAILURE"),
+                            ],
+                          },
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        }),
+      ),
+    );
+    const result = pullRequestChecksFromContexts(page.contexts);
+    expect(result.checks.map(({ name, status, attemptId }) => [name, status, attemptId])).toEqual([
+      ["push", "cancelled", "CR_2"],
+      ["required", "cancelled", "CR_3"],
+      ["tests / 2", "failure", "CR_5"],
+      ["tests / 1", "success", undefined],
+    ]);
+    expect(result.checksState).toBe("failing");
+  });
+
+  it("does not count an unreported required check twice when it arrives on a later page", () => {
+    const result = pullRequestChecksFromContexts(
+      [{ name: "test", conclusion: "SUCCESS", isRequired: true }],
+      ["test", "lint"],
+    );
+    expect(result.checks).toMatchObject([
+      { name: "test", status: "success", required: true },
+      { name: "lint", status: "pending", required: true },
+    ]);
+    expect(result.checksState).toBe("pending");
+  });
+
   it("decodes workflow runs that can be approved", () => {
     expect(
       expectSuccess(
         decodeWorkflowRunsJson(
           JSON.stringify({
             workflow_runs: [
-              { id: 10, name: "contributor tests", html_url: "https://example.com/10" },
+              {
+                id: 10,
+                pull_requests: [{ number: 7 }],
+                name: "contributor tests",
+                html_url: "https://example.com/10",
+              },
               { id: 11, name: null, html_url: null },
             ],
           }),
         ),
       ).runs,
     ).toEqual([
-      { id: 10, name: "contributor tests", url: "https://example.com/10" },
-      { id: 11, name: "Workflow run 11", url: null },
+      { id: 10, pullRequestNumbers: [7], name: "contributor tests", url: "https://example.com/10" },
+      { id: 11, pullRequestNumbers: [], name: "Workflow run 11", url: null },
     ]);
   });
 
@@ -2142,6 +2253,52 @@ describe("batched pull request summaries", () => {
     expect(decoded.success.get(0)).not.toHaveProperty("stack");
   });
 
+  it("does not register an all-green watch when a required check has not appeared", () => {
+    const summary = (nodes: ReadonlyArray<object>, hasNextPage = false, mergeState?: string) => {
+      const result = decodePullRequestSummariesJson(
+        JSON.stringify({
+          data: {
+            s0: {
+              pullRequest: {
+                number: 7,
+                title: "Waiting on a required check",
+                url: "https://github.com/acme/web/pull/7",
+                headRefName: "feat/seven",
+                baseRefName: "main",
+                state: "OPEN",
+                updatedAt: "2026-08-24T00:00:00Z",
+                baseRef: { refUpdateRule: { requiredStatusCheckContexts: ["lint", "test"] } },
+                potentialMergeCommit: {
+                  statusCheckRollup: mergeState ? { state: mergeState } : null,
+                },
+                commits: {
+                  nodes: [
+                    {
+                      commit: {
+                        statusCheckRollup: {
+                          state: "SUCCESS",
+                          contexts: { nodes, pageInfo: { hasNextPage } },
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        }),
+      );
+      return expectSuccess(result).get(0)?.checksState;
+    };
+    expect(summary([{ name: "lint" }])).toBe("pending");
+    expect(summary([{ name: "lint" }], true)).toBeNull();
+    expect(summary([{ name: "lint" }, { context: "test" }])).toBe("passing");
+    expect(summary([{ name: "lint" }, { context: "test" }], false, "FAILURE")).toBe("failing");
+    expect(
+      buildPullRequestSummariesGraphQlQuery([{ repository: "acme/web", number: 7 }], true),
+    ).toContain("potentialMergeCommit");
+  });
+
   it("reads stack membership only where the document asked for it", () => {
     expect(
       buildPullRequestSummariesGraphQlQuery([{ repository: "acme/web", number: 7 }], true),
@@ -2200,6 +2357,8 @@ describe("pull request watch fingerprints", () => {
     const pullRequest = (input: {
       readonly running: number;
       readonly failed: number;
+      readonly attempts?: readonly string[];
+      readonly truncated?: boolean;
       readonly commentEditedAt: string | null;
       readonly reviews: number;
     }) => ({
@@ -2220,6 +2379,8 @@ describe("pull request watch fingerprints", () => {
             commit: {
               statusCheckRollup: {
                 contexts: {
+                  nodes: input.attempts?.map((id) => ({ id })),
+                  pageInfo: { hasNextPage: input.truncated === true },
                   checkRunCountsByState: [
                     { state: "IN_PROGRESS", count: input.running },
                     { state: "FAILURE", count: input.failed },
@@ -2248,6 +2409,14 @@ describe("pull request watch fingerprints", () => {
     const fingerprint = (input: Parameters<typeof pullRequest>[0]) =>
       decode(pullRequest(input)).get(0)!;
     const before = fingerprint(base);
+    const first = fingerprint({ ...base, attempts: ["CR_1", "CR_2"] });
+    const same = fingerprint({ ...base, attempts: ["CR_2", "CR_1"] });
+    const retry = fingerprint({ ...base, attempts: ["CR_1", "CR_3"], truncated: true });
+    expect(same.status).toBe(first.status);
+    expect(retry.status).not.toBe(first.status);
+    expect(retry.remarks).toBe(first.remarks);
+    expect(retry.checksTruncated).toBe(true);
+    expect(first.checksTruncated).toBe(false);
     const checkFinished = fingerprint({ ...base, running: 1, failed: 1 });
     const summaryEdited = fingerprint({ ...base, commentEditedAt: "2026-10-05T23:47:43Z" });
     const replied = fingerprint({ ...base, reviews: 2 });

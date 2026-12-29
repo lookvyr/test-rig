@@ -1,9 +1,20 @@
-import { CommandId, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import {
+  CommandId,
+  type MessageId,
+  type OrchestrationV2Run,
+  type OrchestrationV2ThreadProjection,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+import { makeKeyedSerialExecutor } from "./KeyedSerialExecutor.ts";
+import type * as Orchestrator from "./Orchestrator.ts";
 
+import { forkParked } from "../serverActivation.ts";
 import * as IdAllocator from "./IdAllocator.ts";
 import * as ProviderContinuationRequests from "./ProviderContinuationRequests.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -80,6 +91,69 @@ export const workerLive = Layer.effectDiscard(
         updated.set(key, attempt + 1);
         return [Math.min(100 * 2 ** Math.min(attempt, 6), 5_000), updated] as const;
       });
+
+    const continuations = yield* makeKeyedSerialExecutor<ThreadId>();
+
+    const followRun = Effect.fn("ProviderContinuationService.followRun")(function* (
+      request: ProviderContinuationRequests.ProviderContinuationRequest,
+      messageId: MessageId,
+      dispatched: Orchestrator.OrchestratorV2DispatchResult,
+    ) {
+      const created = dispatched.storedEvents.flatMap(({ event }) =>
+        event.type === "run.created" && event.payload.userMessageId === messageId
+          ? [event.payload]
+          : [],
+      )[0];
+      if (created === undefined) return;
+      const onRunEndedWithoutStarting = request.onRunEndedWithoutStarting;
+      // It queues when the run before it has not closed yet. A held run waits for the user.
+      const isOnItsWay = (run: OrchestrationV2Run) =>
+        run.status === "queued" && run.queueHeld !== true;
+      let latest = created;
+      const track = () => (isOnItsWay(latest) ? requests.track?.(request.threadId) : undefined);
+      let settle = track();
+      if (settle === undefined && onRunEndedWithoutStarting === undefined) return;
+      yield* threads
+        .streamStoredEventsFrom({
+          threadId: request.threadId,
+          afterSequence: dispatched.sequence,
+          eventType: "run.updated",
+        })
+        .pipe(
+          Stream.map(({ event }) => {
+            if (event.type === "run.updated" && event.payload.id === created.id)
+              latest = event.payload;
+            // A run queued before it can start first, and a waiting tool can go on in that one.
+            const changed = settle;
+            settle = track();
+            changed?.();
+            return latest;
+          }),
+          Stream.filter((run) =>
+            onRunEndedWithoutStarting === undefined
+              ? !isOnItsWay(run)
+              : ThreadManagementService.isTerminalRunStatus(run.status),
+          ),
+          Stream.runHead,
+          // Cancelling or stopping a queued continuation ends it unstarted; only the request can release the adapter's wake latch.
+          Effect.flatMap((ended) =>
+            onRunEndedWithoutStarting !== undefined &&
+            Option.isSome(ended) &&
+            ended.value.startedAt === null
+              ? onRunEndedWithoutStarting()
+              : Effect.void,
+          ),
+          Effect.ensuring(Effect.sync(() => settle?.())),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("orchestration-v2.provider-continuation.run-watch-failed", {
+              threadId: request.threadId,
+              providerThreadId: request.providerThreadId,
+              cause,
+            }),
+          ),
+          Effect.forkScoped,
+        );
+    });
 
     const dispatchContinuation = Effect.fn("ProviderContinuationService.dispatchContinuation")(
       function* (request: ProviderContinuationRequests.ProviderContinuationRequest) {
@@ -165,26 +239,28 @@ export const workerLive = Layer.effectDiscard(
           ordinal: projection.messages.length + 1,
         });
         const commandId = CommandId.make(`provider-continuation:${messageId}`);
-        const dispatch = threads.dispatch({
-          type: "message.dispatch",
-          commandId,
-          threadId: request.threadId,
-          messageId,
-          text: request.detail ?? CONTINUATION_MESSAGE_TEXT,
-          notification: request.notification ?? {
-            source: { kind: "background_task" },
-            outcome: "updated",
-            summary: "Background activity updated",
-          },
-          attachments: [],
-          dispatchMode: { type: "queue_after_active" },
-          createdBy: "agent",
-          // "provider" marks an adapter-buffered wake, which ClaudeAdapterV2
-          // detects to attach the buffered CLI output and drop this text. A
-          // message_text wake has no buffered output, so it must not carry that
-          // marker or the turn settles immediately having prompted nothing.
-          creationSource: request.delivery === "message_text" ? "server" : "provider",
-        });
+        const dispatch = threads
+          .dispatch({
+            type: "message.dispatch",
+            commandId,
+            threadId: request.threadId,
+            messageId,
+            text: request.detail ?? CONTINUATION_MESSAGE_TEXT,
+            notification: request.notification ?? {
+              source: { kind: "background_task" },
+              outcome: "updated",
+              summary: "Background activity updated",
+            },
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "agent",
+            // "provider" marks an adapter-buffered wake, which ClaudeAdapterV2
+            // detects to attach the buffered CLI output and drop this text. A
+            // message_text wake has no buffered output, so it must not carry that
+            // marker or the turn settles immediately having prompted nothing.
+            creationSource: request.delivery === "message_text" ? "server" : "provider",
+          })
+          .pipe(Effect.tap((dispatched) => followRun(request, messageId, dispatched)));
         if (request.dispatchIfCurrent === undefined) {
           yield* dispatch;
           return;
@@ -194,7 +270,7 @@ export const workerLive = Layer.effectDiscard(
     );
 
     yield* requests.take.pipe(
-      Effect.flatMap((request) =>
+      Effect.flatMap(({ request, settle }) =>
         dispatchContinuation(request).pipe(
           Effect.catchCause((cause) =>
             Effect.gen(function* () {
@@ -234,13 +310,20 @@ export const workerLive = Layer.effectDiscard(
                   ),
                   Effect.forkScoped,
                 );
+              } else if (request.clearIfCurrent !== undefined) {
+                yield* request.clearIfCurrent();
               }
             }),
           ),
+          // Register on the per-thread lock in arrival order without blocking other threads.
+          (handled) => continuations.withLock(request.threadId, handled),
+          Effect.ensuring(Effect.sync(settle)),
+          Effect.forkScoped({ startImmediately: true }),
         ),
       ),
       Effect.forever,
-      Effect.forkScoped,
+      // Keep recovery offers queued until process-loss cleanup finishes.
+      forkParked,
     );
   }),
 );

@@ -36,6 +36,7 @@ import {
   DEFAULT_HANDOFF_TOKEN_CAP,
   handoffTokenCapConfig,
   handoffBudget,
+  handoffWindow,
   attachmentTokenAllowance,
   contextUsageForHandoff,
   historicalMessage,
@@ -56,6 +57,13 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import {
   isRestartNoteContinuation,
+  pendingStoppedDelegatedTasks,
+  pendingStoppedPullRequestWatches,
+  stoppedDelegatedTasksNote,
+  stoppedPullRequestWatchesNote,
+  previousTurnInterruptedOnFailure,
+  stoppedRunIdsOnProviderThread,
+  SERVER_FAILURE_INTERRUPT_NOTE,
   pendingRestartCancelledBackgroundWork,
   restartCancelledBackgroundWorkNote,
 } from "./RestartBackgroundNote.ts";
@@ -922,6 +930,9 @@ export const layer: Layer.Layer<
                 threadId: projection.thread.id,
                 modelSelection: run.modelSelection,
                 runtimePolicy: resolvedRuntimePolicy,
+                ...(run.restartContinuationOfRunId === undefined
+                  ? {}
+                  : { restartContinuationRunId: run.id }),
               }),
         );
         if (resumed._tag === "Success") {
@@ -1222,27 +1233,71 @@ export const layer: Layer.Layer<
         projection.runs,
         projection.providerTurns,
       );
+      const compactionMessageIds = new Set(
+        projection.messages
+          .filter(
+            (candidate) =>
+              candidate.attachments.length === 0 &&
+              candidate.text.trim().toLowerCase() === "/compact",
+          )
+          .map((candidate) => candidate.id),
+      );
       const restartCancelledWork = pendingRestartCancelledBackgroundWork({
         runs: projection.runs,
         providerTurns: projection.providerTurns,
-        compactionMessageIds: new Set(
-          projection.messages
-            .filter(
-              (candidate) =>
-                candidate.attachments.length === 0 &&
-                candidate.text.trim().toLowerCase() === "/compact",
-            )
-            .map((candidate) => candidate.id),
-        ),
+        compactionMessageIds,
         run,
         runAttemptIds: projection.attempts
           .filter((candidate) => candidate.runId === run.id)
           .map((candidate) => candidate.id),
       });
-      const restartNote =
+      const compacting = compactionMessageIds.has(run.userMessageId);
+      const noteInput = {
+        providerThreadId: run.providerThreadId,
+        runs: projection.runs,
+        providerTurns: projection.providerTurns,
+        attempts: projection.attempts,
+        compactionMessageIds,
+      };
+      // Settled tasks are omitted from the usual turn context. Read them only after Stop.
+      const stoppedRunIds = stoppedRunIdsOnProviderThread(projection.runs, run.providerThreadId);
+      const stoppedTasks =
+        compacting || stoppedRunIds.length === 0
+          ? []
+          : pendingStoppedDelegatedTasks({
+              ...noteInput,
+              subagents: (yield* projectionStore.getThreadRecords(
+                projection.thread.id,
+                ["subagents"],
+                {
+                  subagentRunIds: stoppedRunIds,
+                  subagentStatuses: ["interrupted"],
+                },
+              )).subagents,
+            });
+      const stoppedWatches = compacting
+        ? []
+        : pendingStoppedPullRequestWatches({
+            ...noteInput,
+            pullRequests: projection.thread.pullRequests,
+          });
+      const restartNote = [
+        !compacting &&
+        previousTurnInterruptedOnFailure({
+          run,
+          runs: projection.runs,
+          providerTurns: projection.providerTurns,
+        })
+          ? SERVER_FAILURE_INTERRUPT_NOTE
+          : "",
         restartCancelledWork.length === 0
           ? ""
-          : restartCancelledBackgroundWorkNote(restartCancelledWork);
+          : restartCancelledBackgroundWorkNote(restartCancelledWork),
+        stoppedTasks.length === 0 ? "" : stoppedDelegatedTasksNote(stoppedTasks),
+        stoppedWatches.length === 0 ? "" : stoppedPullRequestWatchesNote(stoppedWatches),
+      ]
+        .filter(Boolean)
+        .join("\n\n");
       const tokenCap = yield* handoffTokenCapConfig.pipe(
         Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP),
       );
@@ -1298,36 +1353,37 @@ export const layer: Layer.Layer<
       // Use saved text and actual native attachments when telemetry is absent.
       // Legacy attempts lack native identity; exclude their explicitly recovered
       // history, whose attachments were not replayed into the replacement thread.
-      const nativeContextEstimate = Effect.gen(function* () {
-        return sameNativeThread
-          ? (yield* projectionStore.getTurnStartHistory(input.threadId)).reduce((sum, item) => {
-              if (
-                item.runId === run.id ||
-                (item.runId !== null &&
-                  missedRunIds.has(item.runId) &&
-                  !deliveredItemIds.has(item.id)) ||
-                (item.providerThreadId !== providerThread.id && !deliveredItemIds.has(item.id))
-              )
-                return sum;
-              const historical = historicalMessage(item);
-              const nativeAttachments =
-                item.type === "user_message" &&
-                item.providerThreadId === providerThread.id &&
-                item.runId !== null &&
-                (nativeInputRunIds.has(item.runId) ||
-                  (legacyInputRunIds.has(item.runId) &&
-                    !coveredItemIds.has(item.id) &&
-                    !legacyRecoveredRunIds.has(item.runId)))
-                  ? attachmentTokenAllowance(item.attachments)
-                  : 0;
-              return (
-                sum +
-                (historical === null ? 0 : Buffer.byteLength(historical.text)) +
-                nativeAttachments
-              );
-            }, 0)
-          : 0;
-      });
+      const nativeContextEstimate = (limit: number) =>
+        sameNativeThread
+          ? projectionStore.sumTurnStartHistory(
+              input.threadId,
+              (item) => {
+                if (
+                  item.runId === run.id ||
+                  (item.runId !== null &&
+                    missedRunIds.has(item.runId) &&
+                    !deliveredItemIds.has(item.id)) ||
+                  (item.providerThreadId !== providerThread.id && !deliveredItemIds.has(item.id))
+                )
+                  return 0;
+                const historical = historicalMessage(item);
+                const nativeAttachments =
+                  item.type === "user_message" &&
+                  item.providerThreadId === providerThread.id &&
+                  item.runId !== null &&
+                  (nativeInputRunIds.has(item.runId) ||
+                    (legacyInputRunIds.has(item.runId) &&
+                      !coveredItemIds.has(item.id) &&
+                      !legacyRecoveredRunIds.has(item.runId)))
+                    ? attachmentTokenAllowance(item.attachments)
+                    : 0;
+                return (
+                  (historical === null ? 0 : Buffer.byteLength(historical.text)) + nativeAttachments
+                );
+              },
+              limit,
+            )
+          : Effect.succeed(0);
       const modelContextWindow =
         knownModelWindow ??
         (handoffUsage !== null || reuseTelemetry ? previousUsage?.maxTokens : undefined);
@@ -1424,7 +1480,9 @@ export const layer: Layer.Layer<
                 providerThread: budgetProviderThread,
                 nativeContextEstimate:
                   budgetProviderThread.contextUsage?.usedTokens === undefined
-                    ? yield* nativeContextEstimate
+                    ? yield* nativeContextEstimate(
+                        handoffWindow({ providerThread: budgetProviderThread, modelContextWindow }),
+                      )
                     : 0,
               });
             }),

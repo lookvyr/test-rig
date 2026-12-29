@@ -6,20 +6,56 @@ import { dedupeChecks } from "./pullRequestChecks.ts";
 function entry(
   name: string,
   status: PullRequestCheckStatus,
-  extra: { readonly workflowName?: string | null; readonly at?: string | null } = {},
+  extra: {
+    readonly workflowName?: string | null;
+    readonly at?: string | null;
+    readonly sequence?: number;
+  } = {},
 ): {
   readonly check: PullRequestCheck;
   readonly workflowName: string | null;
   readonly at: string | null;
+  readonly sequence?: number;
 } {
   return {
     check: { name, status, description: null, url: null },
     workflowName: extra.workflowName ?? null,
     at: extra.at ?? null,
+    ...(extra.sequence === undefined ? {} : { sequence: extra.sequence }),
   };
 }
 
 describe("dedupeChecks", () => {
+  // regression: #20094 runs were compared as timestamp text, picking the older run
+  it.each([
+    ["2026-10-16T12:00:00+02:00", "2026-10-16T10:30:00Z"],
+    ["2026-10-16T10:30:00Z", "2026-10-16T10:30:00.001Z"],
+    ["2026-10-16T10:30:00.123001Z", "2026-10-16T10:30:00.12301Z"],
+    ["2026-10-16T10:30:00.120001Z", "2026-10-16T10:30:00.121Z"],
+  ])("keeps the newer instant between %s and %s in either listing order", (older, newer) => {
+    const oldRun = entry("build", "success", { at: older });
+    const newRun = entry("build", "failure", { at: newer });
+
+    expect(
+      [
+        [oldRun, newRun],
+        [newRun, oldRun],
+      ].map((runs) => dedupeChecks(runs)[0]?.status),
+    ).toEqual(["failure", "failure"]);
+  });
+
+  it("takes the higher sequence when instants tie, whichever is listed first", () => {
+    const final = entry("build", "success", { at: "2026-10-12T10:14:29Z", sequence: 15 });
+    const pending = entry("build", "pending", { at: "2026-10-12T10:14:29Z", sequence: 14 });
+
+    expect(
+      [
+        [final, pending],
+        [pending, final],
+      ].map((runs) => dedupeChecks(runs)[0]?.status),
+    ).toEqual(["success", "success"]);
+  });
+
   it("keeps the newest run of a check the host listed twice", () => {
     const checks = dedupeChecks([
       entry("Prepare PR size config", "success", {
@@ -98,8 +134,8 @@ describe("dedupeChecks", () => {
     ]);
 
     expect(checks.map((check) => [check.name, check.status])).toEqual([
-      ["CI / build", "success"],
       ["Release / build", "failure"],
+      ["CI / build", "success"],
     ]);
   });
 
@@ -110,6 +146,6 @@ describe("dedupeChecks", () => {
       entry("build", "failure", { workflowName: "CI", at: "2026-08-11T16:00:00Z" }),
     ]);
 
-    expect(checks.map((check) => check.name)).toEqual(["build", "CI / build"]);
+    expect(checks.map((check) => check.name)).toEqual(["CI / build", "build"]);
   });
 });

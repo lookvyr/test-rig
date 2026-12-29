@@ -121,7 +121,14 @@ export const makeHandlers = Effect.fn("orchestrationV2.makeRpcHandlers")(functio
             ThreadMessageIntake.dispatchCommand(
               ThreadManagement.withCreationProvenance(command, {
                 createdBy: "user",
-                creationSource: "creationSource" in command ? command.creationSource : "web",
+                creationSource:
+                  command.type === "runtime-request.respond"
+                    ? command.creationSource === "server"
+                      ? "server"
+                      : "web"
+                    : "creationSource" in command
+                      ? command.creationSource
+                      : "web",
               }),
             ).pipe(
               Effect.provide(context),

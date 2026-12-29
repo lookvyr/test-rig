@@ -19,8 +19,7 @@ place of Command and **Alt** in place of Option. These bindings can be changed i
 
 The workspace uses GitHub’s APIs with credentials from the project's environment.
 Enable GitHub in Settings → Source Control and sign in with GitHub CLI, or provide
-a server environment token. A remote environment uses its own credentials and
-repository paths.
+a server environment token.
 
 Filter the queue by project, state, or your involvement. Enter a number such as
 `#32226` to find that PR on GitHub across the selected projects, or paste its
@@ -178,9 +177,11 @@ or remove saved links and stop an existing watch. Local Git and worktrees stay
 available.
 
 With GitHub enabled, an agent can list PRs for the thread's project and read
-changes, reviews, checks and GitHub PR reports. Ask for a report by name or
-number to read its text. Try asking “What caused
-CI to fail on PR #42?” The agent can inspect available GitHub Actions logs
+changes, reviews, checks and GitHub PR reports. The agent sees counts for
+completed checks and details for checks that need attention. It can request
+all runs or the full text of a shortened bot report. Ask for a report by name
+or number, or ask “What caused CI to fail on PR #42?” The agent can read the
+last 200 lines of a GitHub Actions job log by default and request more
 without rerunning anything. Rerunning a failed job uses CI minutes and requires
 approval. A rerun puts the checks back under observation on an active watch.
 
@@ -235,17 +236,35 @@ result, including the pull request URL and whether watching started or was alrea
 active. These details describe that call; the current watch controls are in the
 conversation’s details panel.
 
-When an agent starts watching a linked pull request, the conversation's details
-panel lists that pull request with an eye beside it, and the PR panel marks it
-with an eye. Click the row to open PR details, or click the eye to stop that
-monitor. The pull request stays linked to the conversation. While the watch
-runs, the end of the conversation reads `Waiting · Watching pull request #42`
-with **Stop**.
-Settling or archiving the conversation ends its watches. Restoring the conversation
-does not restart them; start a new watch explicitly. Subagents report PR work to
-their parent conversation, which owns the watch. While a watch is active, the
-conversation stays in Working between updates and shows **Waiting**. Stop watching when handing the
-work back so it returns to your inbox.
+Ask the agent to watch a specific PR or the PR for the thread’s branch.
+The conversation’s details panel and the PR panel show an eye beside a watched
+PR. Click the row to open the PR or the eye to stop watching. The PR stays
+linked. While waiting, the conversation can show `Waiting · Watching pull
+request #42` with **Stop**.
+
+- **Watch the checks** keeps the thread in Working while checks run. Once
+  they finish, the thread can return to your inbox. The watch still reports
+  later reviews, new failures and other changes. This is the default.
+- **Wait for the merge** keeps the thread in Working between updates until
+  the PR merges, closes or you stop watching. Ask for this when you want
+  the agent to handle the merge. Existing watches keep this behavior after
+  you upgrade.
+
+Monitoring needs the server running and awake. **Keep awake while agents
+work** covers pending checks. Waiting for a reviewer after checks finish
+can keep a thread in Working while still allowing the computer to sleep.
+
+For example, ask “Watch #42. If all required reviewers approve and no new
+comments arrive, merge it. Then verify the production deployment.” The agent
+should check the current commit, reviews, comments and checks again before
+merging. The built-in merge action asks you to approve that revision, even
+in Full access. GitHub auto-merge can’t enforce a condition about new
+comments. Deployment is a separate step after the PR watch ends. The agent
+needs access to the deployment run for the merged commit to verify it.
+
+Settling or archiving the conversation ends its watches. Restoring it leaves
+them off. Delegated agents report PR work to their parent, which owns the
+watch. Stop watching when handing the work back.
 
 Snoozing the conversation keeps its watch active, including when a watch update
 is already queued. Wake it early through the conversation's actions menu.
@@ -277,23 +296,33 @@ GitHub head that never reports checks, it sends one informational update after
 at least 15 minutes, on a subsequent read. This does not mean CI passed, and the
 watch continues in case checks arrive later.
 
-The monitor checks for changes about every two minutes and combines changes found
-in one pass into one update. Threads watching the same PR in a project share reads.
-On GitHub, unchanged activity is read again at least every 30 minutes, including
-edits inside review threads that the quick change check cannot see. Other hosts
-with no quick change check reread quiet PRs every 10 minutes. It reports a PR that is already ready on the first read, reports when
+Test Rig checks the PR when you start watching. For GitHub.com, it also asks
+GitHub to send live updates using your existing account. These trigger a fresh
+read. Threads watching the same PR share reads, and the same account can
+share a subscription. A check about every two minutes continues even if
+live updates are unavailable. GitHub Enterprise uses polling. Test Rig
+rereads quiet conversations at least every 30 minutes to catch edits inside
+review threads that a quick check can miss.
+
+The watch reports a PR that is already ready on the first read, reports when
 readiness changes again, and reassesses new commits. Unknown or unavailable status
 is never treated as ready. GitHub can publish a review before recalculating merge
 readiness, so related changes may arrive in successive updates.
 
 The watch reports when a check needs maintainer action and when GitHub removes
 a PR from the merge queue without merging it. After a push, Test Rig waits for
-checks on the new revision before reporting success again.
+checks on the new revision before reporting success again. If a queued update
+also includes a review comment, the comment still arrives without the old
+commit's check results.
 
-A merge ends the watch with a final notice, including who merged it and the
-commit when available. A closed PR ends its watch with a closure update.
-You can watch it again if
-it reopens, even before the saved PR card refreshes. Eight consecutive failed host
-reads end a watch with an explanation; rate-limit pauses do not count.
+A merge or closure ends the watch. The final update includes the person who
+merged it and the commit when available. If the watching agent just merged
+or closed it, Test Rig can skip a redundant wake. If the PR reopens, you can
+watch it again before the saved PR card refreshes.
+
+Test Rig stops a watch after ten comment-only updates in a row to prevent
+automated reply loops. It also stops after eight consecutive failures such as
+lost access to the PR. Temporary network errors and rate limits leave the
+watch enabled. You can ask the agent to start watching again.
 
 Adding another review finding to a conversation keeps earlier findings, attachments, and unsent text. Re-adding the same finding refreshes its context without duplicating it. Findings from different pull requests remain distinct, even when the requests share a number. A partial approval no longer changes **Review required** to **Approved** while GitHub still requires more reviews.

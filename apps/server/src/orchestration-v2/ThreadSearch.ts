@@ -21,6 +21,7 @@ import {
   scoreSidebarThreadSearch,
 } from "@t3tools/shared/paletteSearch";
 import { threadSearchPullRequests } from "@t3tools/shared/threadPullRequests";
+import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -58,6 +59,10 @@ const SearchRow = Schema.Struct({
   matchText: Schema.String,
   messageCreatedAt: Schema.NullOr(IsoDateTime),
 });
+
+// A send is a tool item, outside the ordinary message indexes. Read a bounded
+// recent set from the sparse index and score it together with ordinary replies.
+const SENT_MESSAGE_LIMIT = 1_000;
 
 const TitleRow = Schema.Struct({
   projectId: ProjectId,
@@ -176,6 +181,39 @@ export const make = Effect.gen(function* () {
   const index =
     yield* sql`SELECT 1 FROM sqlite_master WHERE name = 'orchestration_v2_message_search'`;
   const hasIndex = index.length > 0;
+  const sentMessageRows = SqlSchema.findAll({
+    Request: Schema.Struct({
+      projectIds: Schema.NullOr(Schema.fromJsonString(Schema.Array(ProjectId))),
+      excludedThreadIds: Schema.fromJsonString(Schema.Array(ThreadId)),
+    }),
+    Result: Schema.Struct({
+      threadId: ThreadId,
+      projectId: ProjectId,
+      messageId: MessageId,
+      messageCreatedAt: IsoDateTime,
+      call: Schema.fromJsonString(Schema.Tuple([Schema.NullOr(Schema.String), Schema.Unknown])),
+    }),
+    execute: ({ projectIds, excludedThreadIds }) => sql`
+      SELECT item.thread_id AS "threadId", threads.project_id AS "projectId",
+        item.turn_item_id AS "messageId", item.updated_at AS "messageCreatedAt",
+        json_extract(item.payload_json, '$.toolName', '$.output') AS call
+      FROM orchestration_v2_projection_turn_items AS item
+        INDEXED BY orchestration_v2_projection_turn_items_sent_message_idx
+      CROSS JOIN orchestration_v2_projection_threads AS threads ON threads.thread_id = item.thread_id
+      CROSS JOIN projection_projects AS projects ON projects.project_id = threads.project_id
+      LEFT JOIN orchestration_v2_projection_runs AS runs ON runs.run_id = item.run_id
+      WHERE item.has_sent_message = 1 AND item.type = 'dynamic_tool' AND item.status = 'completed'
+        AND runs.status IS NOT 'rolled_back'
+        AND threads.deleted_at IS NULL AND threads.archived_at IS NULL AND projects.deleted_at IS NULL
+        ${projectIds === null ? sql`` : sql`AND threads.project_id IN (SELECT value FROM json_each(${projectIds}))`}
+        AND item.thread_id NOT IN (SELECT value FROM json_each(${excludedThreadIds}))
+        AND json_extract(threads.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+        AND json_extract(threads.payload_json, '$.lineage.sideChat') IS NOT 1
+        AND json_extract(threads.payload_json, '$.sideOfThreadId') IS NULL
+      ORDER BY item.updated_at DESC, item.turn_item_id
+      LIMIT ${SENT_MESSAGE_LIMIT}
+    `,
+  });
   const searchRows = SqlSchema.findAll({
     Request: SearchRequest,
     Result: SearchRow,
@@ -199,6 +237,7 @@ export const make = Effect.gen(function* () {
         AND (${projectIds} IS NULL OR threads.project_id IN (SELECT value FROM json_each(${projectIds})))
         AND json_extract(threads.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
         AND json_extract(threads.payload_json, '$.lineage.sideChat') IS NOT 1
+        AND json_extract(threads.payload_json, '$.sideOfThreadId') IS NULL
         AND ${indexedMessageCondition(sql)}
         AND NOT EXISTS (SELECT 1 FROM json_each(${substrings}) AS token
           WHERE instr(lower(replace(replace(json_extract(messages.payload_json, '$.text'), '’', ''''), '‘', '''')), token.value) = 0)
@@ -226,11 +265,17 @@ export const make = Effect.gen(function* () {
     const { tokens, long } = messageSearchTokens(input.query);
     if (long.length === 0) return { matches: [] };
     const indexed = hasIndex && long.every((token) => Array.from(token).length >= 3);
-    const rows = yield* searchRows({
-      projectIds: input.projectIds ?? null,
-      substrings: indexed ? tokens.filter((token) => !long.includes(token)) : tokens,
-      match: indexed ? long.map((token) => `"${token.replaceAll('"', '""')}"`).join(" AND ") : null,
-    }).pipe(
+    const projectIds = input.projectIds ?? null;
+    const [rows, sent] = yield* Effect.all([
+      searchRows({
+        projectIds,
+        substrings: indexed ? tokens.filter((token) => !long.includes(token)) : tokens,
+        match: indexed
+          ? long.map((token) => `"${token.replaceAll('"', '""')}"`).join(" AND ")
+          : null,
+      }),
+      sentMessageRows({ projectIds, excludedThreadIds: [...(excluded ?? [])] }),
+    ]).pipe(
       Effect.mapError(
         (cause) =>
           new ThreadSearchError({
@@ -239,7 +284,11 @@ export const make = Effect.gen(function* () {
           }),
       ),
     );
-    const candidates = rows
+    const replies = sent.flatMap(({ call: [toolName, output], ...row }) => {
+      const matchText = sentMessageFromToolItem({ toolName, output });
+      return matchText === undefined ? [] : [{ ...row, matchText, source: "assistant" as const }];
+    });
+    const candidates = [...rows, ...replies]
       .flatMap((row) => {
         // Link addresses are hidden by Markdown; find can only reveal their displayed labels.
         const matchText = row.matchText.replace(/!?\[([^\]\n]*)\]\([^)\s]*\)/g, "$1");

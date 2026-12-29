@@ -459,6 +459,9 @@ const commandReadinessLayer = HttpRouter.middleware(
   { global: true },
 );
 
+// Escaped delegate and MCP handoff IDs can exceed the router's 100-character segment limit.
+export const HTTP_ROUTER_CONFIG = { maxParamLength: 512 } as const;
+
 export const makeRoutesLayer = Layer.mergeAll(
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
@@ -555,6 +558,7 @@ export const makeServerLayer = Layer.unwrap(
     }).pipe(Layer.provideMerge(RuntimeDependenciesLive));
 
     const routesLayer = HttpRouter.serve(makeRoutesLayer, {
+      routerConfig: HTTP_ROUTER_CONFIG,
       disableLogger: !config.logWebSocketEvents,
     }).pipe(Layer.tap(() => Deferred.succeed(routesReady, undefined).pipe(Effect.orDie)));
     const serverApplicationLayer = Layer.mergeAll(

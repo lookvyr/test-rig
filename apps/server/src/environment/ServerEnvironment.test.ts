@@ -65,6 +65,7 @@ it.layer(NodeServices.layer)("ServerEnvironmentLive", (it) => {
       expect(second.capabilities.connectionProbe).toBe(true);
       expect(second.capabilities.threadTitleRegeneration).toBe(true);
       expect(second.capabilities.freshContext).toBe(true);
+      expect(second.capabilities.threadStop).toBe(true);
       expect(second.capabilities.threadAutoSettleOptOut).toBe(true);
     }),
   );

@@ -1,4 +1,5 @@
 import {
+  OrchestrationV2AppThreadLineage,
   OrchestrationV2ThreadShell,
   type OrchestrationProjectShell,
   type OrchestrationV2ShellSnapshot,
@@ -7,6 +8,7 @@ import {
 import * as Schema from "effect/Schema";
 
 const sameThreadShell = Schema.toEquivalence(OrchestrationV2ThreadShell);
+export const sameThreadLineage = Schema.toEquivalence(OrchestrationV2AppThreadLineage);
 
 function upsertById<T extends { readonly id: unknown }>(
   items: ReadonlyArray<T>,
@@ -96,13 +98,22 @@ export function mergeShellSnapshotProjects(
   };
 }
 
+type ShellDelta = Exclude<
+  OrchestrationV2ShellStreamItem,
+  { readonly kind: "snapshot" } | { readonly kind: "synchronized" }
+>;
+
+export function priorShellThread(snapshot: OrchestrationV2ShellSnapshot, event: ShellDelta) {
+  return event.kind === "thread.updated" && event.location === "active"
+    ? (snapshot.threads.find((thread) => thread.id === event.thread.id) ?? null)
+    : null;
+}
+
 /** Applies one committed V2 shell delta while preserving active/archive exclusivity. */
 export function applyShellStreamEvent(
   snapshot: OrchestrationV2ShellSnapshot,
-  event: Exclude<
-    OrchestrationV2ShellStreamItem,
-    { readonly kind: "snapshot" } | { readonly kind: "synchronized" }
-  >,
+  event: ShellDelta,
+  existing = priorShellThread(snapshot, event),
 ): OrchestrationV2ShellSnapshot {
   if (event.sequence <= snapshot.snapshotSequence) return snapshot;
 
@@ -129,11 +140,7 @@ export function applyShellStreamEvent(
     case "thread.updated": {
       // An unchanged shell keeps its object and the list, so subscribers that
       // compare by reference skip the update. Only the cursor moves.
-      const existing =
-        event.location === "active"
-          ? snapshot.threads.find((thread) => thread.id === event.thread.id)
-          : undefined;
-      if (existing !== undefined && sameThreadShell(existing, event.thread)) {
+      if (existing !== null && sameThreadShell(existing, event.thread)) {
         return { ...snapshot, snapshotSequence: event.sequence };
       }
       const withoutThread = (threads: OrchestrationV2ShellSnapshot["threads"]) =>

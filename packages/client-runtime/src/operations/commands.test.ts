@@ -7,8 +7,10 @@ import {
   ProviderInstanceId,
   WS_METHODS,
   ProjectId,
+  RunId,
   ThreadId,
   type OrchestrationV2Command,
+  type ServerConfig,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Crypto from "effect/Crypto";
@@ -55,6 +57,7 @@ const TARGET = new PrimaryConnectionTarget({
 const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(function* (
   dispatched: unknown[],
   overrideClient?: WsRpcProtocolClient,
+  threadStop = false,
 ) {
   const client =
     overrideClient ??
@@ -74,7 +77,11 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
     } as unknown as WsRpcProtocolClient);
   const session: RpcSession.RpcSession = {
     client,
-    initialConfig: Effect.never,
+    initialConfig: Effect.succeed({
+      environment: {
+        capabilities: { repositoryIdentity: true, ...(threadStop && { threadStop }) },
+      },
+    } as ServerConfig),
     ready: Effect.void,
     probe: Effect.void,
     closed: Effect.never,
@@ -339,7 +346,28 @@ describe("environment commands", () => {
   );
 });
 
-it.effect("Stop with no run ends visible PR watches", () =>
+it.effect("delegates current-work Stop to the server and keeps explicit Stop pinned", () =>
+  Effect.gen(function* () {
+    const commands: unknown[] = [];
+    const supervisor = yield* makeSupervisor(commands, undefined, true);
+    const threadId = ThreadId.make("parent");
+    const runId = RunId.make("last-seen-run");
+    const current = { threadId, commandId: CommandId.make("current") };
+    const explicit = { threadId, commandId: CommandId.make("explicit"), runId };
+    yield* interruptThreadTurn(current).pipe(
+      Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+    );
+    yield* interruptThreadTurn(explicit).pipe(
+      Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+    );
+    expect(commands).toEqual([
+      { type: "thread.stop", ...current },
+      { type: "run.interrupt", ...explicit, holdQueue: true },
+    ]);
+  }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),
+);
+
+it.effect("Stop with no run ends visible PR watches on a pre-thread.stop server", () =>
   Effect.gen(function* () {
     const commands: OrchestrationV2Command[] = [];
     const link = {

@@ -1,9 +1,61 @@
+import type { McpProviderSessionConfig } from "../mcp/McpProviderSession.ts";
 import type { ProviderAdapterV2RuntimePolicy } from "../orchestration-v2/ProviderAdapter.ts";
 
-const PULL_REQUEST_LINKING_INSTRUCTIONS = `<pull_request_linking>
-When the test_rig MCP server exposes link_pull_request, register each PR you create or work on with the full PR URL immediately after creating a PR or starting work on it. For a stack, call it for every layer. CLI/API operations do not register PRs; linking twice is safe. Before finishing, call list_thread_pull_requests and link any PR missing from your work. Skip background references. Report linking failures. When asked to monitor or babysit, call watch_pull_request and end your turn: Test Rig wakes you for checks, comments, conflicts, approvals, and merge-readiness changes. Do not poll or run watchers. Before handback, call unwatch_pull_request so the thread returns to the inbox.
-If available, call link_issue with the full URL for each issue you take on or file, including via another tool. Skip issues you only read. Use list_thread_issues to find existing links.
-</pull_request_linking>`;
+/** Keep provider credentials and external tool configuration out of model context. */
+export interface RuntimeToolScope {
+  readonly subagent?: boolean;
+  readonly githubEnabled?: boolean;
+  readonly jiraEnabled?: boolean;
+  readonly browser?: boolean;
+  readonly backgroundWait?: boolean;
+}
+
+export function runtimeToolScope(
+  session: McpProviderSessionConfig | undefined,
+): RuntimeToolScope | undefined {
+  if (!session) return undefined;
+  return {
+    subagent: session.subagent === true,
+    githubEnabled: session.githubEnabled === true,
+    jiraEnabled: session.jiraEnabled === true,
+    browser: session.browserToolsAvailable,
+    backgroundWait: session.capabilities?.has("background-wait") === true,
+  };
+}
+
+const PR_LINKING =
+  "Use listed pull_request_* tools, ci_logs and ci_rerun unless the user asks for a CLI. Respect approvals and distinguish drafting from posting a review. Link each PR you create, take over or push to, even via CLI. Call link_pull_request with the full URL for every stack layer. pull_request_create links for you. Report link failures. Skip read-only reviews, lookups and background references.";
+const PR_OPT_OUT =
+  "If the user wants no links or this thread open after merges, skip linking and unlink_pull_request each PR you open, even via CLI. To keep this thread open, use t3_thread_organize to unsettle it before merging.";
+const PR_WATCH =
+  'Call watch_pull_request when asked to monitor or babysit, or when work waits on checks or reviews, even after an earlier unwatch. With either opt-out, watch only if explicitly asked. Update and push first, handle existing comments, then watch and end your turn. Default until:"checks" keeps the thread Working through checks. Use until:"merged" when responsible for merging or waiting for merge. Both keep monitoring until merge, close or unwatch. Verify the latest head, reviews, comments and checks before any authorized merge. A wake grants no approval. Before handback, unwatch_pull_request any you watch.';
+const PR_WORKER =
+  "You are a delegated child. Never watch a PR, even if asked. Your parent owns the wait. Finish PR work with this last line\nPR <full URL>, head <SHA>, checks and reviews <state>";
+
+function linkingInstructions(tools: RuntimeToolScope | undefined): string {
+  if (!tools) return "";
+  const lines: string[] = [];
+  if (tools.githubEnabled) {
+    lines.push(
+      PR_LINKING,
+      PR_OPT_OUT,
+      "For PR waits, never poll, sleep, use a CLI watcher, Monitor or ScheduleWakeup.",
+    );
+    if (!tools.subagent) lines.push(PR_WATCH);
+  }
+  if (tools.githubEnabled || tools.jiraEnabled) {
+    lines.push(
+      "When available, call link_issue with the full URL of each issue you take on or file, including via CLI. Skip issues you only read." +
+        (tools.jiraEnabled
+          ? " Jira tools depend on this project's connection and agent access."
+          : ""),
+    );
+  }
+  if (tools.subagent) lines.push(PR_WORKER);
+  return lines.length === 0
+    ? ""
+    : ["<pull_request_linking>", ...lines, "</pull_request_linking>"].join("\n");
+}
 
 /**
  * Shared runtime context; omit model and effort when the harness manages them dynamically.
@@ -11,6 +63,7 @@ If available, call link_issue with the full URL for each issue you take on or fi
  */
 export function buildRuntimeInstructions(runtime: {
   readonly harness: string;
+  readonly tools?: RuntimeToolScope | undefined;
   readonly model?: string | undefined;
   readonly modelName?: string | undefined;
   readonly reasoningEffort?: string | undefined;
@@ -23,13 +76,14 @@ export function buildRuntimeInstructions(runtime: {
   const effort = toSingleLine(runtime.reasoningEffort ?? "");
   const modelLabel =
     modelName && modelName !== model ? `${modelName} (model slug: ${model})` : model;
-  const modelInfo = model && model !== "auto" && model !== "default" ? `, as ${modelLabel}` : "";
-  const effortInfo = effort ? ` with ${effort} reasoning effort` : "";
+  const modelInfo = model && !isUnnamedSetting(model) ? `, as ${modelLabel}` : "";
+  const effortInfo = effort && !isUnnamedSetting(effort) ? ` with ${effort} reasoning effort` : "";
   const workspace =
     runtime.runtimePolicy === undefined ? "" : buildWorkspaceInstructions(runtime.runtimePolicy);
+  const linking = linkingInstructions(runtime.tools);
   return [
-    `<runtime_info>In case you're asked: you are running in Test Rig through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images and videos in your response using Markdown with absolute file paths.</runtime_info>`,
-    PULL_REQUEST_LINKING_INSTRUCTIONS,
+    `<runtime_info>In case you're asked, you are running in Test Rig through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. Embed images and videos using Markdown image syntax with absolute paths. Link every other file you cite or produce by absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in Test Rig.</runtime_info>`,
+    ...(linking === "" ? [] : [linking]),
     ...(workspace === "" ? [] : [workspace]),
   ].join("\n\n");
 }
@@ -88,6 +142,8 @@ export function buildWorkspaceInstructions(
     "\n",
   );
 }
+
+const isUnnamedSetting = (value: string) => /^(auto|default)$/i.test(value);
 
 function toSingleLine(value: string): string {
   return value.replaceAll(/\s+/g, " ").trim();

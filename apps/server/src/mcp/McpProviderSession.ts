@@ -6,6 +6,7 @@ import type {
   ThreadToolOverrides,
   ResolvedMcpServer,
 } from "@t3tools/contracts";
+import type * as Effect from "effect/Effect";
 
 export interface McpProviderSessionConfig {
   readonly environmentId: EnvironmentId;
@@ -14,6 +15,12 @@ export interface McpProviderSessionConfig {
   readonly providerInstanceId: ProviderInstanceId;
   readonly endpoint: string;
   readonly authorizationHeader: string;
+  readonly subagent?: boolean;
+  /** Read live when a native goal would re-prompt while waiting on Test Rig work. */
+  readonly hasPendingWake?: Effect.Effect<boolean>;
+  /** Prompt hints only. The server checks live integration settings on every request. */
+  readonly githubEnabled?: boolean;
+  readonly jiraEnabled?: boolean;
   readonly browserToolsAvailable: boolean;
   readonly projectId?: ProjectId;
   readonly appMcpServers?: ReadonlyArray<ResolvedMcpServer>;

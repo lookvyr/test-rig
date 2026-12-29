@@ -14,6 +14,7 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
+  type RuntimeRequestId,
   RawEventId,
   RunAttemptId,
   RunId,
@@ -28,6 +29,7 @@ import * as SqlError from "effect/unstable/sql/SqlError";
 
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
+import { isDelegatedResultItem } from "./NotificationMailbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as IdAllocator from "./IdAllocator.ts";
@@ -311,60 +313,47 @@ export const layer: Layer.Layer<
         );
       });
 
-    const dismissNativeUserInputs = Effect.fn("ProviderEventIngestor.dismissNativeUserInputs")(
+    const dismissNativeRequests = Effect.fn("ProviderEventIngestor.dismissNativeRequests")(
       function* (
         input: ProviderEventIngestInput,
         providerTurnId: ProviderTurnId,
         threadId = input.threadId,
+        retained: ReadonlyArray<RuntimeRequestId> = [],
       ) {
-        const pending = yield* projections.getPendingNativeUserInputs(threadId, providerTurnId);
-        const retained =
-          input.event.type === "provider_turn.updated" || input.event.type === "turn.terminal"
-            ? input.event.retainedRuntimeRequestIds
-            : undefined;
-        const liveNodes = new Set(
-          pending.runtimeRequests
-            .filter((request) => retained?.includes(request.id))
-            .map((request) => request.nodeId),
+        const pending = yield* projections.getPendingNativeRequests(
+          threadId,
+          providerTurnId,
+          retained,
         );
+        if (pending.runtimeRequests.length === 0) return [];
         const now = yield* DateTime.now;
-        const events: Array<OrchestrationV2DomainEvent> = [];
-        for (const request of pending.runtimeRequests) {
-          if (liveNodes.has(request.nodeId)) continue;
-          events.push(
-            yield* makeDomainEvent(input, {
-              type: "runtime-request.updated",
-              threadId,
-              nodeId: request.nodeId,
-              payload: { ...request, status: "cancelled", resolvedAt: now },
-            }),
-          );
-        }
-        for (const node of pending.nodes) {
-          if (liveNodes.has(node.id)) continue;
-          events.push(
-            yield* makeDomainEvent(input, {
-              type: "node.updated",
-              threadId,
-              nodeId: node.id,
-              runId: node.runId,
-              payload: { ...node, status: "cancelled", completedAt: now },
-            }),
-          );
-        }
-        for (const item of pending.turnItems) {
-          if (item.nodeId !== null && liveNodes.has(item.nodeId)) continue;
-          events.push(
-            yield* makeDomainEvent(input, {
-              type: "turn-item.updated",
-              threadId,
-              nodeId: item.nodeId,
-              runId: item.runId,
-              payload: { ...item, status: "cancelled", completedAt: now, updatedAt: now },
-            }),
-          );
-        }
-        return events;
+        const requests = yield* Effect.forEach(pending.runtimeRequests, (request) =>
+          makeDomainEvent(input, {
+            type: "runtime-request.updated",
+            threadId,
+            nodeId: request.nodeId,
+            payload: { ...request, status: "cancelled", resolvedAt: now },
+          }),
+        );
+        const nodes = yield* Effect.forEach(pending.nodes, (node) =>
+          makeDomainEvent(input, {
+            type: "node.updated",
+            threadId,
+            nodeId: node.id,
+            runId: node.runId,
+            payload: { ...node, status: "cancelled", completedAt: now },
+          }),
+        );
+        const items = yield* Effect.forEach(pending.turnItems, (item) =>
+          makeDomainEvent(input, {
+            type: "turn-item.updated",
+            threadId,
+            nodeId: item.nodeId,
+            runId: item.runId,
+            payload: { ...item, status: "cancelled", completedAt: now, updatedAt: now },
+          }),
+        );
+        return [...requests, ...nodes, ...items];
       },
     );
 
@@ -442,10 +431,11 @@ export const layer: Layer.Layer<
               ...(["completed", "interrupted", "failed", "cancelled"].includes(
                 input.event.providerTurn.status,
               )
-                ? yield* dismissNativeUserInputs(
+                ? yield* dismissNativeRequests(
                     input,
                     input.event.providerTurn.id,
                     input.event.threadId,
+                    input.event.retainedRuntimeRequestIds,
                   )
                 : []),
               yield* makeDomainEvent(input, {
@@ -491,6 +481,34 @@ export const layer: Layer.Layer<
               threadId: receipt.threadId,
               itemId: idAllocator.derive.userTurnItem({ messageId: receipt.messageId }),
             });
+            // A delegated result projects as a notification. A dropped receipt means it
+            // is still unread. Only a read receipt or settlement consumes the pending item.
+            if (item !== null && isDelegatedResultItem(item)) {
+              const status = receipt.status === "read" ? "completed" : "pending";
+              if (
+                item.runId !== receipt.runId ||
+                item.status === status ||
+                (item.status !== "pending" && item.status !== "completed") ||
+                receipt.status === "dropped"
+              )
+                return [];
+              const occurredAt = yield* DateTime.now;
+              return [
+                yield* makeDomainEvent(input, {
+                  type: "turn-item.updated",
+                  threadId: item.threadId,
+                  runId: item.runId,
+                  nodeId: item.nodeId,
+                  occurredAt,
+                  payload: {
+                    ...item,
+                    status,
+                    completedAt: status === "pending" ? null : occurredAt,
+                    updatedAt: occurredAt,
+                  },
+                }),
+              ];
+            }
             // A late or repeated acknowledgement must never alter a replacement or stopped turn.
             if (
               item?.type !== "user_message" ||
@@ -590,7 +608,12 @@ export const layer: Layer.Layer<
             ];
           }
           case "turn.terminal":
-            const dismissed = yield* dismissNativeUserInputs(input, input.event.providerTurnId);
+            const dismissed = yield* dismissNativeRequests(
+              input,
+              input.event.providerTurnId,
+              undefined,
+              input.event.retainedRuntimeRequestIds,
+            );
             if (input.event.status !== "failed") {
               return dismissed;
             }
@@ -647,7 +670,7 @@ export const layer: Layer.Layer<
           if (input.writeIfProviderThreadOwner !== undefined) {
             const ownerResult = yield* eventSink
               .writeIfProviderThreadOwner({
-                guardPendingUserInputCancellations: true,
+                guardPendingRequestCancellations: true,
                 ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
                 ...input.writeIfProviderThreadOwner,
                 events,
@@ -658,7 +681,7 @@ export const layer: Layer.Layer<
           if (input.writeIfRunCurrent === undefined) {
             return yield* eventSink
               .write({
-                guardPendingUserInputCancellations: true,
+                guardPendingRequestCancellations: true,
                 ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
                 events,
               })
@@ -666,7 +689,7 @@ export const layer: Layer.Layer<
           }
           const result = yield* eventSink
             .writeIfRunCurrent({
-              guardPendingUserInputCancellations: true,
+              guardPendingRequestCancellations: true,
               ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
               threadId: input.threadId,
               ...input.writeIfRunCurrent,

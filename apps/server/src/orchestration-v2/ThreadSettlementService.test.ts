@@ -102,6 +102,27 @@ function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): Orchestrati
 }
 
 describe("isAutoSettlementCandidate", () => {
+  it("leaves an unseen blocked action open unless its result goes to a parent", () => {
+    const blocked = { ...shell(), hasUnseenPermissionDenial: true };
+    expect(ThreadSettlementService.isAutoSettlementCandidate(blocked, NOW_MS)).toBe(false);
+    const parentThreadId = ThreadId.make("parent");
+    const delegated = {
+      ...blocked,
+      lineage: {
+        parentThreadId,
+        rootThreadId: parentThreadId,
+        relationshipToParent: "subagent" as const,
+      },
+    };
+    expect(ThreadSettlementService.isAutoSettlementCandidate(delegated, NOW_MS)).toBe(true);
+    expect(
+      ThreadSettlementService.isAutoSettlementCandidate(
+        { ...blocked, hasUnseenPermissionDenial: false },
+        NOW_MS,
+      ),
+    ).toBe(true);
+  });
+
   it("excludes overridden, pinned, blocked, and working threads", () => {
     expect(ThreadSettlementService.isAutoSettlementCandidate(shell(), NOW_MS)).toBe(true);
     expect(

@@ -1,3 +1,4 @@
+import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
@@ -137,6 +138,7 @@ const commandOutputHubProvided = CommandOutputHub.layer.pipe(
 const providerSessionManagerProvided = providerSessionManagerLayer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      AgentPullRequestEnds.layer,
       providerAdapterRegistryProvided,
       commandOutputHubProvided,
       eventSinkProvided,

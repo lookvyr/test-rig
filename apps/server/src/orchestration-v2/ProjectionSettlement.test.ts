@@ -76,6 +76,7 @@ const createRun = Effect.fn(function* (
   threadId: ThreadId,
   status: OrchestrationV2Run["status"] = "completed",
   ordinal = 1,
+  overrides: Partial<OrchestrationV2Run> = {},
 ) {
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const runId = RunId.make(`run:${threadId}:${ordinal}`);
@@ -100,6 +101,7 @@ const createRun = Effect.fn(function* (
       completedAt: ["completed", "rolled_back", "failed"].includes(status) ? old : null,
       checkpointId: null,
       contextHandoffId: null,
+      ...overrides,
     },
   });
   return runId;
@@ -212,11 +214,13 @@ it.effect.each([
           snoozedAt: now,
         }),
       );
-      const woke = yield* createThread("woke", {
+      const snoozedBeforeRun = {
         snoozedUntil: DateTime.add(now, { days: 1 }),
         snoozedAt: DateTime.subtract(old, { days: 1 }),
-      });
-      yield* createRun(woke);
+      };
+      yield* createRun(yield* createThread("quiet-completion", snoozedBeforeRun));
+      const woke = yield* createThread("woke", snoozedBeforeRun);
+      yield* createRun(woke, "failed");
       const background = yield* createThread("idle-background");
       yield* createItem(background, yield* createRun(background), "idle");
       const persistent = yield* createThread("persistent-monitor");
@@ -386,7 +390,10 @@ it.effect(
       yield* createItem(threadId, runId, "completed");
       yield* sql`UPDATE orchestration_v2_projection_turn_items SET payload_json = '{broken' WHERE thread_id = ${threadId}`;
       yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json = '{broken' WHERE thread_id = ${source}`;
-      yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items (
+        turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
+        parent_item_id, ordinal, type, status, updated_at, payload_json
+      )
       SELECT 'history:' || value, i.thread_id, i.run_id, i.node_id, i.provider_thread_id, i.provider_turn_id,
         i.parent_item_id, i.ordinal + value, i.type, i.status, i.updated_at, i.payload_json
       FROM orchestration_v2_projection_turn_items i, json_each(${encodeNumbers(Array.from({ length: 2000 }, (_, i) => i + 1))})
@@ -466,6 +473,9 @@ it.effect("shell failure lookups stay on the thread's own turn items", () =>
     );
     // A failed run's root node is often null, and every runless item shares that
     // node_id, so a node_ordinal lookup walks the whole history once per thread.
+    const legacyInputs = plan.filter((row) => row.detail.startsWith("SEARCH legacy_input "));
+    assert.lengthOf(legacyInputs, 1);
+    assert.include(legacyInputs[0]!.detail, "turn_items_request_idx");
     const itemLookups = plan.filter((row) => row.detail.startsWith("SEARCH item "));
     // The current todo adds one run-ordinal lookup; both failure lookups must
     // still constrain the search by thread and run.
@@ -479,4 +489,63 @@ it.effect("shell failure lookups stay on the thread's own turn items", () =>
       1,
     );
   }).pipe(Effect.provide(SqlLayer)),
+);
+
+it.effect.each([
+  ["SQL", SqlLayer],
+  ["memory", ProjectionStore.layerMemory],
+] as const)("%s blocked tool calls hold settlement until the user opens the thread", ([, layer]) =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const denied = yield* createThread("denied");
+    const deniedRun = yield* createRun(denied, "completed", 1, { permissionDenied: true });
+    const held = yield* createThread("denied-held-successor");
+    const heldBehind = yield* createRun(held, "completed", 1, { permissionDenied: true });
+    yield* createRun(held, "queued", 2, { queueHeld: true });
+    const opened = yield* createThread("denied-opened", { lastVisitedAt: old });
+    yield* createRun(opened, "completed", 1, { permissionDenied: true });
+    const reopened = yield* createThread("denied-visited-before", {
+      lastVisitedAt: DateTime.subtract(old, { minutes: 1 }),
+    });
+    yield* createRun(reopened, "completed", 1, { permissionDenied: true });
+    const answered = yield* createThread("denied-answered");
+    yield* createRun(answered, "completed", 1, { permissionDenied: true });
+    const answer = yield* createRun(answered, "completed", 2);
+
+    const candidates = yield* store.getSettlementCandidates();
+    const settles = (threadId: ThreadId) =>
+      resolveAutoSettlementAt({
+        thread: candidates.find((thread) => thread.id === threadId)!,
+        pullRequest: null,
+        nowMs: DateTime.toEpochMillis(now),
+        autoSettleAfterDays: 7,
+        autoSettleOnMerge: false,
+      }) !== null;
+    assert.deepEqual([denied, held, reopened, opened, answered].map(settles), [
+      false,
+      false,
+      false,
+      true,
+      true,
+    ]);
+    // A delegated thread's outcome goes to its parent, so nobody has to open it.
+    const blocked = candidates.find((thread) => thread.id === denied)!;
+    const lineage = { ...blocked.lineage, relationshipToParent: "subagent" as const };
+    assert.isTrue(isAutoSettlementCandidate({ ...blocked, lineage }, DateTime.toEpochMillis(now)));
+
+    const { threads } = yield* store.getShellSnapshot({ location: "active" });
+    for (const [threadId, runId, permissionDenied] of [
+      [denied, deniedRun, true],
+      [held, heldBehind, true],
+      [answered, answer, false],
+    ] as const) {
+      const memory = ProjectionStore.threadShellFromProjection(
+        yield* store.getThreadProjection(threadId),
+      );
+      for (const shell of [threads.find((thread) => thread.id === threadId)!, memory]) {
+        assert.equal(shell.latestRunId, runId);
+        assert.equal(shell.latestRunPermissionDenied, permissionDenied);
+      }
+    }
+  }).pipe(Effect.provide(layer)),
 );

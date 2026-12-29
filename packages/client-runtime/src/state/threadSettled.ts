@@ -17,6 +17,17 @@ interface SettlementRunLike {
   readonly completedAt?: string | null;
 }
 
+/** A provider blocked tool calls at the end of the run, and the user has not opened it since. */
+export function hasUnseenPermissionDenial(thread: {
+  readonly latestRun?: Pick<SettlementRunLike, "completedAt"> | null;
+  readonly lastVisitedAt?: string | null | undefined;
+  readonly source?: Pick<EnvironmentThreadShell["source"], "latestRunPermissionDenied">;
+}): boolean {
+  if (thread.source?.latestRunPermissionDenied !== true) return false;
+  const endedAt = Date.parse(thread.latestRun?.completedAt ?? "");
+  return !(Date.parse(thread.lastVisitedAt ?? "") >= endedAt);
+}
+
 interface SettlementRuntimeLike {
   readonly threadId?: unknown;
   readonly providerName?: unknown;
@@ -62,6 +73,7 @@ export interface ThreadSnoozeShell extends QueuedThreadShell {
   readonly snoozedAt?: string | null;
   readonly hasPendingApprovals: boolean;
   readonly hasPendingUserInput: boolean;
+  readonly pendingSubagentRequest?: EnvironmentThreadShell["pendingSubagentRequest"];
 }
 
 /**
@@ -72,7 +84,12 @@ export interface ThreadSnoozeShell extends QueuedThreadShell {
  * the thread from classifying as snoozed.
  */
 export function threadRaisedHandWhileSnoozed(shell: ThreadSnoozeShell): boolean {
-  if (shell.hasPendingApprovals || shell.hasPendingUserInput) return true;
+  if (
+    shell.hasPendingApprovals ||
+    shell.hasPendingUserInput ||
+    shell.pendingSubagentRequest != null
+  )
+    return true;
   const runtime = shell.runtime ?? shell.session ?? null;
   // Only a FRESH failure raises the hand: a thread snoozed while already
   // failed stays snoozed — that snooze was the user saying "I saw it, not
@@ -98,6 +115,7 @@ export function canSnooze(
     ThreadSnoozeShell,
     | "hasPendingApprovals"
     | "hasPendingUserInput"
+    | "pendingSubagentRequest"
     | "latestUserMessageAt"
     | "latestTurn"
     | "latestRun"
@@ -106,7 +124,9 @@ export function canSnooze(
   >,
   _options: { readonly now: string },
 ): boolean {
-  return !shell.hasPendingApprovals && !shell.hasPendingUserInput;
+  return (
+    !shell.hasPendingApprovals && !shell.hasPendingUserInput && shell.pendingSubagentRequest == null
+  );
 }
 
 /**
@@ -359,11 +379,21 @@ export type ChangeRequestStateLike = "open" | "closed" | "merged";
 export function canSettle(
   shell: Pick<
     EnvironmentThreadShell,
-    "hasPendingApprovals" | "hasPendingUserInput" | "runtime" | "latestUserMessageAt" | "latestRun"
+    | "hasPendingApprovals"
+    | "hasPendingUserInput"
+    | "pendingSubagentRequest"
+    | "runtime"
+    | "latestUserMessageAt"
+    | "latestRun"
   >,
   options: { readonly now: string },
 ): boolean {
-  if (shell.hasPendingApprovals || shell.hasPendingUserInput) return false;
+  if (
+    shell.hasPendingApprovals ||
+    shell.hasPendingUserInput ||
+    shell.pendingSubagentRequest != null
+  )
+    return false;
   if (threadRuntimeIsActive(shell.runtime)) return false;
   // Queued work is as blocked-on-progress as a live runtime: settling it
   // (or auto-settling it on a closed PR) would hide a just-requested turn.

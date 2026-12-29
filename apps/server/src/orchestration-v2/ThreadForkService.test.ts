@@ -45,6 +45,18 @@ function makeSourceThread(): OrchestrationV2AppThread {
         number: 42,
         url: "https://github.com/example/repo/pull/42",
         reviewTarget: true,
+        endedWatch: {
+          startedAt: DateTime.formatIso(sourceCreatedAt),
+          stoppedAt: DateTime.formatIso(sourceCreatedAt),
+          failedChecks: [],
+          passedChecks: [],
+          passed: false,
+          headSha: null,
+          remarksThrough: DateTime.formatIso(sourceCreatedAt),
+          remarkIds: [],
+          conflicting: false,
+          wakes: 0,
+        },
         source: "agent",
         linkedAt: DateTime.formatIso(sourceCreatedAt),
         snapshot: null,
@@ -166,6 +178,7 @@ it.effect("keeps a fork awake when its source thread is snoozed", () =>
 
     assert.equal(result.targetThread.pullRequests?.[0]?.number, 42);
     assert.isUndefined(result.targetThread.pullRequests?.[0]?.reviewTarget);
+    assert.isUndefined(result.targetThread.pullRequests?.[0]?.endedWatch);
     assert.isNull(result.targetThread.snoozedUntil);
     assert.isNull(result.targetThread.snoozedAt);
     assert.equal(result.targetThread.projectId, sourceThread.projectId);

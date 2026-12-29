@@ -129,10 +129,11 @@ it("opens a palette match at its specified historical message rather than the fi
     listRef: { current: { scrollToIndex } } as unknown as React.RefObject<
       import("@legendapp/list/react").LegendListRef | null
     >,
-    rows: messages.map((message) => ({
-      kind: "message",
-      message,
-    })) as unknown as MessagesTimelineRow[],
+    rows: messages.map((message) =>
+      message.id === "selected"
+        ? { kind: "sent-message", id: message.id, text: message.text }
+        : { kind: "message", message },
+    ) as unknown as MessagesTimelineRow[],
     onSelectMessage,
     onManualNavigation: vi.fn(),
     onClose: vi.fn(),

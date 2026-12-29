@@ -92,6 +92,8 @@ function threadRunStatusIsActive(status: ThreadRuntimeSummary["status"]): boolea
   );
 }
 
+export type PendingSubagentRequest = "approval" | "user_input";
+
 export interface EnvironmentThreadShell {
   readonly environmentId: EnvironmentId;
   readonly id: ThreadId;
@@ -120,6 +122,8 @@ export interface EnvironmentThreadShell {
   readonly latestUserMessageAt: string | null;
   readonly hasPendingApprovals: boolean;
   readonly hasPendingUserInput: boolean;
+  readonly pendingSubagentRequest?: PendingSubagentRequest | null;
+  readonly runningSubagentCount?: number;
   readonly hasActionableProposedPlan: boolean;
   readonly pendingBackgroundTasks: ReadonlyArray<
     NonNullable<OrchestrationV2ThreadShell["pendingBackgroundTasks"]>[number]
@@ -194,7 +198,8 @@ function terminalRunStatus(status: OrchestrationV2RunStatus): boolean {
 function shellRuntime(thread: OrchestrationV2ThreadShell): ThreadRuntimeSummary | null {
   const parkAtIdle =
     backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []) &&
-    thread.status !== "failed";
+    thread.status !== "failed" &&
+    thread.latestRunPermissionDenied !== true;
   // A pull request watch can hold a thread that never ran.
   if (thread.latestRunId === null && thread.activeProviderThreadId === null && !parkAtIdle) {
     return null;
@@ -226,6 +231,7 @@ export function scopeProject(
 export function presentThreadShell(
   environmentId: EnvironmentId,
   thread: OrchestrationV2ThreadShell,
+  pendingSubagentRequest: PendingSubagentRequest | null = null,
 ): EnvironmentThreadShell {
   const updatedAt = iso(thread.updatedAt);
   const userActionAt = (thread.pendingBackgroundTasks ?? []).reduce<string | null>(
@@ -293,6 +299,11 @@ export function presentThreadShell(
       thread.pendingRuntimeRequest?.kind === "user_input" ||
       backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? []),
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
+    pendingSubagentRequest,
+    runningSubagentCount:
+      thread.runningSubagentCount ??
+      thread.pendingBackgroundTasks?.filter((task) => task.kind === "subagent").length ??
+      0,
     pendingBackgroundTasks: thread.pendingBackgroundTasks ?? [],
     providerInstanceHistory: thread.providerInstanceHistory ?? [],
     goal: thread.goal ?? null,

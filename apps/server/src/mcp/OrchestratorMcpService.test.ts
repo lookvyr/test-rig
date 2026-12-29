@@ -26,6 +26,7 @@ import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as Deferred from "effect/Deferred";
 
@@ -472,6 +473,8 @@ describe("OrchestratorMcpService", () => {
           assert.deepInclude(commands[0], {
             type: "thread.stop",
             threadId: childThreadId,
+            expectedParentThreadId: parentThreadId,
+            stopDelegatedTasks: false,
             cancelTask: { parentThreadId, taskId },
           });
         }).pipe(
@@ -677,7 +680,11 @@ describe("OrchestratorMcpService", () => {
           assert.equal(result.status, "completed");
           const commands = yield* Ref.get(dispatched);
           assert.lengthOf(commands, 1);
-          assert.deepInclude(commands[0], { type: "thread.stop", reason: "Stopped by an agent" });
+          assert.deepInclude(commands[0], {
+            type: "thread.stop",
+            reason: "Stopped by an agent",
+            stopDelegatedTasks: false,
+          });
           assert.deepEqual(yield* Ref.get(cascaded), [childThreadId]);
           const status = yield* service.taskStatus(scope, taskId);
           assert.equal(status.summary, "Published result");
@@ -1219,6 +1226,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           Layer.mock(ProjectService.ProjectService)({}),
           NodeServices.layer,
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getCommandResult: () => Effect.succeed(Option.none()),
             getThreadRecords: (threadId) =>
               Effect.succeed(
                 threadId === parentThreadId
@@ -1267,6 +1275,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           const result = yield* service.delegateTask(scope, {
             task: "Summarize the diff.",
+            role: "review",
             target: { providerInstanceId: antigravityInstanceId, model: "ant-model" },
             mode: "async",
             clientRequestId: "delegate-antigravity-1",
@@ -1277,9 +1286,14 @@ describe("OrchestratorMcpService provider resolution", () => {
           assert.equal(commands.length, 1);
           const request = commands[0] as {
             type: string;
+            task: string;
             modelSelection: { instanceId: string; model: string };
           };
           assert.equal(request.type, "delegated_task.request");
+          assert.equal(
+            request.task,
+            "Act as the review sub-agent for this task.\n\nSummarize the diff.",
+          );
           assert.equal(request.modelSelection.instanceId, antigravityInstanceId);
           assert.equal(request.modelSelection.model, "ant-model");
         }).pipe(
@@ -1320,6 +1334,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         Layer.mock(ProjectService.ProjectService)({}),
         NodeServices.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getCommandResult: () => Effect.succeed(Option.none()),
           getThreadRecords: (threadId) =>
             Effect.succeed(
               threadId === parentThreadId
@@ -1403,6 +1418,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         Layer.mock(ProjectService.ProjectService)({}),
         NodeServices.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getCommandResult: () => Effect.succeed(Option.none()),
           getThreadRecords: () => Effect.succeed(parentProjection([])),
         }),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
@@ -1505,6 +1521,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           Layer.mock(ProjectService.ProjectService)({}),
           NodeServices.layer,
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getCommandResult: () => Effect.succeed(Option.none()),
             getThreadRecords: (threadId) =>
               Effect.succeed(
                 threadId === parentThreadId
@@ -1668,6 +1685,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             Layer.mock(ProjectService.ProjectService)({}),
             NodeServices.layer,
             Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getCommandResult: () => Effect.succeed(Option.none()),
               getThreadRecords: (threadId) =>
                 Effect.succeed(
                   threadId === parentThreadId
@@ -1850,6 +1868,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         Layer.mock(ProjectService.ProjectService)({}),
         NodeServices.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getCommandResult: () => Effect.succeed(Option.none()),
           getThreadRecords: () =>
             Effect.succeed({
               ...parent,
@@ -1956,6 +1975,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         Layer.mock(ProjectService.ProjectService)({}),
         NodeServices.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getCommandResult: () => Effect.succeed(Option.none()),
           getThreadEventSequence: () => Effect.succeed(0),
           streamStoredEventsFrom: (input) =>
             (input?.threadId === parentThreadId && input.eventType === "subagent.updated") ||

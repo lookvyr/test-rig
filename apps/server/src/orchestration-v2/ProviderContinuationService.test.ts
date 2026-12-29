@@ -20,6 +20,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as IdAllocator from "./IdAllocator.ts";
 import * as ProviderContinuationRequests from "./ProviderContinuationRequests.ts";
+import { ServerActivation } from "../serverActivation.ts";
 import * as ProviderContinuationService from "./ProviderContinuationService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 
@@ -98,7 +99,8 @@ function testLayer(input: {
 }) {
   const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
     getThreadRecords: input.getThreadRecords,
-    dispatch: (command) => Queue.offer(input.dispatched, command).pipe(Effect.as({} as never)),
+    dispatch: (command) =>
+      Queue.offer(input.dispatched, command).pipe(Effect.as({ sequence: 1, storedEvents: [] })),
   });
   const worker = ProviderContinuationService.workerLive.pipe(
     Layer.provide(Layer.mergeAll(IdAllocator.layer, ProviderContinuationRequests.layer, threads)),
@@ -287,7 +289,9 @@ describe("ProviderContinuationService", () => {
             Effect.flatMap((attempt) =>
               attempt === 0
                 ? Effect.fail(new Error("simulated transient dispatch failure") as never)
-                : Queue.offer(dispatched, command).pipe(Effect.as({} as never)),
+                : Queue.offer(dispatched, command).pipe(
+                    Effect.as({ sequence: 1, storedEvents: [] }),
+                  ),
             ),
           ),
       });
@@ -695,6 +699,37 @@ describe("ProviderContinuationService", () => {
     });
   });
 
+  it.effect("keeps a recovered result parked until startup cleanup has finished", () =>
+    Effect.gen(function* () {
+      const dispatched = yield* Queue.unbounded<unknown>();
+      const activated = yield* Deferred.make<void>();
+      const parked = yield* Deferred.make<void>();
+      const worker = testLayer({
+        dispatched,
+        getThreadRecords: () => Effect.succeed(delegatedProjection()),
+      }).pipe(
+        Layer.provide(
+          Layer.succeed(
+            ServerActivation,
+            Deferred.succeed(parked, undefined).pipe(Effect.andThen(Deferred.await(activated))),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        yield* requests.offer({
+          ...request(),
+          delivery: "message_text",
+          delegatedCompletion: { parentRunId, generation: 1, messageId: delegatedMessageId },
+        });
+        yield* Deferred.await(parked);
+        assert.isTrue(Option.isNone(yield* Queue.poll(dispatched)));
+        yield* Deferred.succeed(activated, undefined);
+        assert.include(yield* Queue.take(dispatched), { messageId: delegatedMessageId });
+      }).pipe(Effect.provide(worker), Effect.scoped);
+    }),
+  );
+
   it.effect("dispatches a current request exactly once", () => {
     return Effect.gen(function* () {
       const dispatched = yield* Queue.unbounded<unknown>();
@@ -712,6 +747,48 @@ describe("ProviderContinuationService", () => {
       );
     });
   });
+
+  it.effect("dispatches wakes in thread order while a different thread is blocked", () =>
+    Effect.gen(function* () {
+      const dispatched = yield* Queue.unbounded<unknown>();
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const otherId = ThreadId.make("thread-unrelated");
+      yield* Effect.gen(function* () {
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        yield* requests.offer(
+          request(
+            (dispatch) =>
+              Deferred.succeed(entered, undefined).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.andThen(dispatch),
+                Effect.map(Option.some),
+              ),
+            "first",
+          ),
+        );
+        yield* Deferred.await(entered);
+        yield* requests.offer(request(undefined, "second"));
+        yield* requests.offer({
+          ...request(undefined, "unrelated"),
+          threadId: otherId,
+          providerThreadId: ProviderThreadId.make("provider-thread-unrelated"),
+        });
+        assert.include(yield* Queue.take(dispatched), { threadId: otherId, text: "unrelated" });
+        assert.isDefined(requests.settled?.(threadId));
+        yield* Deferred.succeed(release, undefined);
+        assert.include(yield* Queue.take(dispatched), { threadId, text: "first" });
+        assert.include(yield* Queue.take(dispatched), { threadId, text: "second" });
+        yield* requests.settled?.(threadId) ?? Effect.void;
+        assert.isUndefined(requests.settled?.(threadId));
+      }).pipe(
+        Effect.provide(
+          testLayer({ dispatched, getThreadRecords: () => Effect.succeed(projection) }),
+        ),
+        Effect.scoped,
+      );
+    }),
+  );
 
   it.effect("queues a continuation behind an active user run", () => {
     return Effect.gen(function* () {

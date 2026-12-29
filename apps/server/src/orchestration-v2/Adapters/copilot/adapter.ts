@@ -29,12 +29,18 @@ import {
   T3_MCP_TOOL_TIMEOUT_MS,
 } from "../../../mcp/AppMcpConfig.ts";
 import * as McpProviderSession from "../../../mcp/McpProviderSession.ts";
-import { t3OrchestrationSystemPrompt } from "../../../provider/T3OrchestrationInstructions.ts";
+import {
+  T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
+  t3OrchestrationSystemPrompt,
+} from "../../../provider/T3OrchestrationInstructions.ts";
 import * as ProviderAdapter from "../../ProviderAdapter.ts";
 import * as ProviderContinuationRequests from "../../ProviderContinuationRequests.ts";
 import { resolveAttachmentPath } from "../../../attachmentStore.ts";
 import { randomUuidV4 } from "../../RandomUuid.ts";
-import { buildRuntimeInstructions } from "../../../provider/RuntimeInstructions.ts";
+import {
+  buildRuntimeInstructions,
+  runtimeToolScope,
+} from "../../../provider/RuntimeInstructions.ts";
 import { turnScopedSelectionTransition } from "../../ProviderSelectionTransition.ts";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import * as DateTime from "effect/DateTime";
@@ -1550,6 +1556,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
               ),
             ),
           clearIfCurrent: clear,
+          onRunEndedWithoutStarting: clear,
         });
       };
 
@@ -2122,6 +2129,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         state.policy = policy;
         const threadCwd = policy.cwd ?? cwd;
         const mcp = McpProviderSession.readMcpProviderSession(state.appThreadId);
+        const tools = runtimeToolScope(mcp);
         const config: SessionConfig = {
           cwd: threadCwd,
           trusted: policy.runtimeMode === "full-access",
@@ -2133,9 +2141,11 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
           systemMessage: [
             t3OrchestrationSystemPrompt(mcp !== undefined),
             mcp?.skillCatalogue,
-            mcp === undefined ? undefined : BACKGROUND_WAIT_INSTRUCTIONS,
+            tools?.browser ? T3_CODE_BROWSER_TOOL_INSTRUCTIONS : undefined,
+            tools?.backgroundWait ? BACKGROUND_WAIT_INSTRUCTIONS : undefined,
             buildRuntimeInstructions({
               harness: "GitHub Copilot CLI",
+              tools,
               runtimePolicy: policy,
             }),
           ]

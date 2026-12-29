@@ -39,7 +39,7 @@ import { Switch } from "../ui/switch";
 import { PullRequestInspector } from "./PullRequestInspector";
 import { PullRequestSelect } from "./PullRequestSelect";
 import { usePullRequestReviewStore } from "./reviewStore";
-import { projectForPullRequest } from "./threadPullRequests";
+import { canStartThreadPullRequestWatch, projectForPullRequest } from "./threadPullRequests";
 
 const SOURCE_LABELS: Record<ThreadPullRequestLink["source"], string> = {
   manual: "Linked by you",
@@ -58,7 +58,7 @@ function PullRequestRow({
   onSelect,
   onUnlink,
   onWatch,
-  enabled,
+  canWatch,
 }: {
   link: ThreadPullRequestLink;
   depth: number;
@@ -67,7 +67,7 @@ function PullRequestRow({
   onSelect: () => void;
   onUnlink: () => void;
   onWatch: () => void;
-  enabled: boolean;
+  canWatch: boolean;
 }) {
   const snapshot = link.snapshot;
   const open = !snapshot || snapshot.state === "open";
@@ -212,7 +212,7 @@ function PullRequestRow({
             <ExternalLinkIcon />
             Open in GitHub
           </MenuItem>
-          {enabled && (open || watching) && (
+          {(watching || (canWatch && open)) && (
             <MenuItem onClick={onWatch}>
               {watching ? <EyeOffIcon /> : <EyeIcon />}
               {watching ? "Stop watching" : "Watch for changes"}
@@ -241,6 +241,7 @@ export function ThreadPullRequestsPanel({
     threadRef.environmentId,
     (settings) => settings.sourceControlProviders.github,
   );
+  const canWatch = enabled && !!thread && canStartThreadPullRequestWatch(thread);
   const links = visibleThreadPullRequests(thread?.pullRequests ?? []);
   const chains = resolveThreadPullRequestChains(links);
   const lines = chains.flatMap((chain) =>
@@ -360,14 +361,14 @@ export function ThreadPullRequestsPanel({
         <LegendList
           data={lines}
           keyExtractor={(line) => threadPullRequestKeyOf(line.link)}
-          extraData={{ selectedUrl, enabled }}
+          extraData={{ selectedUrl, canWatch }}
           estimatedItemSize={84}
           className="min-h-0 flex-1 p-1.5"
           renderItem={({ item }) => (
             <PullRequestRow
               {...item}
               selected={selected?.url === item.link.url}
-              enabled={enabled}
+              canWatch={canWatch}
               onSelect={() => {
                 setUnlinkedLayer(null);
                 select(threadKey, item.link.url);

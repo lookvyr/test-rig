@@ -3,17 +3,27 @@ import { ThreadManagementService } from "../orchestration-v2/ThreadManagementSer
 import { expect, it } from "@effect/vitest";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId, PreviewTabId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  OrchestratorMcpFailure,
+  PreviewTabId,
+  ProviderInstanceId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
-import { McpProtocol, McpSchema, McpServer } from "effect/unstable/ai";
+import { McpProtocol, McpSchema, McpServer, Toolkit } from "effect/unstable/ai";
 import { HttpBody, HttpClient, HttpRouter, HttpServerResponse } from "effect/unstable/http";
 
 import * as McpHttpServer from "./McpHttpServer.ts";
+import { compactToolkit } from "./advertisedJsonSchema.ts";
+import { OrchestratorMcpService } from "./OrchestratorMcpService.ts";
+import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
+import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
 import * as ServerConfig from "../config.ts";
@@ -32,6 +42,17 @@ const evaluationValues: Readonly<Record<string, unknown>> = {
   undefined: undefined,
 };
 const decodeJsonText = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeJsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const decodeValidationError = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      reason: Schema.Struct({
+        _tag: Schema.Literal("ToolParameterValidationError"),
+        description: Schema.String,
+      }),
+    }),
+  ),
+);
 const invocation = {
   environmentId,
   threadId,
@@ -59,6 +80,136 @@ const TestLayer = McpHttpServer.PreviewToolkitRegistrationLive.pipe(
   Layer.provideMerge(PreviewAutomationBroker.layer.pipe(Layer.provide(NodeServices.layer))),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "test-rig-mcp-snapshots-" })),
   Layer.provideMerge(NodeServices.layer),
+);
+
+const recordingTools = (calls: Array<unknown>) => {
+  const toolkit = Toolkit.make(
+    OrchestratorToolkit.tools.delegate_task,
+    OrchestratorToolkit.tools.create_threads,
+    OrchestratorToolkit.tools.t3_thread_read,
+    ThreadToolkit.tools.t3_thread_organize,
+  );
+  const record = (input: unknown) =>
+    Effect.sync(() => calls.push(input)).pipe(
+      Effect.andThen(
+        Effect.fail(
+          new OrchestratorMcpFailure({
+            code: "thread_not_found",
+            message: "Recorded.",
+          }),
+        ),
+      ),
+    );
+  return compactToolkit(toolkit).pipe(
+    Layer.provide(
+      toolkit.toLayer({
+        delegate_task: record,
+        create_threads: record,
+        t3_thread_read: record,
+        t3_thread_organize: record,
+      }),
+    ),
+    Layer.provide(Layer.mock(OrchestratorMcpService)({})),
+    Layer.provide(Layer.mock(ThreadManagementService)({})),
+    Layer.provideMerge(McpServer.McpServer.layer),
+    Layer.provide(NodeServices.layer),
+  );
+};
+
+const callTool = (name: string, args: Record<string, unknown>) =>
+  McpServer.McpServer.use((server) =>
+    server
+      .callTool({ name, arguments: args })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      ),
+  );
+
+it.effect(
+  "rejects misdirected calls before a handler can act on the caller or default model",
+  () => {
+    const calls: Array<unknown> = [];
+    return Effect.gen(function* () {
+      // These tools use failureMode "return", so Effect encodes bad parameters in the result.
+      const reject = (name: string, args: Record<string, unknown>) =>
+        callTool(name, args).pipe(
+          Effect.map((result) => {
+            expect(result.isError).toBe(true);
+            const content = result.content[0];
+            return decodeValidationError(content?.type === "text" ? content.text : "").reason
+              .description;
+          }),
+        );
+      const organize = yield* reject("t3_thread_organize", {
+        action: "archive",
+        targetThreadId: "sensitive-value",
+      });
+      expect(organize).toContain('Unknown argument "targetThreadId"');
+      expect(organize).toContain("threadId");
+      expect(organize).not.toContain("sensitive-value");
+      for (const target of [
+        { modelId: "wrong" },
+        { environmentId: "peer" },
+        { projectId: "other" },
+      ]) {
+        for (const value of [target, encodeJsonText(target)]) {
+          const error = yield* reject("delegate_task", { task: "Inspect", target: value });
+          expect(error).toContain(`Unknown argument "target.${Object.keys(target)[0]}"`);
+          expect(error).toContain("target.model");
+        }
+        const error = yield* reject("create_threads", { threads: [{}, { target }] });
+        expect(error).toContain(`threads[1].target.${Object.keys(target)[0]}`);
+      }
+      for (const target of ["{model:", '{"model":42}', { options: { effort: [] } }]) {
+        yield* reject("delegate_task", { task: "Inspect", target });
+      }
+      expect(calls).toEqual([]);
+    }).pipe(Effect.provide(recordingTools(calls)));
+  },
+);
+
+it.effect("accepts advertised nulls, provider options and JSON-encoded targets", () => {
+  const calls: Array<unknown> = [];
+  return Effect.gen(function* () {
+    const task = "Inspect";
+    const target = {
+      providerInstanceId: "codex",
+      model: "test-model",
+      options: { effort: "high" },
+    };
+    yield* callTool("delegate_task", { task, target });
+    yield* callTool("delegate_task", { task, target: encodeJsonText(target), title: null });
+    yield* callTool("t3_thread_organize", { action: "archive", threadId });
+    yield* callTool("t3_thread_read", { threadId });
+    yield* callTool("t3_thread_read", { threadId, view: null, afterPosition: null });
+    yield* callTool("delegate_task", { task, target: { ...target, driverKind: null } });
+    yield* callTool("delegate_task", {
+      task,
+      target: encodeJsonText({ ...target, driverKind: null }),
+    });
+    expect(calls).toHaveLength(7);
+    expect(calls[0]).toEqual({
+      task,
+      target: { ...target, options: [{ id: "effort", value: "high" }] },
+    });
+    expect(calls[1]).toEqual(calls[0]);
+    expect(calls[2]).toEqual({ action: "archive", threadId });
+    expect(calls[4]).toEqual(calls[3]);
+    expect(calls[5]).toEqual(calls[0]);
+    expect(calls[6]).toEqual(calls[0]);
+  }).pipe(Effect.provide(recordingTools(calls)));
+});
+
+it.effect("validates custom snapshot arguments before requesting a browser image", () =>
+  Effect.gen(function* () {
+    const response = yield* callTool("preview_snapshot", { wrongTabId: tabId });
+    expect(response.isError).toBe(true);
+    expect(response.content).toContainEqual({
+      type: "text",
+      text: expect.stringContaining('Unknown argument "wrongTabId"'),
+    });
+  }).pipe(Effect.provide(TestLayer)),
 );
 
 it("normalizes empty successful notification responses to accepted", () => {

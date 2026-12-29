@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type ScopedThreadRef,
+  type ThreadId,
+} from "@t3tools/contracts";
 import type { ChildThreadApproval } from "@t3tools/client-runtime/state/thread-requests";
 import {
   isAtomCommandInterrupted,
@@ -7,7 +11,11 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { useState } from "react";
 import { useEnvironmentScope } from "../../state/session";
-import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads";
+import {
+  childThreadApprovalsAtom,
+  environmentThreadShells,
+  threadEnvironment,
+} from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 
@@ -66,9 +74,21 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
   );
 }
 
-export function ChildThreadApprovals({ threadRef }: { threadRef: ScopedThreadRef | null }) {
+export function ChildThreadApprovals({
+  threadRef,
+  onOpenThread,
+}: {
+  threadRef: ScopedThreadRef | null;
+  onOpenThread: (threadId: ThreadId) => void;
+}) {
   const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
-  if (approvals.length === 0) return null;
+  const children = useAtomValue(environmentThreadShells.childThreadInputsAtom(threadRef));
+  // Questions, sign-ins and secrets stay in the asking thread. A jump needs
+  // only its shell, so no other worker's transcript or draft is subscribed here.
+  const inputs = children.filter(
+    (child) => child.hasPendingUserInput && !child.hasPendingApprovals,
+  );
+  if (approvals.length === 0 && inputs.length === 0) return null;
   return (
     <div className="mb-2 flex max-h-80 flex-col gap-2 overflow-auto">
       {approvals.map((entry) => (
@@ -80,6 +100,17 @@ export function ChildThreadApprovals({ threadRef }: { threadRef: ScopedThreadRef
           ])}
           entry={entry}
         />
+      ))}
+      {inputs.map((child) => (
+        <button
+          key={child.id}
+          type="button"
+          className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background p-3 text-left text-xs hover:bg-accent"
+          onClick={() => onOpenThread(child.id)}
+        >
+          <span className="truncate">Input needed in {child.title}</span>
+          <span className="shrink-0 font-medium">Open thread</span>
+        </button>
       ))}
     </div>
   );

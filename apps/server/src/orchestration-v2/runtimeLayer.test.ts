@@ -1,3 +1,4 @@
+import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
 import * as Environment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
@@ -25,11 +26,13 @@ import {
   MessageId,
   NodeId,
   RuntimeRequestId,
+  type OrchestrationV2RuntimeRequest,
   TurnItemId,
   type ModelSelection,
   type OrchestrationV2Run,
   ProjectId,
   type PullRequestDetail,
+  PullRequestOperationError,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
@@ -47,12 +50,17 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { createAttachmentId } from "../attachmentStore.ts";
+import * as TerminalManager from "../terminal/Manager.ts";
+import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as ServerConfig from "../config.ts";
@@ -76,12 +84,18 @@ import * as Orchestrator from "./Orchestrator.ts";
 import { groupSpawnedThread } from "../mcp/spawnGroup.ts";
 import { ROLLBACK_FAILED_MESSAGE } from "./CheckpointRollbackService.ts";
 import * as EffectWorker from "./EffectWorker.ts";
+import * as ProviderContinuationRequests from "./ProviderContinuationRequests.ts";
+import * as ProviderContinuationService from "./ProviderContinuationService.ts";
+import * as IdAllocator from "./IdAllocator.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as PullRequestWatchReactor from "./PullRequestWatchReactor.ts";
+import * as GitHubApi from "../sourceControl/GitHubApi.ts";
+import * as GitHubPullRequestProvider from "../pullRequest/GitHubPullRequestProvider.ts";
+import * as GitHubPullRequestCli from "../pullRequest/GitHubPullRequestCli.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import type {
@@ -103,6 +117,8 @@ import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import { provideDispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+
+const encodeJsonText = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const PlatformTestLayer = Layer.merge(
   NodeServices.layer,
@@ -263,7 +279,7 @@ const makeTestLayer = (
     Layer.provide(PlatformTestLayer),
   );
 
-const TestLayer = makeTestLayer();
+const TestLayer = Layer.merge(makeTestLayer(), AgentPullRequestEnds.layer);
 
 it.effect(
   "production run services refresh branches before turn end and workspace after capture",
@@ -522,6 +538,7 @@ const ProjectDeletionTestLayer = Layer.mergeAll(
   OrchestrationV2LayerLive.pipe(Layer.provide(ProjectServiceLayerLive)),
   ProjectServiceLayerLive,
   OrchestrationV2EventSinkLayerLive,
+  ProjectionStore.layer,
 ).pipe(
   Layer.provide(
     Layer.mock(ProjectEnrichmentService.ProjectEnrichmentService)({
@@ -550,12 +567,121 @@ const ProjectDeletionTestLayer = Layer.mergeAll(
   Layer.provideMerge(ProjectStore.layer),
   Layer.provide(SqlitePersistenceMemory),
   Layer.provide(CheckpointStoreTestLayer),
-  Layer.provide(ServerConfigLayer),
+  Layer.provide(
+    ResourceCleanupService.live.pipe(
+      Layer.provide(Layer.mock(TerminalManager.TerminalManager)({ close: () => Effect.void })),
+    ),
+  ),
+  Layer.provideMerge(ServerConfigLayer),
   Layer.provide(ServerSettings.layerTest()),
   Layer.provide(TestProviderInstanceRegistry),
   Layer.provide(GitWorkflowTestLayer),
-  Layer.provide(PlatformTestLayer),
+  Layer.provideMerge(PlatformTestLayer),
 );
+
+const writeHtmlRenderRun = Effect.fn("test.writeHtmlRenderRun")(function* (input: {
+  readonly threadId: ThreadId;
+  readonly key: string;
+  readonly ordinal: number;
+}) {
+  const eventSink = yield* EventSink.EventSinkV2;
+  const now = yield* DateTime.now;
+  const runId = RunId.make(`html-fork-run:${input.key}`);
+  const messageId = MessageId.make(`html-fork-message:${input.key}`);
+  const attachmentId = createAttachmentId(input.threadId, "html")!;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+  const pagePath = (yield* Path.Path).join(attachmentsDir, `${attachmentId}.html`);
+  yield* fileSystem.makeDirectory(attachmentsDir, { recursive: true });
+  yield* fileSystem.writeFileString(pagePath, "<p>Page</p>");
+  yield* eventSink.write({
+    commandId: CommandId.make(`seed-fork:${input.key}`),
+    events: [
+      {
+        id: EventId.make(`html-fork-run:${input.key}`),
+        type: "run.created",
+        providerInstanceId: modelSelection.instanceId,
+        threadId: input.threadId,
+        runId,
+        occurredAt: now,
+        payload: {
+          id: runId,
+          threadId: input.threadId,
+          ordinal: input.ordinal,
+          providerInstanceId: modelSelection.instanceId,
+          modelSelection,
+          providerThreadId: null,
+          userMessageId: messageId,
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "completed",
+          queuePosition: null,
+          requestedAt: now,
+          startedAt: now,
+          completedAt: now,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      },
+      {
+        id: EventId.make(`html-fork-message:${input.key}`),
+        type: "message.updated",
+        threadId: input.threadId,
+        runId,
+        occurredAt: now,
+        payload: {
+          id: messageId,
+          threadId: input.threadId,
+          runId,
+          nodeId: null,
+          role: "user",
+          text: "Publish a page",
+          attachments: [],
+          streaming: false,
+          createdBy: "user",
+          creationSource: "web",
+          createdAt: now,
+          updatedAt: now,
+        },
+      },
+      {
+        id: EventId.make(`html-fork-item:${input.key}`),
+        type: "turn-item.updated",
+        threadId: input.threadId,
+        runId,
+        occurredAt: now,
+        payload: {
+          id: TurnItemId.make(`html-fork-item:${input.key}`),
+          type: "dynamic_tool",
+          threadId: input.threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 0,
+          status: "completed",
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          toolName: "mcp__t3-code__html_render",
+          input: {},
+          output: [
+            {
+              type: "text",
+              text: yield* encodeJsonText({
+                htmlRender: { attachmentId, title: "Page", height: 300 },
+              }),
+            },
+          ],
+        },
+      },
+    ],
+  });
+  return { runId, pagePath };
+});
 
 it.layer(ProjectDeletionTestLayer)("project deletion during thread commands", (it) => {
   it.effect("waits for an in-flight thread update before planning deletion", () =>
@@ -656,6 +782,175 @@ it.layer(ProjectDeletionTestLayer)("project deletion during thread commands", (i
             lockSpy.mockRestore();
           }),
         ),
+      );
+    }),
+  );
+  it.effect("deleted sources keep the html_render pages any live fork shows", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const projectId = ProjectId.make("html-fork-project");
+      const sourceThreadId = ThreadId.make("html-fork-source");
+      const forkThreadId = ThreadId.make("html-fork-target");
+      yield* projects.create({
+        commandId: CommandId.make("html-fork-project"),
+        projectId,
+        title: "Page family",
+        workspaceRoot: "/work/html-fork",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("html-fork-create"),
+        threadId: sourceThreadId,
+        projectId,
+        title: "Page source",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const inherited = yield* writeHtmlRenderRun({
+        threadId: sourceThreadId,
+        key: "inherited",
+        ordinal: 1,
+      });
+      const fork = (sourceThreadId: ThreadId, runId: RunId, targetThreadId: ThreadId) =>
+        orchestrator.dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make(`html-fork:${targetThreadId}`),
+          sourceThreadId,
+          targetThreadId,
+          sourcePoint: { type: "run", runId },
+          createdBy: "user",
+          creationSource: "web",
+        });
+      yield* fork(sourceThreadId, inherited.runId, forkThreadId);
+      const forkPage = yield* writeHtmlRenderRun({
+        threadId: forkThreadId,
+        key: "fork",
+        ordinal: 1,
+      });
+      const [first, second] = [ThreadId.make("html-fork-first"), ThreadId.make("html-fork-second")];
+      yield* fork(forkThreadId, forkPage.runId, first);
+      // Project deletion goes newest first, so it reaches `second` before `first`.
+      yield* TestClock.adjust("1 second");
+      yield* fork(forkThreadId, forkPage.runId, second);
+      const firstRun = yield* writeHtmlRenderRun({ threadId: first, key: "first", ordinal: 1 });
+      const later = yield* writeHtmlRenderRun({
+        threadId: sourceThreadId,
+        key: "later",
+        ordinal: 2,
+      });
+      const deleteThread = (threadId: ThreadId) =>
+        orchestrator.dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make(`html-fork-delete:${threadId}`),
+          threadId,
+        });
+      const pagesOnDisk = Effect.gen(function* () {
+        yield* worker.drain();
+        return yield* Effect.forEach([inherited, forkPage, later], (page) =>
+          fileSystem.exists(page.pagePath),
+        );
+      });
+      yield* deleteThread(forkThreadId);
+      yield* deleteThread(sourceThreadId);
+      assert.deepEqual(yield* pagesOnDisk, [true, true, false]);
+
+      // `first` still shows the deleted source's inherited response, but nothing shows its later one.
+      yield* fork(sourceThreadId, inherited.runId, ThreadId.make("html-fork-of-inherited"));
+      const forkOfUnshown = yield* fork(
+        sourceThreadId,
+        later.runId,
+        ThreadId.make("html-fork-of-unshown"),
+      ).pipe(Effect.flip);
+      assert.include(String("cause" in forkOfUnshown && forkOfUnshown.cause), "was deleted");
+
+      // `first`'s delete pauses after reading what to free. A fork of it and the project delete,
+      // which reaches `second`, must each wait on a lock it holds rather than decide on the same
+      // state; `blocked` hears each request for one.
+      const firstPlanned = yield* Deferred.make<void>();
+      const releaseFirst = yield* Deferred.make<void>();
+      const blocked = yield* Queue.unbounded<void>();
+      const readAttachmentIds = projections.getThreadAttachmentIds;
+      const attachmentSpy = vi
+        .spyOn(projections, "getThreadAttachmentIds")
+        .mockImplementation((threadId) =>
+          threadId === first
+            ? readAttachmentIds(threadId).pipe(
+                Effect.tap(() => Deferred.succeed(firstPlanned, undefined)),
+                Effect.tap(() => Deferred.await(releaseFirst)),
+              )
+            : readAttachmentIds(threadId),
+        );
+      const deletionHeld = yield* Ref.make(false);
+      const requestsHeld = (held: Effect.Effect<boolean>) =>
+        Effect.all([Deferred.isDone(firstPlanned), held]).pipe(
+          Effect.flatMap(([planned, isHeld]) =>
+            planned && isHeld ? Queue.offer(blocked, undefined) : Effect.void,
+          ),
+        );
+      const { withLock, withDeletionLock } = executor;
+      const observeLock: ThreadCommandExecutor.ThreadCommandExecutor["Service"]["withLock"] = (
+        key,
+        effect,
+      ) => requestsHeld(Effect.succeed(key === first)).pipe(Effect.andThen(withLock(key, effect)));
+      const observeDeletion: ThreadCommandExecutor.ThreadCommandExecutor["Service"]["withDeletionLock"] =
+        (effect) =>
+          requestsHeld(Ref.get(deletionHeld)).pipe(
+            Effect.andThen(
+              withDeletionLock(
+                Ref.set(deletionHeld, true).pipe(
+                  Effect.andThen(effect),
+                  Effect.ensuring(Ref.set(deletionHeld, false)),
+                ),
+              ),
+            ),
+          );
+      const lockSpy = vi.spyOn(executor, "withLock").mockImplementation(observeLock);
+      const deletionSpy = vi
+        .spyOn(executor, "withDeletionLock")
+        .mockImplementation(observeDeletion);
+      const forkOfDeleted = yield* Effect.gen(function* () {
+        const firstFiber = yield* deleteThread(first).pipe(
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* Deferred.await(firstPlanned);
+        const forkFiber = yield* fork(first, firstRun.runId, ThreadId.make("html-fork-late")).pipe(
+          Effect.match({
+            onSuccess: () => "created",
+            onFailure: (error) => ("cause" in error ? String(error.cause) : error._tag),
+          }),
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* Effect.raceFirst(Queue.take(blocked), Fiber.await(forkFiber));
+        const projectFiber = yield* projects
+          .delete({ commandId: CommandId.make("html-fork-project-delete"), projectId, force: true })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Effect.raceFirst(Queue.take(blocked), Fiber.await(projectFiber));
+        yield* Deferred.succeed(releaseFirst, undefined);
+        yield* Fiber.join(firstFiber);
+        yield* Fiber.join(projectFiber);
+        return yield* Fiber.join(forkFiber);
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            lockSpy.mockRestore();
+            deletionSpy.mockRestore();
+            attachmentSpy.mockRestore();
+          }),
+        ),
+      );
+      assert.deepEqual(
+        { afterLastForks: yield* pagesOnDisk, forkOfDeleted },
+        { afterLastForks: [false, false, false], forkOfDeleted: `Thread ${first} was deleted.` },
       );
     }),
   );
@@ -1190,6 +1485,86 @@ it.layer(TestLayer)("OrchestrationV2LayerLive", (it) => {
       };
     });
 
+  it.effect.each(["cancel", "hold", "start"] as const)(
+    "tracks a queued provider turn until it can start or the user intervenes (%s)",
+    (mode) =>
+      Effect.gen(function* () {
+        const { threadId, orchestrator, eventSink, providerThread, run, now } =
+          yield* seedActiveToolTurn(`continuation-${mode}`);
+        const wakes = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        const retired = yield* Deferred.make<void>();
+        yield* wakes.offer({
+          threadId,
+          providerThreadId: providerThread.id,
+          driver,
+          detail: null,
+          onRunEndedWithoutStarting: () => Deferred.succeed(retired, undefined).pipe(Effect.asVoid),
+        });
+        const dispatched = wakes.settled!(threadId);
+        assert.isDefined(dispatched);
+        yield* dispatched;
+        const queued = (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs.at(-1)!;
+        assert.equal(queued.status, "queued");
+        assert.isNull(queued.startedAt);
+        const transition = wakes.settled!(threadId);
+        assert.isDefined(transition);
+        if (mode === "hold") {
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`${threadId}-hold`),
+                type: "run.updated",
+                threadId,
+                runId: queued.id,
+                occurredAt: now,
+                payload: { ...queued, queueHeld: true },
+              },
+            ],
+          });
+          yield* transition;
+          assert.isUndefined(wakes.settled!(threadId));
+          assert.isFalse(yield* Deferred.isDone(retired));
+        }
+        if (mode === "start") {
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`${threadId}-end`),
+                type: "run.updated",
+                threadId,
+                runId: run.id,
+                occurredAt: now,
+                payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+              },
+            ],
+          });
+          for (;;) {
+            const next = wakes.settled!(threadId);
+            if (!next) break;
+            yield* next;
+          }
+          assert.equal((yield* orchestrator.getThreadShell(threadId))?.activeRunId, queued.id);
+          assert.isFalse(yield* Deferred.isDone(retired));
+        } else {
+          yield* orchestrator.dispatch({
+            type: "queued-run.cancel",
+            threadId,
+            commandId: CommandId.make(`${threadId}-cancel`),
+            runId: queued.id,
+          });
+          yield* Deferred.await(retired);
+          assert.isUndefined(wakes.settled!(threadId));
+        }
+      }).pipe(
+        Effect.provide(
+          ProviderContinuationService.workerLive.pipe(
+            Layer.provide(IdAllocator.layer),
+            Layer.provideMerge(ProviderContinuationRequests.layer),
+          ),
+        ),
+      ),
+  );
+
   it.effect("provides the dispatch lock to live preference tools", () =>
     Effect.gen(function* () {
       const { threadId, providerSession } = yield* seedActiveToolTurn("preference-tool-test");
@@ -1391,6 +1766,356 @@ it.layer(TestLayer)("OrchestrationV2LayerLive", (it) => {
         ["provider-turn.start"],
       );
     }),
+  );
+
+  const seedPendingQuestion = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    runId: RunId | null,
+    responseCapability: OrchestrationV2RuntimeRequest["responseCapability"],
+    secret = false,
+  ) {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const requestId = RuntimeRequestId.make(`${threadId}:request`);
+    const nodeId = NodeId.make(`${threadId}:node`);
+    const itemId = TurnItemId.make(`${threadId}:item`);
+    yield* eventSink.write({
+      commandId: CommandId.make(`${threadId}:seed`),
+      events: [
+        {
+          id: EventId.make(`${threadId}:node-event`),
+          type: "node.updated",
+          threadId,
+          nodeId,
+          occurredAt: now,
+          payload: {
+            id: nodeId,
+            threadId,
+            runId,
+            parentNodeId: null,
+            rootNodeId: nodeId,
+            kind: "user_input_request",
+            status: "waiting",
+            countsForRun: false,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            runtimeRequestId: requestId,
+            checkpointScopeId: null,
+            startedAt: now,
+            completedAt: null,
+          },
+        },
+        {
+          id: EventId.make(`${threadId}:request-event`),
+          type: "runtime-request.updated",
+          threadId,
+          nodeId,
+          occurredAt: now,
+          payload: {
+            id: requestId,
+            nodeId,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "user_input",
+            status: "pending",
+            responseCapability,
+            createdAt: now,
+            resolvedAt: null,
+          },
+        },
+        {
+          id: EventId.make(`${threadId}:item-event`),
+          type: "turn-item.updated",
+          threadId,
+          nodeId,
+          occurredAt: now,
+          payload: {
+            id: itemId,
+            type: "user_input_request",
+            threadId,
+            runId,
+            nodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 0,
+            status: "waiting",
+            title: null,
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+            requestId,
+            questions: [
+              { id: "color", header: "Color", question: "Which color?", options: [] },
+              {
+                id: "sizes",
+                header: "Sizes",
+                question: "Which sizes?",
+                options: [],
+                multiSelect: true,
+              },
+              {
+                id: "note",
+                ...(secret ? { isSecret: true } : {}),
+                header: "Note",
+                question: "Anything else?",
+                options: [],
+                required: false,
+              },
+            ],
+          },
+        },
+      ],
+    });
+    return { requestId, nodeId, itemId };
+  });
+
+  it.effect.each(["live", "message"] as const)(
+    "never turns a lost %s secret callback into chat history",
+    (type) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make("recovered-secret-" + type);
+        yield* seedProject({
+          projectId: ProjectId.make("recovered-secret"),
+          title: "Secret recovery",
+          workspaceRoot: "/workspace/restart",
+          defaultModelSelection: null,
+          createdAt: "2026-10-01T00:00:00.000Z",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          threadId,
+          commandId: CommandId.make("create-" + type),
+          projectId: ProjectId.make("recovered-secret"),
+          title: "Secret question",
+          modelSelection,
+          runtimeMode: "auto",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const { requestId, itemId } = yield* seedPendingQuestion(
+          threadId,
+          null,
+          type === "message"
+            ? { type }
+            : { type, providerSessionId: ProviderSessionId.make("lost") },
+          true,
+        );
+        const answer = (key: string) =>
+          orchestrator
+            .dispatch({
+              type: "runtime-request.respond",
+              threadId,
+              commandId: CommandId.make(key + type),
+              requestId,
+              answers: { color: "Red", sizes: ["M"], note: "synthetic-private-value" },
+            })
+            .pipe(Effect.flip);
+        if (type === "message") {
+          // A restored legacy question can already be in message mode before the next recovery.
+          const refused = yield* answer("legacy");
+          assert.include(String("cause" in refused && refused.cause), "secret");
+        }
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        yield* recovery.reconcile("startup");
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(projection.runtimeRequests[0]?.status, "expired");
+        assert.equal(projection.runtimeRequests[0]?.responseCapability.type, "not_resumable");
+        assert.equal(projection.turnItems.find((item) => item.id === itemId)?.status, "cancelled");
+        yield* answer("recovered");
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.isEmpty(after.messages);
+        assert.isEmpty(after.runs);
+        assert.notInclude(yield* encodeJsonText(after), "synthetic-private-value");
+      }).pipe(Effect.provide(Layer.fresh(TestLayer))),
+  );
+
+  it.effect.each([
+    { trigger: "startup", scope: "run" },
+    { trigger: "shutdown", scope: "session" },
+  ] as const)(
+    "recovers only reconstructable user questions and keeps their cards pending on $trigger ($scope)",
+    ({ trigger, scope }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make(`runtime-recovered-question-${trigger}-${scope}`);
+        yield* seedProject({
+          projectId: ProjectId.make(`runtime-recovered-question-project-${trigger}-${scope}`),
+          title: "Restart",
+          workspaceRoot: "/workspace/restart",
+          defaultModelSelection: null,
+          createdAt: "2026-10-01T00:00:00.000Z",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`runtime-recovered-question-create-${trigger}-${scope}`),
+          createdBy: "user",
+          creationSource: "web",
+          threadId,
+          projectId: ProjectId.make(`runtime-recovered-question-project-${trigger}-${scope}`),
+          title: "Async question",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        if (scope === "run") {
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`${threadId}:run`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:message`),
+            text: "Ask me a question",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+            dispatchMode: { type: "start_immediately" },
+          });
+        }
+        const runId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]?.id ?? null;
+        const { requestId, nodeId, itemId } = yield* seedPendingQuestion(threadId, runId, {
+          type: "live",
+          providerSessionId: ProviderSessionId.make(`lost-session-${trigger}-${scope}`),
+        });
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        const original = yield* orchestrator.getThreadProjection(threadId);
+        const request = original.runtimeRequests[0]!;
+        const questionItem = original.turnItems.find((item) => item.type === "user_input_request")!;
+        const nativeThreadId = ThreadId.make(`runtime-recovered-native-child-${trigger}-${scope}`);
+        const nativeRequestId = RuntimeRequestId.make(
+          `runtime-recovered-native-request-${trigger}-${scope}`,
+        );
+        const approvalId = RuntimeRequestId.make(`runtime-recovered-approval-${trigger}-${scope}`);
+        const missingTextId = RuntimeRequestId.make(
+          `runtime-recovered-missing-text-${trigger}-${scope}`,
+        );
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`recovery-approval-${trigger}-${scope}`),
+              type: "runtime-request.updated",
+              threadId,
+              occurredAt: now,
+              payload: { ...request, id: approvalId, kind: "command" },
+            },
+            {
+              id: EventId.make(`recovery-missing-text-${trigger}-${scope}`),
+              type: "runtime-request.updated",
+              threadId,
+              occurredAt: now,
+              payload: { ...request, id: missingTextId },
+            },
+            {
+              id: EventId.make(`recovery-native-thread-${trigger}-${scope}`),
+              type: "thread.created",
+              threadId: nativeThreadId,
+              occurredAt: now,
+              payload: {
+                ...original.thread,
+                id: nativeThreadId,
+                creationSource: "provider",
+                lineage: {
+                  parentThreadId: threadId,
+                  rootThreadId: threadId,
+                  relationshipToParent: "subagent",
+                },
+              },
+            },
+            {
+              id: EventId.make(`recovery-native-request-${trigger}-${scope}`),
+              type: "runtime-request.updated",
+              threadId: nativeThreadId,
+              occurredAt: now,
+              payload: { ...request, id: nativeRequestId },
+            },
+            {
+              id: EventId.make(`recovery-native-item-${trigger}-${scope}`),
+              type: "turn-item.updated",
+              threadId: nativeThreadId,
+              occurredAt: now,
+              payload: {
+                ...questionItem,
+                id: TurnItemId.make(`recovery-native-item-${trigger}-${scope}`),
+                type: "user_input_request",
+                threadId: nativeThreadId,
+                runId: null,
+                requestId: nativeRequestId,
+                questions: [
+                  { id: "color", header: "Color", question: "Which color?", options: [] },
+                ],
+              },
+            },
+          ],
+        });
+        yield* recovery.reconcile(trigger);
+        const recovered = yield* orchestrator.getThreadProjection(threadId);
+        if (scope === "run") {
+          assert.equal(recovered.runs[0]?.status, "cancelled");
+        } else {
+          assert.isEmpty(recovered.runs);
+        }
+        assert.deepEqual(
+          recovered.runtimeRequests.find((row) => row.id === requestId),
+          {
+            ...request,
+            responseCapability: { type: "message" },
+          },
+        );
+        assert.equal(recovered.nodes.find((row) => row.id === nodeId)?.status, "waiting");
+        assert.equal(recovered.turnItems.find((row) => row.id === itemId)?.status, "waiting");
+        for (const id of [approvalId, missingTextId]) {
+          const closed = recovered.runtimeRequests.find((row) => row.id === id);
+          assert.equal(closed?.status, trigger === "startup" ? "expired" : "cancelled");
+          assert.equal(closed?.responseCapability.type, "not_resumable");
+        }
+        const native = yield* orchestrator.getThreadProjection(nativeThreadId);
+        assert.equal(
+          native.runtimeRequests[0]?.status,
+          trigger === "startup" ? "expired" : "cancelled",
+        );
+        assert.equal(native.runtimeRequests[0]?.responseCapability.type, "not_resumable");
+        yield* recovery.reconcile("shutdown");
+        yield* recovery.reconcile("startup");
+        assert.deepEqual(
+          (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests,
+          recovered.runtimeRequests,
+        );
+        yield* orchestrator.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make(`recovery-answer-${trigger}-${scope}`),
+          threadId,
+          requestId,
+          answers: { color: "Blue", sizes: ["Small", "Large"] },
+        });
+        const answered = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(
+          answered.runtimeRequests.find((row) => row.id === requestId)?.status,
+          "resolved",
+        );
+        assert.equal(answered.nodes.find((row) => row.id === nodeId)?.status, "completed");
+        assert.equal(answered.turnItems.find((row) => row.id === itemId)?.status, "completed");
+        assert.lengthOf(answered.runs, recovered.runs.length + 1);
+        assert.equal(answered.messages.at(-1)?.runId, answered.runs.at(-1)?.id);
+        assert.equal(
+          answered.messages.at(-1)?.text,
+          "Which color?\nBlue\n\nWhich sizes?\nSmall, Large",
+        );
+        assert.deepEqual(
+          (yield* (yield* EffectOutbox.EffectOutboxV2).listByCommandId(
+            CommandId.make(`recovery-answer-${trigger}-${scope}`),
+          )).map((effect) => effect.request.type),
+          ["provider-turn.start"],
+        );
+      }).pipe(Effect.provide(Layer.fresh(TestLayer))),
   );
 
   it.effect("answers an async question after its provider exits and commits the answer once", () =>
@@ -2820,7 +3545,7 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
               headSha,
               checks,
             })),
-          activity: () =>
+          watchActivity: () =>
             Effect.succeed({
               comments: [],
               commentCount: 0,
@@ -2943,7 +3668,7 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
               headSha,
               checks,
             })),
-          activity: () =>
+          watchActivity: () =>
             Effect.succeed({
               comments: [],
               commentCount: 0,
@@ -3044,6 +3769,7 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
       yield* watch(true, "start");
 
+      let lintPending = true;
       let remainingStatus: "pending" | "success" = "pending";
       const host = Layer.mergeAll(
         NodeServices.layer,
@@ -3059,13 +3785,18 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
               headSha: "ad70160aaa",
               checks: ["lint", "test"].map((name) => ({
                 name,
-                status: name === "test" ? remainingStatus : ("success" as const),
+                status:
+                  name === "test"
+                    ? remainingStatus
+                    : lintPending
+                      ? ("pending" as const)
+                      : ("success" as const),
                 description: null,
                 url: null,
                 required: name === "lint",
               })),
             })),
-          activity: () =>
+          watchActivity: () =>
             Effect.succeed({
               comments: [],
               commentCount: 0,
@@ -3083,6 +3814,8 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
       const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
       yield* reactor.sweep;
       yield* worker.drain();
+      assert.deepEqual(yield* summaries, []);
+      lintPending = false;
       yield* TestClock.adjust("10 minutes");
       yield* reactor.sweep;
       yield* worker.drain();
@@ -3239,64 +3972,105 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
-  it.effect("ends a watch it cannot read, and tells the agent", () =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const threadId = ThreadId.make("runtime-pull-request-watch-unreadable");
-      const projectId = ProjectId.make("pr-watch-unreadable-project");
-      yield* seedProject({
-        projectId,
-        title: "Watch unreadable",
-        workspaceRoot: "/workspace/watch-unreadable",
-        defaultModelSelection: null,
-        createdAt: "2026-10-01T00:00:00.000Z",
-      });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("pr-watch-unreadable-create"),
-        threadId,
-        projectId,
-        title: "Watch unreadable",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
-      yield* orchestrator.dispatch({
-        type: "thread.pull-request.watch",
-        commandId: CommandId.make("pr-watch-unreadable-start"),
-        threadId,
-        host: "github.com",
-        repository: "pingdotgg/t3code",
-        number: 8,
-        watching: true,
-        link: { url: "https://github.com/pingdotgg/t3code/pull/8", source: "agent" },
-      });
-      const reactor = yield* PullRequestWatchReactor.make.pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            NodeServices.layer,
-            Layer.mock(PullRequestService.PullRequestService)({
-              watchFingerprint: () => Effect.succeed(null),
-              detail: () => Effect.die("host unreachable"),
-              activity: () => Effect.die("host unreachable"),
+  it.effect.each(["missing", "forbidden", "graph", "outage", "rate-limited"] as const)(
+    "bounds permanent watch failures and keeps recoverable ones (%s)",
+    (kind) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make("runtime-pull-request-watch-unreadable");
+        const projectId = ProjectId.make("pr-watch-unreadable-project");
+        yield* seedProject({
+          projectId,
+          title: "Watch unreadable",
+          workspaceRoot: "/workspace/watch-unreadable",
+          defaultModelSelection: null,
+          createdAt: "2026-10-01T00:00:00.000Z",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("pr-watch-unreadable-create"),
+          threadId,
+          projectId,
+          title: "Watch unreadable",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make("pr-watch-unreadable-start"),
+          threadId,
+          host: "github.com",
+          repository: "pingdotgg/t3code",
+          number: 8,
+          watching: true,
+          link: { url: "https://github.com/pingdotgg/t3code/pull/8", source: "agent" },
+        });
+        const ref = { host: "github.com", operation: "detail" };
+        const failure =
+          kind === "missing"
+            ? new GitHubApi.GitHubApiNotFoundError(ref)
+            : kind === "rate-limited"
+              ? new GitHubApi.GitHubApiRateLimitError(ref)
+              : new GitHubApi.GitHubApiResponseError({
+                  ...ref,
+                  status: kind === "graph" ? 200 : kind === "outage" ? 503 : 403,
+                  ...(kind === "graph" ? { githubErrorTypes: ["FORBIDDEN", "NOT_FOUND"] } : {}),
+                });
+        const provider = yield* GitHubPullRequestProvider.make.pipe(
+          Effect.provide(
+            Layer.mock(GitHubPullRequestCli.GitHubPullRequestCli)({
+              getPullRequestDetail: () => Effect.fail(failure),
             }),
           ),
-        ),
-      );
-      for (let pass = 0; pass < 8; pass += 1) yield* reactor.sweep;
+        );
+        const cause = yield* provider
+          .getChangeRequest({
+            cwd: "/workspace/watch-unreadable",
+            repository: "pingdotgg/t3code",
+            host: ref.host,
+            number: 8,
+          })
+          .pipe(Effect.flip);
+        const error = new PullRequestOperationError({
+          operation: "detail",
+          detail: cause.detail,
+          cause,
+        });
+        const reactor = yield* PullRequestWatchReactor.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              Layer.mock(PullRequestService.PullRequestService)({
+                watchFingerprint: () => Effect.succeed(null),
+                detail: () => Effect.fail(error),
+                watchActivity: () => Effect.fail(error),
+              }),
+            ),
+          ),
+        );
+        for (let pass = 0; pass < 7; pass += 1) yield* reactor.sweep;
+        assert.isDefined((yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch);
+        yield* reactor.sweep;
+        yield* reactor.sweep;
 
-      const thread = yield* orchestrator.getThreadShell(threadId);
-      assert.isUndefined(thread?.pullRequests?.[0]?.watch);
-      const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
-      assert.deepEqual(
-        messages.flatMap((message) => message.notification?.summary ?? []),
-        ["#8: stopped watching, could not read it"],
-      );
-    }),
+        const thread = yield* orchestrator.getThreadShell(threadId);
+        const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
+        if (kind === "rate-limited" || kind === "outage") {
+          assert.isDefined(thread?.pullRequests?.[0]?.watch);
+          assert.isEmpty(messages);
+          return;
+        }
+        assert.isUndefined(thread?.pullRequests?.[0]?.watch);
+        assert.deepEqual(
+          messages.flatMap((message) => message.notification?.summary ?? []),
+          ["#8: stopped watching, could not read it"],
+        );
+      }).pipe(Effect.provide(Layer.fresh(TestLayer))),
   );
 
   it.effect("wakes a watched thread once for failed checks and a review comment", () =>
@@ -3341,6 +4115,8 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
         threadId,
         ...key,
         watching: true,
+        // The fresh watch summary saw CI in progress. Its first detailed read sees the failure.
+        checksPending: true,
       });
 
       const at = "2026-10-02T12:00:00.000Z";
@@ -3397,7 +4173,7 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
             Layer.mock(PullRequestService.PullRequestService)({
               watchFingerprint: () => Effect.succeed(null),
               detail: () => Effect.succeed(detail),
-              activity: () =>
+              watchActivity: () =>
                 Effect.succeed({
                   comments: [
                     {
@@ -3436,6 +4212,1000 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
         { headSha: "abc1234def", failedChecks: ["lint"], wakes: 0 },
       );
     }),
+  );
+
+  const createWatchedThread = Effect.fnUntraced(function* (name: string, reopened = false) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make(`pr-wake-${name}`);
+    yield* seedProject({
+      projectId: ProjectId.make(`${threadId}-project`),
+      title: "Watch wake",
+      workspaceRoot: "/workspace/watch",
+      defaultModelSelection: null,
+      createdAt: "2026-10-01T00:00:00.000Z",
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`${threadId}-create`),
+      threadId,
+      projectId: ProjectId.make(`${threadId}-project`),
+      title: "Watch wake",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    });
+    const key = { host: "github.com", repository: "pingdotgg/t3code", number: 7 };
+    yield* orchestrator.dispatch({
+      type: "thread.pull-request.watch",
+      commandId: CommandId.make(`${threadId}-watch`),
+      threadId,
+      ...key,
+      watching: true,
+      link: { url: "https://github.com/pingdotgg/t3code/pull/7", source: "agent" },
+    });
+    let watch = (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch;
+    assert.isDefined(watch);
+    const snapshotSyncedAt = reopened
+      ? DateTime.formatIso(yield* DateTime.now)
+      : "2026-10-02T12:00:00.000Z";
+    if (reopened) {
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request-watch.sync",
+        commandId: CommandId.make(`${threadId}-end-watch`),
+        threadId,
+        ...key,
+        startedAt: watch.startedAt,
+        watch: null,
+      });
+      yield* TestClock.adjust("1 millis");
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make(`${threadId}-rewatch`),
+        threadId,
+        ...key,
+        watching: true,
+      });
+      watch = (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch;
+      assert.isDefined(watch);
+    }
+    return { threadId, key, watch, snapshotSyncedAt };
+  });
+
+  it.effect("batches approvals and failures separately per watched head", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, key } = yield* createWatchedThread("approval-batches");
+      let headSha = "aaaaaaaaaa";
+      let checks: PullRequestDetail["checks"] = [];
+      const reactor = yield* PullRequestWatchReactor.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            Layer.mock(PullRequestService.PullRequestService)({
+              invalidate: () => Effect.void,
+              watchActivity: () =>
+                Effect.succeed({
+                  comments: [],
+                  commentCount: 0,
+                  commentsTruncated: false,
+                  reviewThreads: [],
+                  commits: [],
+                }),
+              watchFingerprint: () =>
+                Effect.succeed({
+                  status: [
+                    headSha,
+                    ...checks.map((check) => [check.name, check.status, check.url].join(" ")),
+                  ].join("/"),
+                  remarks: "",
+                }),
+              detail: () =>
+                Effect.sync(() => ({
+                  ...watchedPullRequestDetail({
+                    projectId: ProjectId.make(`${threadId}-project`),
+                    number: key.number,
+                    at: "2026-10-02T12:00:00.000Z",
+                  }),
+                  headSha,
+                  checks,
+                })),
+            }),
+          ),
+        ),
+      );
+      const approval = (name: string) => ({
+        name,
+        status: "action-required" as const,
+        description: null,
+        url: null,
+      });
+      // Keep the first notification active while the next two arrive in separate sweeps.
+      checks = [approval("Build")];
+      yield* reactor.sweep;
+      checks = [approval("Test")];
+      yield* reactor.sweep;
+      checks = [approval("Test"), approval("Preview")];
+      yield* reactor.sweep;
+      const notices = Effect.map(
+        orchestrator.getThreadRecords(threadId, ["runs", "messages"]),
+        ({ runs, messages }) =>
+          runs.map((run) => ({
+            status: run.status,
+            text: messages.find((message) => message.id === run.userMessageId)?.text ?? "",
+          })),
+      );
+      const pending = yield* notices;
+      assert.deepEqual(
+        pending.map((notice) => notice.status),
+        ["starting", "queued"],
+      );
+      assert.include(pending[0]!.text, "Build");
+      assert.notInclude(pending[0]!.text, "Preview");
+      assert.include(pending[1]!.text, "Test");
+      assert.include(pending[1]!.text, "Preview");
+      assert.notInclude(pending[1]!.text, "Build");
+
+      checks = Array.from({ length: 28 }, (_, index) => approval(`Job ${index}`));
+      yield* reactor.sweep;
+      const batched = yield* notices;
+      assert.lengthOf(batched, 2);
+      assert.include(batched[1]!.text, "and 20 more");
+
+      headSha = "bbbbbbbbbb";
+      checks = [approval("Deploy")];
+      yield* reactor.sweep;
+      const pushed = yield* notices;
+      assert.lengthOf(pushed, 3);
+      assert.include(pushed[2]!.text, "Deploy");
+      assert.notInclude(pushed[2]!.text, "Preview");
+
+      const failure = (name: string, attemptId: string) => ({
+        name,
+        status: "failure" as const,
+        description: null,
+        attemptId,
+        url: `https://github.com/o/r/actions/runs/1/job/${attemptId}`,
+      });
+      const pendingJob = { ...approval("Deploy"), status: "pending" as const };
+      checks = [failure("Lint", "1"), pendingJob];
+      yield* reactor.sweep;
+      checks = [failure("Lint", "1"), failure("Test", "2"), pendingJob];
+      yield* reactor.sweep;
+      const red = yield* notices;
+      assert.lengthOf(red, 4);
+      assert.deepEqual(red.slice(0, 3), pushed);
+      assert.include(red[3]!.text, "/job/1");
+      assert.include(red[3]!.text, "/job/2");
+
+      const others = [
+        { ...approval("Lint"), status: "failure" as const, url: "https://ci.example/lint" },
+        ...Array.from({ length: 9 }, (_, i) => failure(`Job ${i}`, String(60 + i))),
+      ];
+      checks = [...others, failure("Lint", "3"), failure("Test", "2"), pendingJob];
+      yield* reactor.sweep;
+      checks = [...others, failure("Lint", "4"), failure("Test", "2"), pendingJob];
+      yield* reactor.sweep;
+      // The final read must keep the recent retry above the cutoff even in host order.
+      checks = [...others, failure("Lint", "4"), { ...pendingJob, status: "success" }];
+      yield* reactor.sweep;
+      const retried = yield* notices;
+      assert.lengthOf(retried, 4);
+      assert.include(retried[3]!.text, "1 passed, 11 still failing");
+      assert.include(retried[3]!.text, "/job/4");
+      assert.include(retried[3]!.text, "/job/68");
+      assert.notInclude(retried[3]!.text, "https://ci.example/lint");
+      assert.include(retried[3]!.text, "and 1 more");
+      assert.notInclude(retried[3]!.text, "/job/3");
+      assert.notInclude(retried[3]!.text, "/job/2");
+
+      headSha = "cccccccccc";
+      checks = [failure("Deploy", "5")];
+      yield* reactor.sweep;
+      const next = yield* notices;
+      assert.lengthOf(next, 5);
+      assert.include(next[4]!.text, "/job/5");
+      assert.notInclude(next[4]!.text, "/job/4");
+    }),
+  );
+
+  it.effect("holds a wake queued before a push until the watch reads the new head", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const { threadId, key, watch } = yield* createWatchedThread("push-hold");
+      const send = (name: string) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}-${name}`),
+          threadId,
+          messageId: MessageId.make(`${threadId}-${name}`),
+          text: name,
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "queue_after_active" },
+        });
+      const runOf = (name: string) =>
+        Effect.map(orchestrator.getThreadProjection(threadId), ({ runs }) =>
+          runs.find((run) => run.userMessageId === `${threadId}-${name}`),
+        );
+      const end = Effect.fnUntraced(function* (name: string) {
+        const run = (yield* runOf(name))!;
+        const now = yield* DateTime.now;
+        yield* eventSink.commitCommand({
+          commandId: CommandId.make(`${threadId}-${name}-end`),
+          threadId,
+          commandType: "provider-runtime.reconcile",
+          acceptedAt: now,
+          events: [
+            {
+              id: EventId.make(`${threadId}-${name}-end`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "completed", completedAt: now },
+            },
+          ],
+          effects: [],
+        });
+      });
+      const read = (headSha: string, wake?: string, checksPendingBefore?: boolean) =>
+        orchestrator.dispatch({
+          type: "thread.pull-request-watch.sync",
+          commandId: CommandId.make(`${threadId}-read-${wake ?? headSha}`),
+          threadId,
+          ...key,
+          startedAt: watch.startedAt,
+          watch: { ...watch, headSha, checksPending: false, wakes: 1 },
+          ...(checksPendingBefore === undefined
+            ? {}
+            : {
+                expectedWatch: {
+                  ...watch,
+                  headSha: "aaaaaaaaaa",
+                  checksPending: checksPendingBefore,
+                  wakes: 1,
+                },
+              }),
+          ...(wake === undefined
+            ? {}
+            : {
+                wake: {
+                  messageId: MessageId.make(`${threadId}-${wake}`),
+                  text: "Checks failed",
+                  notification: {
+                    source: { kind: "monitor" as const },
+                    outcome: "updated" as const,
+                    summary: "#7: checks failed",
+                  },
+                },
+              }),
+        });
+
+      yield* send("work");
+      yield* read("aaaaaaaaaa", "wake");
+      yield* send("later");
+      assert.equal((yield* runOf("wake"))?.status, "queued");
+      // The agent pushes and ends its turn before the watch reads the new head.
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request-watch.sync",
+        ...key,
+        startedAt: watch.startedAt,
+        watch: { ...watch, headSha: "aaaaaaaaaa", checksResetId: "push", wakes: 1 },
+        commandId: CommandId.make(`${threadId}-push`),
+        threadId,
+      });
+      const laterId = (yield* runOf("later"))!.id;
+      const beforeEnd = yield* eventSink.latestSequence({ threadId });
+      yield* end("work");
+      // The queue starts in its own fiber after the run ends; the replay cannot miss its event.
+      yield* eventSink.stream({ threadId, afterSequence: beforeEnd }).pipe(
+        Stream.filter(
+          ({ event }) =>
+            event.type === "run.updated" &&
+            event.payload.id === laterId &&
+            event.payload.status !== "queued",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      // The held wake lets later work go ahead of it.
+      assert.equal((yield* runOf("wake"))?.status, "queued");
+      assert.equal((yield* runOf("later"))?.status, "starting");
+
+      yield* end("later");
+      // A read that started before the push reports the old head, so its wake never starts.
+      yield* Effect.flip(read("aaaaaaaaaa", "raced", false));
+      assert.equal(yield* runOf("raced"), undefined);
+      yield* read("bbbbbbbbbb");
+      assert.equal((yield* runOf("wake"))?.status, "cancelled");
+    }),
+  );
+
+  it.effect.each(["left on", "turned off and on"] as const)(
+    "tells a busy thread of a failed check after its turn with the watch %s",
+    (mode) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const { threadId, key } = yield* createWatchedThread(`failed-${mode.replaceAll(" ", "-")}`);
+        let status: "pending" | "failure" = "pending";
+        const reactor = yield* PullRequestWatchReactor.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              Layer.mock(PullRequestService.PullRequestService)({
+                invalidate: () => Effect.void,
+                watchActivity: () =>
+                  Effect.succeed({
+                    comments: [],
+                    commentCount: 0,
+                    commentsTruncated: false,
+                    reviewThreads: [],
+                    commits: [],
+                  }),
+                watchFingerprint: () => Effect.succeed({ status, remarks: "" }),
+                detail: () =>
+                  Effect.sync(() => ({
+                    ...watchedPullRequestDetail({
+                      projectId: ProjectId.make(`${threadId}-project`),
+                      number: key.number,
+                      at: "2026-10-02T12:00:00.000Z",
+                    }),
+                    checks: [{ name: "lint", status, description: null, url: null }],
+                  })),
+              }),
+            ),
+          ),
+        );
+        const send = (name: string) =>
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${threadId}-${name}`),
+            threadId,
+            messageId: MessageId.make(`${threadId}-${name}`),
+            text: name,
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "queue_after_active" },
+          });
+        const lintNotices = Effect.map(
+          orchestrator.getThreadRecords(threadId, ["runs", "messages"]),
+          ({ runs, messages }) =>
+            runs
+              .filter((run) =>
+                messages.find((message) => message.id === run.userMessageId)?.text.includes("lint"),
+              )
+              .map((run) => run.status)
+              .filter((runStatus) => runStatus !== "cancelled"),
+        );
+
+        yield* send("work");
+        yield* reactor.sweep;
+        status = "failure";
+        yield* reactor.sweep;
+        assert.deepEqual(yield* lintNotices, ["queued"]);
+        yield* send("later");
+        if (mode === "turned off and on") {
+          for (const watching of [false, true]) {
+            yield* TestClock.adjust("1 millis");
+            yield* orchestrator.dispatch({
+              type: "thread.pull-request.watch",
+              commandId: CommandId.make(`${threadId}-watching-${watching}`),
+              threadId,
+              ...key,
+              watching,
+            });
+          }
+        }
+
+        const work = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        const beforeEnd = yield* eventSink.latestSequence({ threadId });
+        const now = yield* DateTime.now;
+        yield* eventSink.commitCommand({
+          commandId: CommandId.make(`${threadId}-work-end`),
+          threadId,
+          commandType: "provider-runtime.reconcile",
+          acceptedAt: now,
+          events: [
+            {
+              id: EventId.make(`${threadId}-work-end`),
+              type: "run.updated",
+              threadId,
+              runId: work.id,
+              occurredAt: now,
+              payload: { ...work, status: "completed", completedAt: now },
+            },
+          ],
+          effects: [],
+        });
+        yield* eventSink.stream({ threadId, afterSequence: beforeEnd }).pipe(
+          Stream.filter(
+            ({ event }) => event.type === "run.updated" && event.payload.status === "starting",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* reactor.sweep;
+        assert.lengthOf(yield* lintNotices, 1);
+      }),
+  );
+
+  it.effect.each(["left on", "turned off and on"] as const)(
+    "tells the agent a push got no checks after checks ran, with the watch %s",
+    (mode) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { threadId, key } = yield* createWatchedThread(
+          `no-checks-${mode.replaceAll(" ", "-")}`,
+        );
+        const detail = watchedPullRequestDetail({
+          projectId: ProjectId.make(`${threadId}-project`),
+          number: key.number,
+          at: "2026-10-02T12:00:00.000Z",
+        });
+        let pushed = false;
+        const reactor = yield* PullRequestWatchReactor.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              Layer.mock(PullRequestService.PullRequestService)({
+                invalidate: () => Effect.void,
+                watchActivity: () =>
+                  Effect.succeed({
+                    comments: [],
+                    commentCount: 0,
+                    commentsTruncated: false,
+                    reviewThreads: [],
+                    commits: [],
+                  }),
+                watchFingerprint: () => Effect.succeed(null),
+                detail: () =>
+                  Effect.sync(() => ({
+                    ...detail,
+
+                    headSha: pushed ? "def5678abc" : detail.headSha,
+                    checks: pushed
+                      ? []
+                      : [{ name: "ci", status: "pending" as const, description: null, url: null }],
+                  })),
+              }),
+            ),
+          ),
+        );
+
+        yield* reactor.sweep;
+        pushed = true;
+        yield* TestClock.adjust("1 minute");
+        yield* reactor.sweep;
+        if (mode === "turned off and on") {
+          for (const watching of [false, true]) {
+            yield* TestClock.adjust("1 millis");
+            yield* orchestrator.dispatch({
+              type: "thread.pull-request.watch",
+              commandId: CommandId.make(`${threadId}-watching-${watching}`),
+              threadId,
+              ...key,
+              watching,
+            });
+          }
+        }
+        yield* TestClock.adjust("16 minutes");
+        yield* reactor.sweep;
+
+        const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
+        assert.lengthOf(
+          messages.filter((message) => message.text.includes("No checks")),
+          1,
+        );
+      }),
+  );
+
+  it.effect.each(["open", "merged", "closed", "closed notice", "reopened"] as const)(
+    "revalidates a pull-request wake before idle dispatch: %s",
+    (mode) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { threadId, key, watch, snapshotSyncedAt } = yield* createWatchedThread(
+          `idle-${mode}`,
+          mode === "reopened",
+        );
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request-link.sync",
+          commandId: CommandId.make(`${threadId}-snapshot`),
+          threadId,
+          ...key,
+          snapshot: {
+            state: mode === "closed notice" || mode === "reopened" ? "closed" : mode,
+            title: "Watched pull request",
+            headBranch: "feature",
+            baseBranch: "main",
+            isDraft: false,
+            updatedAt: null,
+            syncedAt: snapshotSyncedAt,
+          },
+          stack: null,
+        });
+        const wakeMessageId = MessageId.make(`${threadId}-wake`);
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request-watch.sync",
+          commandId: CommandId.make(`${threadId}-wake`),
+          threadId,
+          ...key,
+          startedAt: watch.startedAt,
+          watch: mode === "closed notice" ? null : { ...watch, headSha: "abc123", wakes: 1 },
+          wake: {
+            messageId: wakeMessageId,
+            text: mode === "closed notice" ? "Closed, stopped watching" : "Checks failed",
+            notification: {
+              source: { kind: "monitor" },
+              outcome: "updated",
+              summary:
+                mode === "closed notice" ? "#7: closed, stopped watching" : "#7: checks failed",
+            },
+          },
+        });
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        const deliverable = mode === "open" || mode === "closed notice" || mode === "reopened";
+        assert.deepEqual(
+          after.runs.map((run) => [run.userMessageId, run.status]),
+          deliverable ? [[wakeMessageId, "starting"]] : [],
+        );
+        assert.deepEqual(
+          after.messages.map((message) => message.id),
+          deliverable ? [wakeMessageId] : [],
+        );
+      }),
+  );
+
+  it.effect.each([
+    "immediate",
+    "auto",
+    "close",
+    "other-repo",
+    "other-host",
+    "other-pr",
+    "failed-close",
+    "merged-during-close",
+    "mcp-merge",
+  ] as const)("only suppresses an agent’s own successful immediate merge or close (%s)", (mode) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const { byThread } = yield* AgentPullRequestEnds.AgentPullRequestEnds;
+      const { threadId, key } = yield* createWatchedThread(`agent-merge-${mode}`);
+      const baselineRead = yield* Deferred.make<void>();
+      const mergeRead = yield* Deferred.make<void>();
+      const hostAnswers = yield* Deferred.make<void>();
+      const shell = mode === "immediate" || mode === "auto";
+      const closing = !shell && mode !== "mcp-merge";
+      const endedState = closing && mode !== "merged-during-close" ? "closed" : "merged";
+      const ownEnd = mode === "immediate" || mode === "mcp-merge" || mode === "close";
+      let merged = false;
+      let waitingForAuto = mode === "auto";
+      const reactor = yield* PullRequestWatchReactor.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            Layer.mock(PullRequestService.PullRequestService)({
+              invalidate: () => Effect.void,
+              watchFingerprint: () => Effect.succeed(null),
+              watchActivity: () =>
+                Effect.succeed({
+                  comments: [],
+                  commentCount: 0,
+                  commentsTruncated: false,
+                  reviewThreads: [],
+                  commits: [],
+                }),
+              detail: (reference) =>
+                Effect.gen(function* () {
+                  const detail = watchedPullRequestDetail({
+                    projectId: ProjectId.make(`${threadId}-project`),
+                    number: key.number,
+                    at: "2026-10-02T12:00:00.000Z",
+                  });
+                  if (reference.projectId !== detail.projectId) return detail;
+                  if (!merged) {
+                    yield* Deferred.succeed(baselineRead, undefined);
+                    return detail;
+                  }
+                  yield* Deferred.succeed(mergeRead, undefined);
+                  yield* Deferred.await(hostAnswers);
+                  return waitingForAuto ? detail : { ...detail, state: endedState };
+                }),
+              watchFeed: () => Effect.succeed(null),
+            }),
+          ),
+        ),
+      );
+      yield* reactor.start();
+      yield* Deferred.await(baselineRead);
+      merged = true;
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`${threadId}-merge-command`),
+            type: "turn-item.updated",
+            threadId,
+            driver,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(`${threadId}-merge-command`),
+              threadId,
+              runId: null,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "completed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              ...(shell
+                ? {
+                    type: "command_execution" as const,
+                    input: `gh pr merge ${key.number} --squash${mode === "auto" ? " --auto" : ""}`,
+                    output: "",
+                    exitCode: 0,
+                  }
+                : {
+                    type: "dynamic_tool" as const,
+                    toolName: closing
+                      ? "mcp__t3-code__pull_request_update"
+                      : "t3-code.pull_request_merge",
+                    input: { args: closing ? { state: "closed" } : { number: key.number } },
+                    output: {
+                      isError: mode === "failed-close",
+                      structuredContent: {
+                        ...key,
+                        ...(mode === "other-repo" && { repository: "other/repo" }),
+                        ...(mode === "other-host" && { host: "github.example" }),
+                        ...(mode === "other-pr" && { number: 8 }),
+                      },
+                    },
+                  }),
+            },
+          },
+        ],
+      });
+      yield* Deferred.await(mergeRead);
+      const watchOf = Effect.map(
+        orchestrator.getThreadShell(threadId),
+        (thread) => thread?.pullRequests?.[0]?.watch,
+      );
+      assert.isDefined(yield* watchOf);
+      const ends = [...(byThread.get(threadId)?.values() ?? [])];
+      assert.strictEqual(
+        ends.some((end) => AgentPullRequestEnds.endsPullRequest(end, key)),
+        ownEnd || mode === "auto" || mode === "merged-during-close",
+      );
+
+      yield* Deferred.succeed(hostAnswers, undefined);
+      // Waits for the read in flight.
+      yield* reactor.sweep;
+      if (mode === "auto") {
+        assert.isDefined(yield* watchOf);
+        waitingForAuto = false;
+        yield* TestClock.adjust("11 minutes");
+        yield* reactor.sweep;
+      }
+      assert.isUndefined(yield* watchOf);
+      const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
+      assert.lengthOf(messages, ownEnd ? 0 : 1);
+      if (!ownEnd) assert.include(messages[0]!.text, endedState);
+    }).pipe(Effect.provide(Layer.fresh(TestLayer))),
+  );
+
+  it.effect(
+    "prevents an in-flight GitHub result or new registration after hosting is disabled but still allows local cleanup",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const { threadId, key, watch } = yield* createWatchedThread("hosting-disabled");
+        yield* settings.updateSettings({ sourceControlProviders: { github: false } });
+        const set = (watching: boolean) =>
+          orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            threadId,
+            ...key,
+            watching,
+            commandId: CommandId.make(`${threadId}-set-${watching}`),
+          });
+        yield* Effect.flip(
+          orchestrator.dispatch({
+            type: "thread.pull-request-watch.sync",
+            threadId,
+            ...key,
+            commandId: CommandId.make(`${threadId}-late`),
+            startedAt: watch.startedAt,
+            watch: { ...watch, checksPending: false, headSha: "old" },
+            wake: {
+              messageId: MessageId.make("hosting-disabled-wake"),
+              text: "Checks passed",
+              notification: {
+                source: { kind: "monitor" },
+                outcome: "updated",
+                summary: "#7 passed",
+              },
+            },
+          }),
+        );
+        assert.isEmpty((yield* orchestrator.getThreadRecords(threadId, ["messages"])).messages);
+        yield* set(false);
+        yield* Effect.flip(set(true));
+        assert.isUndefined(
+          (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch,
+        );
+      }).pipe(Effect.provide(Layer.fresh(TestLayer))),
+  );
+
+  const drainWatchNotice = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const [work, notice] = (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs;
+    assert.isDefined(work);
+    assert.isDefined(notice);
+    assert.equal(notice.status, "queued");
+    const afterSequence = yield* sink.latestSequence({ threadId });
+    const now = yield* DateTime.now;
+    yield* sink.commitCommand({
+      commandId: CommandId.make(`${threadId}-end`),
+      commandType: "provider-runtime.reconcile",
+      threadId,
+      acceptedAt: now,
+      events: [
+        {
+          id: EventId.make(`${threadId}-end`),
+          type: "run.updated",
+          threadId,
+          runId: work.id,
+          occurredAt: now,
+          payload: { ...work, status: "completed", completedAt: now },
+        },
+      ],
+      effects: [],
+    });
+    yield* sink.stream({ threadId, afterSequence }).pipe(
+      Stream.filter(
+        ({ event }) =>
+          event.type === "run.updated" &&
+          event.payload.id === notice.id &&
+          event.payload.status !== "queued",
+      ),
+      Stream.take(1),
+      Stream.runDrain,
+    );
+  });
+
+  it.effect.each(["same", "pending", "reset", "unknown"] as const)(
+    "keeps comments but only delivers checks for the current PR head (%s)",
+    (mode) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { threadId, key, watch } = yield* createWatchedThread(`remarks-${mode}`);
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          threadId,
+          commandId: CommandId.make(`${threadId}-busy`),
+          messageId: MessageId.make(`${threadId}-busy`),
+          createdBy: "user",
+          creationSource: "web",
+          text: "Work",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "queue_after_active" },
+        });
+        let status: "pending" | "success" = "pending";
+        const reactor = yield* PullRequestWatchReactor.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              Layer.mock(PullRequestService.PullRequestService)({
+                invalidate: () => Effect.void,
+                watchFingerprint: () => Effect.succeed(null),
+                watchActivity: () =>
+                  Effect.succeed({
+                    comments:
+                      status === "pending"
+                        ? []
+                        : [
+                            {
+                              id: "review-1",
+                              kind: "review-comment",
+                              author: { login: "reviewer", name: null, avatarUrl: null },
+                              body: "Please update the migration.",
+                              createdAt: "2999-01-01T00:00:00.000Z",
+                              url: null,
+                              path: "src/index.ts",
+                              reviewState: null,
+                            },
+                          ],
+                    commentCount: status === "pending" ? 0 : 1,
+                    commentsTruncated: false,
+                    reviewThreads: [],
+                    commits: [],
+                  }),
+                detail: () =>
+                  Effect.succeed({
+                    ...watchedPullRequestDetail({
+                      projectId: ProjectId.make(`${threadId}-project`),
+                      number: key.number,
+                      at: "2026-10-02T12:00:00.000Z",
+                    }),
+                    headSha: mode === "unknown" ? undefined : "aaa1111",
+                    checks: [{ name: "lint", status, description: null, url: null }],
+                  }),
+              }),
+            ),
+          ),
+        );
+        yield* reactor.sweep;
+        status = "success";
+        yield* reactor.sweep;
+        const queued = yield* orchestrator.getThreadProjection(threadId);
+        const notice = queued.messages.find(
+          (message) => message.notification?.source.kind === "monitor",
+        );
+        assert.isDefined(notice);
+        assert.include(notice.text, "check passed");
+        assert.include(notice.text, "Please update the migration.");
+        if (mode !== "same") {
+          const previous = queued.thread.pullRequests![0]!.watch!;
+          const { checksPending: _, ...reset } = previous;
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request-watch.sync",
+            ...key,
+            threadId,
+            commandId: CommandId.make(`${threadId}-push`),
+            startedAt: watch.startedAt,
+            watch:
+              mode === "reset"
+                ? { ...reset, checksResetId: "pushed" }
+                : { ...previous, headSha: "bbb2222", checksPending: true },
+          });
+        }
+        yield* drainWatchNotice(threadId);
+        const { messages, runs } = yield* orchestrator.getThreadRecords(threadId, [
+          "messages",
+          "runs",
+        ]);
+        const delivered = messages.find((message) => message.id === notice.id)!;
+        assert.equal(runs.at(-1)?.status, "starting");
+        assert.include(delivered.text, "Please update the migration.");
+        if (mode === "same") assert.equal(delivered.text, notice.text);
+        else {
+          assert.notInclude(delivered.text, "check passed");
+          assert.notInclude(delivered.text, "aaa1111");
+          assert.equal(delivered.notification?.summary, "#7: new comments");
+          assert.equal(delivered.notification?.outcome, "updated");
+        }
+      }).pipe(Effect.provide(Layer.fresh(TestLayer))),
+  );
+
+  it.effect.each(["unwatch", "new head"] as const)(
+    "only delivers still-current news from a multi-PR wake after %s",
+    (change) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { threadId, key, watch } = yield* createWatchedThread(
+          change === "unwatch" ? "dropped" : "different",
+        );
+        const command = (name: string) => CommandId.make(`${threadId}-${name}`);
+        const other = { ...key, number: 8 };
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          threadId,
+          ...other,
+          watching: true,
+          commandId: command("other"),
+          link: { url: "https://github.com/pingdotgg/t3code/pull/8", source: "agent" },
+        });
+        const watch8 = (yield* orchestrator.getThreadShell(threadId))!.pullRequests!.find(
+          (pr) => pr.number === 8,
+        )!.watch!;
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          threadId,
+          commandId: command("busy"),
+          createdBy: "user",
+          creationSource: "web",
+          messageId: MessageId.make(`${threadId}-busy`),
+          text: "Work",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "queue_after_active" },
+        });
+        const next = { ...watch, checksPending: false, headSha: "aaa", wakes: 1 };
+        const sections = ["Build failed on #7", "Lint failed on #8"].map((text) => ({
+          text,
+          outcome: "updated" as const,
+          summary: text,
+        }));
+        const batch = {
+          type: "thread.pull-request-watch.sync" as const,
+          threadId,
+          ...key,
+          startedAt: watch.startedAt,
+          expectedWatch: watch,
+          watch: next,
+          others: [
+            {
+              ...other,
+              startedAt: watch8.startedAt,
+              expectedWatch: watch8,
+              watch: { ...next, startedAt: watch8.startedAt, headSha: "bbb" },
+            },
+          ],
+          wake: {
+            messageId: MessageId.make(`${threadId}-batch`),
+            text: sections.map((s) => s.text).join("\n"),
+            sections,
+            notification: {
+              source: { kind: "monitor" as const },
+              outcome: "updated" as const,
+              summary: "Two updates",
+            },
+          },
+        };
+        yield* Effect.flip(
+          orchestrator.dispatch({
+            ...batch,
+            commandId: command("wrong-project"),
+            expectedProjectId: ProjectId.make("wrong-project"),
+          }),
+        );
+        yield* orchestrator.dispatch({ ...batch, commandId: command("batch") });
+        const queued = yield* orchestrator.getThreadProjection(threadId);
+        const [, notice] = queued.runs;
+        assert.equal(notice?.status, "queued");
+        assert.deepEqual(
+          queued.thread.pullRequests?.map((pr) => pr.watch?.headSha),
+          ["aaa", "bbb"],
+        );
+        if (change === "unwatch") {
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: command("remove"),
+            threadId,
+            ...key,
+            watching: false,
+          });
+        } else {
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request-watch.sync",
+            threadId,
+            ...key,
+            commandId: command("other-head"),
+            startedAt: watch.startedAt,
+            watch: { ...next, headSha: "ccc" },
+          });
+        }
+        yield* drainWatchNotice(threadId);
+        const final = yield* orchestrator.getThreadRecords(threadId, ["messages", "runs"]);
+        assert.equal(final.runs.at(-1)?.status, "starting");
+        const delivered = final.messages.find((message) => message.id === batch.wake.messageId)!;
+        assert.equal(delivered.text, "Lint failed on #8");
+        const source = delivered.notification?.source;
+        assert.isTrue(
+          source?.kind === "monitor" &&
+            source.pullRequest?.number === 8 &&
+            source.otherPullRequests === undefined,
+        );
+      }),
   );
 
   it.effect("persists rejected command receipts across retries", () =>

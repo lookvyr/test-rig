@@ -898,6 +898,20 @@ describe("native provider presentation in the v2 timeline", () => {
     item,
   });
 
+  it.each(["info", "warning", undefined] as const)(
+    "distinguishes informational notices from blocked actions (level %s)",
+    (level) => {
+      const [entry] = deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [
+          visible({ ...base, type: "system_notice", message: "Tool blocked", level }),
+        ],
+        optimisticMessages: [],
+      });
+      if (entry?.kind !== "work") throw new Error("Expected a notice");
+      expect(entry.entry.sourceActivityKind).toBe(level === "info" ? undefined : "runtime.warning");
+    },
+  );
+
   it("keeps async answers in the question row, including incrementally appended replies", () => {
     const requestId = RuntimeRequestId.make("question");
     const question: OrchestrationV2TurnItem = {

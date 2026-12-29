@@ -1,6 +1,7 @@
 import type { PullRequestCompletionInput, PullRequestCompletions } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import type * as Stream from "effect/Stream";
 import type {
   PullRequestStackMembership,
   PullRequestAction,
@@ -55,7 +56,14 @@ export class PullRequestProviderError extends Schema.TaggedError<PullRequestProv
   {
     provider: SourceControlProviderKindSchema,
     operation: Schema.String,
-    reason: Schema.Literals(["missing-tool", "unauthenticated", "rate-limited", "failed"]),
+    reason: Schema.Literals([
+      "missing-tool",
+      "unauthenticated",
+      "rate-limited",
+      "not-found",
+      "forbidden",
+      "failed",
+    ]),
     detail: Schema.String,
     retryAt: Schema.optional(Schema.Number),
     cause: Schema.optional(Schema.Defect()),
@@ -71,6 +79,7 @@ export class PullRequestProviderError extends Schema.TaggedError<PullRequestProv
  * `remarks` moves with comments and reviews, which only the activity read reports.
  */
 export interface ProviderChangeRequestWatchFingerprint {
+  readonly checksTruncated?: boolean;
   readonly status: string;
   readonly remarks: string;
 }
@@ -251,8 +260,17 @@ export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
   readonly workflowApprovalsRequired?: number;
 }
 
+export interface ProviderRemarkCursor {
+  readonly commentsAfter: string | null;
+  readonly reviewsAfter: string | null;
+}
+
 /** The conversation-shaped half of a detail, loaded after the core can already render. */
 export interface ProviderChangeRequestActivity {
+  /** Host time at the beginning of a watch scan, independent of the local clock. */
+  readonly remarksReadAt?: number;
+  /** The next top-level comments and reviews a watch must read before advancing. */
+  readonly nextRemarks?: ProviderRemarkCursor;
   /** An optional richer actor, e.g. after GitHub's GraphQL read supplies an avatar. */
   readonly author?: PullRequestActor | null;
   /** Optional because most hosts already report their reviewer list in the core detail. */
@@ -329,6 +347,12 @@ export interface ProviderRepositoryRef {
  * the neutral types above; anything a host cannot do is declared in `capabilities` rather than
  * failing at call time.
  */
+export interface ProviderWatchFeed {
+  /** Server-only credential scope for sharing one subscription and replacing it on login changes. */
+  readonly account: string;
+  readonly changes: Stream.Stream<void>;
+}
+
 export interface PullRequestProviderApi {
   readonly withVerifiedCredential?: <A, E, R>(
     input: { readonly cwd: string; readonly host: string },
@@ -447,6 +471,11 @@ export interface PullRequestProviderApi {
     input: ProviderRepositoryRef & { readonly number: number },
   ) => Effect.Effect<ProviderChangeRequestSummary, PullRequestProviderError>;
 
+  /** A live hint to refresh a watch. A refused feed falls back to the regular sweep. */
+  readonly watchFeed?: (
+    input: ProviderRepositoryRef & { readonly number: number },
+  ) => Effect.Effect<ProviderWatchFeed | null, PullRequestProviderError>;
+
   /**
    * A cheap fingerprint of what a pull request watch reports, so it reads the change request in
    * full only when this moves. Null when the host gave no answer for it. Optional: a host
@@ -467,15 +496,17 @@ export interface PullRequestProviderApi {
   /** Comments, line threads, and commits, kept off the critical path for the core detail. */
   readonly getChangeRequestActivity: (
     input: ProviderRepositoryRef & { readonly number: number },
+    mode?: "conversation" | ProviderRemarkCursor,
   ) => Effect.Effect<ProviderChangeRequestActivity, PullRequestProviderError>;
 
-  /** One explicit page after a reader asks to continue an unfinished review thread. */
+  /** One page of an unfinished review thread for a reader or a watch. */
   readonly getReviewThreadComments?: (
     input: ProviderRepositoryRef & {
       readonly number: number;
       readonly threadId: string;
       readonly cursor: string;
     },
+    mode?: "conversation",
   ) => Effect.Effect<PullRequestThreadCommentsResult, PullRequestProviderError>;
 
   /**

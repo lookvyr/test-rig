@@ -10,6 +10,7 @@ import {
   backgroundWorkHoldsCompletion,
   deriveBlockedOnThreadWait,
   derivePendingBackgroundWork,
+  deriveRunningSubagentCount,
 } from "./orchestrationV2PendingBackgroundWork.ts";
 
 describe("backgroundWorkHoldsCompletion", () => {
@@ -125,6 +126,32 @@ describe("pull request watches", () => {
     expect(backgroundWorkHoldsCompletion(tasks)).toBe(true);
   });
 
+  it.each([
+    [true, undefined, "open", true],
+    [false, undefined, "open", false],
+    [false, "merged", "open", true],
+    [false, undefined, "merged", true],
+  ] as const)(
+    "retains the monitor after checks settle, holding only requested work (%s, %s, %s)",
+    (checksPending, until, state, held) => {
+      const tasks = derivePendingBackgroundWork({
+        latestRun: null,
+        providerThreads: [],
+        turnItems: [],
+        pullRequests: [
+          {
+            ...link(1, {}),
+            snapshot: { state },
+            watch: { ...watch, checksPending, ...(until && { until }) },
+          },
+        ],
+      });
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]?.kind).toBe("monitor");
+      expect(backgroundWorkHoldsCompletion(tasks)).toBe(held);
+    },
+  );
+
   it("keeps a thread that never ran waiting on its watch", () => {
     expect(
       derivePendingBackgroundWork({
@@ -214,4 +241,47 @@ it("lists each child once with an actionable task ID, source run and activity ke
   ).toEqual([
     { kind: "subagent", taskId: "task:1", runId, childThreadId, nativeItemId: "activity:1" },
   ]);
+});
+
+it("counts running children across roster and items once, including during a foreground run", () => {
+  const active = ProviderThreadId.make("active");
+  const child = ThreadId.make("child");
+  const run = { id: RunId.make("run"), ordinal: 2, status: "running" as const };
+  const rolledBack = { id: RunId.make("old"), ordinal: 1, status: "rolled_back" as const };
+  const item = {
+    type: "subagent",
+    status: "running",
+    title: null,
+    childThreadId: child,
+    id: "live",
+    runId: run.id,
+  } as const;
+  const input = {
+    latestRun: run,
+    runs: [rolledBack, run],
+    activeProviderThreadId: active,
+    providerThreads: [
+      {
+        id: active,
+        pendingBackgroundTasks: [
+          { taskId: "live", kind: "subagent" },
+          { taskId: "native", kind: "subagent" },
+          { taskId: "build", kind: "command" },
+        ],
+      },
+      {
+        id: ProviderThreadId.make("other"),
+        pendingBackgroundTasks: [{ taskId: "inactive", kind: "subagent" }],
+      },
+    ],
+    turnItems: [
+      item,
+      { ...item, id: "other-task" },
+      { ...item, id: "abandoned", runId: rolledBack.id, childThreadId: null },
+      { ...item, id: "finished", status: "completed", childThreadId: null },
+    ],
+  } as const;
+  expect(derivePendingBackgroundWork(input)).toEqual([]);
+  expect(deriveRunningSubagentCount(input)).toBe(2);
+  expect(deriveRunningSubagentCount({ ...input, latestRun: rolledBack })).toBe(0);
 });

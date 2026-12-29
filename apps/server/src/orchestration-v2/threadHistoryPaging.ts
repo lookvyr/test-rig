@@ -355,6 +355,7 @@ function isControlDependency(
 ): boolean {
   return (
     item.type === "run_interrupt_request" ||
+    (item.type === "secret_request" && item.status === "waiting") ||
     (item.type === "system_notice" && item.worktreeHandoff !== undefined) ||
     (item.type === "dynamic_tool" &&
       resolveT3McpToolDefinition(item.toolName)?.summaryAction === "worktree-handoff") ||
@@ -368,7 +369,7 @@ function isControlDependency(
  * `run_interrupt_request` in `turnItems`. Keep every small request item from the
  * full projection even when it sits outside the recent visible window, so a
  * later history page that introduces the matching result still has the request
- * available for live attempt/run reducers. Pending questions and approvals also
+ * available for live attempt/run reducers. Pending questions, secrets and approvals also
  * retain their display payload when their original turn leaves the window.
  * Handoff receipts and tool calls retain the evidence needed to label a move
  * and detect ambiguous calls even when they straddle a page boundary.

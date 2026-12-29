@@ -73,6 +73,11 @@ import {
 } from "@t3tools/shared/toolActivity";
 import { isWindowsAbsolutePath } from "@t3tools/shared/path";
 
+export function searchableTimelineMessageId(entry: TimelineEntry | MessagesTimelineRow) {
+  if (entry.kind === "message") return entry.message.id;
+  return entry.kind === "sent-message" ? entry.id : undefined;
+}
+
 function timelineEntryIsCompaction(entry: TimelineEntry): boolean {
   return entry.kind === "work" && entry.entry.sourceActivityKind === "context-compaction";
 }

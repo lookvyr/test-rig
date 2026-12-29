@@ -24,9 +24,14 @@ wants to run or edit, and waits for approval. Work outside the workspace is rest
 **Auto-accept edits**: auto-approve edits, ask before other actions. File changes go through
 without prompting; commands and anything else still stop for approval.
 
-**Auto**: routine actions proceed without you; risky ones still ask. How this is enforced depends
-on the provider: Codex delegates routine approvals to an AI reviewer, Claude uses its own auto
-permission mode.
+**Auto** lets the provider review actions. Codex uses an AI reviewer and
+Claude uses its own Auto mode. The provider can allow an action, block it
+or ask for your approval. A blocked action may have no approval button.
+
+If repeated blocks interrupt a turn, check the reason and send a follow-up
+in the same thread. You can choose **Full access** first if you want to
+change the thread’s permissions. For a delegated thread, see
+[When Auto blocks a child](delegated-agents.md#when-auto-blocks-a-child).
 
 **Full access** lets the provider run commands and edit files without prompts.
 
@@ -43,7 +48,7 @@ An agent launch normally inherits the caller’s permissions. Provider limits
 still apply, and Plan mode blocks changes. For details, see
 [Launching threads](launching-threads.md).
 
-Test Rig’s built-in GitHub writes and MCP server changes require separate,
+Test Rig’s built-in GitHub and Jira writes and MCP server changes require separate,
 one-time approval in either mode. These checks apply to the built-in tools.
 A command run in a terminal follows the thread’s provider permissions.
 

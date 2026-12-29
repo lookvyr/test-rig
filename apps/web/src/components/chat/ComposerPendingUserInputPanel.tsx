@@ -220,7 +220,11 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
           <div className="mt-2 max-h-72 overflow-y-auto">
             <p className="text-sm text-foreground/90">{activeQuestion.question}</p>
             {activeQuestion.multiSelect ? (
-              <p className="mt-1 text-secondary-label text-xs">Select one or more options.</p>
+              <p className="mt-1 text-secondary-label text-xs">
+                {(activeQuestion.minSelections ?? 1) > 1
+                  ? `Select at least ${activeQuestion.minSelections} options.`
+                  : "Select one or more options."}
+              </p>
             ) : null}
             <div className="mt-3 space-y-1.5">
               {activeQuestion.options.map((option, index) => {
@@ -246,6 +250,11 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                       <span className="text-sm font-medium">{option.label}</span>
                       {option.description && option.description !== option.label ? (
                         <span className="text-secondary-label text-xs">{option.description}</span>
+                      ) : null}
+                      {option.preview ? (
+                        <span className="max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-xs">
+                          {option.preview}
+                        </span>
                       ) : null}
                     </div>
                     {isSelected ? (

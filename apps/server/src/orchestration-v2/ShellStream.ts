@@ -398,9 +398,11 @@ export function shouldPublishShellApplicationEvent(
 ): boolean {
   if ("aggregateKind" in stored) return true;
   const { event } = stored;
-  if (event.type === "thread.created") {
+  if (event.type === "thread.created" || event.type === "thread.metadata-updated") {
     if (event.payload.lineage.relationshipToParent === "subagent") {
       subagentThreadIds.add(event.threadId);
+    } else {
+      subagentThreadIds.delete(event.threadId);
     }
     return true;
   }
@@ -408,6 +410,8 @@ export function shouldPublishShellApplicationEvent(
     // Replay and the live tail overlap; keep known IDs so late events stay filtered.
     return true;
   }
+  // Secret cards have no runtime-request event to update the parent's attention state.
+  if (event.type === "turn-item.updated" && event.payload?.type === "secret_request") return true;
   return !(
     subagentThreadIds.has(event.threadId) &&
     (event.type === "node.updated" ||

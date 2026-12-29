@@ -220,8 +220,10 @@ export function toMcpElicitationResponse(
     return { action: decision };
   }
 
+  // Codex can remember a decline as a user decision for the rest of
+  // the thread. An unsupported request has no such decision.
   if (payload.mode === "url") {
-    return { action: "decline" };
+    return { action: "cancel" };
   }
 
   const persist =
@@ -251,7 +253,7 @@ export function toMcpElicitationResponse(
   }
 
   if (form?.required?.some((key) => !Object.hasOwn(content, key))) {
-    return { action: "decline" };
+    return { action: "cancel" };
   }
 
   return {

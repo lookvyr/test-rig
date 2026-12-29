@@ -97,6 +97,7 @@ function makeAppThread(input: {
   };
 }
 const decodeEvent = Schema.decodeUnknownSync(ProviderAdapterV2Event);
+const decodeFixtureResult = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const setup = Effect.gen(function* () {
   const instance = yield* create();
   const adapter = instance.orchestrationAdapter!;
@@ -310,6 +311,81 @@ describe("Copilot driver", () => {
           modelSelection,
         });
         assert.equal(result.title, "Translate the greeting");
+      }),
+    );
+    it.effect("passes delegated PR instructions and supported background waits to the SDK", () =>
+      Effect.gen(function* () {
+        yield* Effect.addFinalizer(() => Effect.sync(() => clearMcpProviderSession(threadId)));
+        setMcpProviderSession({
+          threadId,
+          providerSessionId: "mcp-worker-session",
+          providerInstanceId: instanceId,
+          environmentId: EnvironmentId.make("local"),
+          endpoint: "http://localhost:4321/mcp",
+          authorizationHeader: "Bearer scoped",
+          browserToolsAvailable: false,
+          githubEnabled: true,
+          subagent: true,
+          capabilities: new Set(["background-wait"]),
+        });
+        const { start, until, seen } = yield* setup;
+        yield* start("instructions");
+        yield* until("turn.terminal");
+        const instructions =
+          seen
+            .flatMap((event) => (event.type === "message.updated" ? [event.message.text] : []))
+            .at(-1) ?? "";
+        assert.include(instructions, "PR <full URL>");
+        assert.include(instructions, "t3_background_wait");
+        assert.notInclude(instructions, "watch_pull_request");
+        assert.notInclude(instructions, "preview_status");
+        assert.notInclude(instructions, "Bearer scoped");
+      }),
+    );
+    it.effect("refreshes Copilot trust and role guidance when resuming an idle conversation", () =>
+      Effect.gen(function* () {
+        yield* Effect.addFinalizer(() => Effect.sync(() => clearMcpProviderSession(threadId)));
+        const { session, turn, message, until, seen } = yield* setup;
+        const inputs = [
+          { method: "session.create", mode: "full-access", subagent: false },
+          { method: "session.resume", mode: "auto", subagent: true },
+          { method: "session.resume", mode: "auto", subagent: false },
+        ] as const;
+        for (const [index, { method, mode, subagent }] of inputs.entries()) {
+          const ordinal = index + 1;
+          setMcpProviderSession({
+            threadId,
+            providerSessionId: `mcp-${ordinal}`,
+            providerInstanceId: instanceId,
+            environmentId: EnvironmentId.make("local"),
+            endpoint: "http://localhost:4321/mcp",
+            authorizationHeader: `Bearer scoped-${ordinal}`,
+            browserToolsAvailable: false,
+            githubEnabled: true,
+            subagent,
+          });
+          yield* session.startTurn({
+            ...turn,
+            runId: RunId.make(`run-${ordinal}`),
+            attemptId: RunAttemptId.make(`attempt-${ordinal}`),
+            runOrdinal: ordinal,
+            providerTurnOrdinal: ordinal,
+            runtimePolicy: { ...turn.runtimePolicy, runtimeMode: mode },
+            message: { ...message("trust"), messageId: MessageId.make(`trust-${ordinal}`) },
+          });
+          assert.equal((yield* until("turn.terminal")).status, "completed");
+          const output = seen
+            .flatMap((event) => (event.type === "message.updated" ? [event.message.text] : []))
+            .at(-1);
+          const trusted = mode === "full-access";
+          assert.deepEqual(yield* decodeFixtureResult(output), {
+            method,
+            workspace: trusted ? "session" : null,
+            hooks: trusted,
+            lsp: trusted,
+            ownsPrWait: !subagent,
+          });
+        }
       }),
     );
     it.effect("routes HTTP tools through this thread's Test Rig MCP credential", () =>

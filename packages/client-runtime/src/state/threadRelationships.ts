@@ -84,7 +84,7 @@ export function deriveThreadRelationshipGraph(input: {
   for (const thread of threads) {
     if (thread.lineage.sideChat === true) continue;
     const parentThreadId =
-      thread.forkedFrom?.type === "run"
+      thread.lineage.relationshipToParent !== "subagent" && thread.forkedFrom?.type === "run"
         ? thread.forkedFrom.threadId
         : thread.lineage.parentThreadId;
     if (parentThreadId === null) continue;
@@ -101,6 +101,13 @@ export function deriveThreadRelationshipGraph(input: {
     for (const subagent of input.projection.subagents) {
       if (subagent.childThreadId === null) continue;
       const child = threadsById.get(subagent.childThreadId);
+      // A task is historical. The current shell decides who owns the child after a move.
+      if (
+        child &&
+        (child.lineage.parentThreadId !== ownerThreadId ||
+          child.lineage.relationshipToParent !== "subagent")
+      )
+        continue;
       addEdge({
         sourceThreadId: ownerThreadId,
         targetThreadId: subagent.childThreadId,

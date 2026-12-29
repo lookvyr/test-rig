@@ -9,6 +9,7 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type { ProjectionRuntimeRecoveryState } from "./ProjectionStore.ts";
 
@@ -19,7 +20,11 @@ import {
   neverStarted,
   isRestartNoteSource,
   restartCancelledBackgroundWorkNote,
+  restartContinuationBlockReason,
 } from "./RestartBackgroundNote.ts";
+
+const MAX_CONTINUATION_CHAIN = 3;
+const CONTINUATION_LOOP_WINDOW_MS = 5 * 60 * 1_000;
 
 /**
  * The run a restart continuation resumes, if any: an unfinished root run, or a
@@ -29,11 +34,17 @@ import {
 export function restartContinuationRun(
   projection: Pick<
     ProjectionRuntimeRecoveryState,
-    "thread" | "runs" | "providerThreads" | "providerSessions" | "providerTurns"
+    | "thread"
+    | "runs"
+    | "providerThreads"
+    | "providerSessions"
+    | "providerTurns"
+    | "runtimeRequests"
+    | "turnItems"
   >,
+  now: DateTime.Utc,
   cancelledWorkProviderThreadIds: ReadonlySet<ProviderThreadId> = new Set(),
 ): OrchestrationV2Run | undefined {
-  if (projection.thread.archivedAt !== null || projection.thread.deletedAt !== null) return;
   const run = projection.runs.reduce<OrchestrationV2Run | undefined>(
     (latest, candidate) =>
       candidate.status !== "queued" &&
@@ -54,6 +65,7 @@ export function restartContinuationRun(
     run.providerThreadId !== null &&
     cancelledWorkProviderThreadIds.has(run.providerThreadId);
   if (run.status !== "running" && !preparedContinuation && !settledWithCancelledWork) return;
+  if (restartContinuationBlockReason(projection, run, now, settledWithCancelledWork)) return;
   const liveTurnRequired = !preparedContinuation && !settledWithCancelledWork;
   if (projection.thread.providerInstanceId !== run.providerInstanceId) return;
   const providerThread = projection.providerThreads.find(
@@ -106,15 +118,18 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     const messageId = MessageId.make(`message:restart-continuation:${input.sourceRunId}`);
     const projection = yield* threads.getThreadRecords(
       input.threadId,
-      ["messages", "runs", "providerTurns"],
-      { messageIds: [messageId] },
+      ["messages", "runs", "providerTurns", "runtimeRequests", "turnItems"],
+      {
+        messageIds: [messageId],
+        turnItemTypes: ["secret_request"],
+        runtimeRequestStatuses: ["pending", "expired", "cancelled"],
+      },
     );
     if (
       !resolveProjectSettings(enabled, projection.thread.projectId).settings
         .continueThreadsAfterServerUpdate
     )
       return;
-    if (projection.thread.archivedAt !== null || projection.thread.deletedAt !== null) return;
 
     if (projection.messages.some((message) => message.id === messageId)) return;
     const source = projection.runs.find((run) => run.id === input.sourceRunId);
@@ -122,10 +137,32 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     const noteSource =
       source !== undefined && isRestartNoteSource(source, projection.providerTurns);
     if (!source || (source.status !== "cancelled" && !noteSource)) return;
+    if (restartContinuationBlockReason(projection, source, yield* DateTime.now, noteSource)) return;
     // A user submission after reconciliation takes precedence over an automatic prompt.
     const latest = latestExecutedRun(projection.runs.filter((run) => !cancelledBeforeStart(run)));
     if (latest !== null && latest.id !== source.id && runRanAfter(latest, source)) return;
     if (projection.thread.providerInstanceId !== source.providerInstanceId) return;
+    if (source.restartContinuationOfRunId !== undefined) {
+      // A turn that keeps crashing the server would otherwise restart it forever.
+      let chainLength = 0;
+      const loopWindowStart =
+        DateTime.toEpochMillis(source.completedAt ?? source.requestedAt) -
+        CONTINUATION_LOOP_WINDOW_MS;
+      for (
+        let run: OrchestrationV2Run | undefined = source;
+        run?.restartContinuationOfRunId !== undefined && chainLength < MAX_CONTINUATION_CHAIN;
+        run = projection.runs.find((candidate) => candidate.id === run?.restartContinuationOfRunId)
+      ) {
+        if (DateTime.toEpochMillis(run.requestedAt) < loopWindowStart) break;
+        chainLength += 1;
+      }
+      if (chainLength >= MAX_CONTINUATION_CHAIN) {
+        return yield* Effect.logWarning("orchestration-v2.restart-continuation.skipped", {
+          ...input,
+          reason: "restart-limit",
+        });
+      }
+    }
     const sourceRecords = yield* threads.getThreadRecords(
       input.threadId,
       ["messages", "turnItems"],
@@ -138,7 +175,9 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     if (
       sourceRecords.turnItems.some(
         (item) => item.runId === source.id && item.type === "run_interrupt_request",
-      )
+      ) ||
+      (projection.thread.lineage.relationshipToParent === "subagent" &&
+        (yield* threads.wasStoppedByParent(projection.thread, source.requestedAt)))
     )
       return;
     const sourceMessage = sourceRecords.messages.find(

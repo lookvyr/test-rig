@@ -3,7 +3,17 @@ import {
   type MessageId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
+
+/** A question notice shares the source kind, but only it reports `updated`. */
+export function isDelegatedResultItem(item: OrchestrationV2TurnItem) {
+  return (
+    item.type === "notification" &&
+    item.source.kind === "delegated_task" &&
+    item.outcome !== "updated"
+  );
+}
 
 /** A wake attaches to output held in provider memory, which Stop or process loss discards. */
 export function isBufferedProviderNotification(

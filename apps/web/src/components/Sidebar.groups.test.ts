@@ -40,7 +40,7 @@ describe("manual groups", () => {
   });
   it("keeps approvals, questions and actionable plans visible inside a collapsed group", () => {
     const approval = { ...one, hasPendingApprovals: true };
-    const question = { ...two, hasPendingUserInput: true };
+    const question = { ...two, pendingSubagentRequest: "user_input" as const };
     const plan = {
       ...three,
       interactionMode: "plan" as const,

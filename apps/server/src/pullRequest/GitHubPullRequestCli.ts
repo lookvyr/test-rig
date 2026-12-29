@@ -58,6 +58,9 @@ import {
   buildReviewerRequest,
   buildSetFilesViewedGraphQlMutation,
   decodeActorAvatarsJson,
+  decodeConversationPage,
+  pullRequestConversationQuery,
+  reviewBody,
   decodePullRequestActivityJson,
   decodePullRequestCheckContextsJson,
   decodePullRequestCoreJson,
@@ -69,7 +72,12 @@ import {
   PULL_REQUEST_ACTIVITY_GRAPHQL_QUERY,
   PULL_REQUEST_HEADS_GRAPHQL_QUERY,
   decodeWorkflowRunsJson,
-  type GitHubCheckContext,
+  decodeUnfinishedWorkflowRunsJson,
+  decodeJobsAwaitingReviewJson,
+  WAITING_WORKFLOW_RUNS_GRAPHQL_QUERY,
+  type GitHubUnfinishedWorkflowRun,
+  type UnfinishedWorkflowRunRead,
+  type GitHubCheckPage,
   pullRequestCoreGraphQlQuery,
   type GitHubPullRequestCore,
   type GitHubPullRequestSummary,
@@ -109,7 +117,7 @@ import {
   gitHubReactionContent,
   RESOLVE_REVIEW_THREAD_GRAPHQL_MUTATION,
   REVIEWER_CANDIDATES_GRAPHQL_QUERY,
-  REVIEW_THREAD_COMMENTS_GRAPHQL_QUERY,
+  reviewThreadCommentsQuery,
   REVIEW_DISMISSALS_GRAPHQL_QUERY,
   REVIEW_THREAD_REPLY_GRAPHQL_MUTATION,
   REVIEW_THREADS_GRAPHQL_QUERY,
@@ -135,7 +143,12 @@ import {
   type GitHubReviewThreadPage,
   type GitHubViewerAccess,
 } from "./gitHubPullRequestJson.ts";
-import type { ProviderChangeRequestSummary, ProviderListCursor } from "./PullRequestProvider.ts";
+import type {
+  ProviderChangeRequestActivity,
+  ProviderChangeRequestSummary,
+  ProviderListCursor,
+  ProviderRemarkCursor,
+} from "./PullRequestProvider.ts";
 
 /**
  * Names the read that produced unusable output, so a failure reports the call it came from
@@ -392,6 +405,33 @@ export const NODE_ID_CACHE_CAPACITY = 128;
  */
 const REVIEW_THREAD_PAGES = 10;
 
+function threadConversation(entries: readonly GitHubReviewThreadEntry[], cursor: string | null) {
+  const reviewThreads = entries.map((entry) => ({
+    ...entry.thread,
+    commentCount: entry.commentCount,
+    ...(entry.nextCommentCursor === null ? {} : { nextCommentsCursor: entry.nextCommentCursor }),
+  }));
+  return {
+    comments: reviewThreadConversation(reviewThreads),
+    reviewThreads,
+    // GitHub's own count of each thread, so the number the page shows is the host's even
+    // where a bound kept some of the words on GitHub.
+    commentCount: entries.reduce((total, entry) => total + entry.commentCount, 0),
+    truncated: cursor !== null || entries.some((entry) => entry.nextCommentCursor !== null),
+    reviewThreadsTruncated: cursor !== null,
+  };
+}
+
+function trackCursors(first?: string | null) {
+  const seen = new Set(first ? [first] : []);
+  return (cursor: string | null) => {
+    if (cursor === null) return false;
+    if (seen.has(cursor)) return true;
+    seen.add(cursor);
+    return false;
+  };
+}
+
 /** Pages of a hundred check contexts to walk for one head before the rollup says it was cut. */
 const CHECK_CONTEXT_PAGES = 10;
 
@@ -578,8 +618,16 @@ export class GitHubPullRequestCli extends Context.Service<
       readonly headSha: string;
       readonly headBranch: string;
       readonly headRepositoryOwner: string;
-      readonly isCrossRepository: true;
+      readonly isCrossRepository: boolean;
     }) => Effect.Effect<ReadonlyArray<GitHubWorkflowRunApproval>, GitHubPullRequestCliError>;
+
+    readonly listUnfinishedWorkflowRuns: (input: {
+      readonly cwd: string;
+      readonly repository: string;
+      readonly host: string;
+      readonly headSha: string;
+      readonly runs?: ReadonlyArray<UnfinishedWorkflowRunRead> | undefined;
+    }) => Effect.Effect<ReadonlyArray<GitHubUnfinishedWorkflowRun>, GitHubPullRequestCliError>;
 
     /**
      * The host-native stack this pull request is in, or null when it is in none — which is also
@@ -592,6 +640,16 @@ export class GitHubPullRequestCli extends Context.Service<
       readonly host: string;
       readonly number: number;
     }) => Effect.Effect<GitHubPullRequestStack | null, GitHubPullRequestCliError>;
+
+    readonly getPullRequestConversation: (
+      input: {
+        readonly cwd: string;
+        readonly repository: string;
+        readonly host: string;
+        readonly number: number;
+      },
+      cursor?: ProviderRemarkCursor,
+    ) => Effect.Effect<ProviderChangeRequestActivity, GitHubPullRequestCliError>;
 
     readonly getPullRequestActivity: (input: {
       readonly cwd: string;
@@ -663,14 +721,17 @@ export class GitHubPullRequestCli extends Context.Service<
       readonly ids: ReadonlyArray<string>;
     }) => Effect.Effect<ReadonlyMap<string, string>, GitHubPullRequestCliError>;
 
-    readonly getReviewThreadComments: (input: {
-      readonly cwd: string;
-      readonly repository: string;
-      readonly host: string;
-      readonly number: number;
-      readonly threadId: string;
-      readonly cursor: string;
-    }) => Effect.Effect<PullRequestThreadCommentsResult, GitHubPullRequestCliError>;
+    readonly getReviewThreadComments: (
+      input: {
+        readonly cwd: string;
+        readonly repository: string;
+        readonly host: string;
+        readonly number: number;
+        readonly threadId: string;
+        readonly cursor: string;
+      },
+      mode?: "conversation",
+    ) => Effect.Effect<PullRequestThreadCommentsResult, GitHubPullRequestCliError>;
 
     /** The viewer's standing on its own, for deciding a write without reading the whole detail. */
     readonly getViewerAccess: (input: {
@@ -1323,6 +1384,7 @@ export const make = Effect.gen(function* () {
     readonly host: string;
     readonly operation: string;
     readonly allowReserve?: boolean | undefined;
+    readonly onResponseDate?: (time: number) => void;
     readonly variables?: Readonly<Record<string, unknown>>;
     readonly query: string;
     readonly decode: (raw: string) => Result.Result<A, unknown>;
@@ -1332,6 +1394,7 @@ export const make = Effect.gen(function* () {
         host: input.host,
         operation: input.operation,
         query: input.query,
+        ...(input.onResponseDate ? { onResponseDate: input.onResponseDate } : {}),
         ...(input.variables === undefined ? {} : { variables: input.variables }),
         ...(input.allowReserve === true ? { allowReserve: true } : {}),
       })
@@ -1506,91 +1569,96 @@ export const make = Effect.gen(function* () {
         return { oldContents, newContents };
       });
 
-  /**
-   * Every check context of the head commit, a page at a time, for a rollup the detail read cut at
-   * its first hundred. Each page names the head it read, so a push mid-walk fails rather than
-   * mixing two revisions' checks.
-   */
+  /** Continue the first page only while the base branch and the checked commits stay put. */
   const readAllCheckContexts = (
     input: Parameters<GitHubPullRequestCli["Service"]["getPullRequestDetail"]>[0],
     allowReserve: boolean,
+    core: GitHubPullRequestCore,
+    first: GitHubCheckPage,
   ) =>
     Effect.gen(function* () {
       const { owner, name } = parseRepositorySelector(input.repository);
-      const contexts: GitHubCheckContext[] = [];
-      let headSha: string | null = null;
-      let after: string | null = null;
-      for (let page = 0; page < CHECK_CONTEXT_PAGES; page++) {
-        const read: {
-          readonly headSha: string;
-          readonly contexts: ReadonlyArray<GitHubCheckContext>;
-          readonly nextCursor: string | null;
-        } = yield* graphqlRead({
-          cwd: input.cwd,
-          host: input.host,
-          operation: "getPullRequestDetail",
-          allowReserve,
-          variables: { owner, name, number: input.number, after },
-          query: pullRequestCheckContextsGraphQlQuery(input.host),
-          decode: decodePullRequestCheckContextsJson,
-        });
-        if (headSha !== null && read.headSha !== headSha) {
+      const contexts = [...first.contexts];
+      let after = first.nextCursor;
+      const repeated = trackCursors(after);
+      for (let page = 1; after !== null && page < CHECK_CONTEXT_PAGES; page++) {
+        const read: Result.Result.Success<ReturnType<typeof decodePullRequestCheckContextsJson>> =
+          yield* graphqlRead({
+            cwd: input.cwd,
+            host: input.host,
+            operation: "getPullRequestDetail",
+            allowReserve,
+            variables: { owner, name, number: input.number, after },
+            query: pullRequestCheckContextsGraphQlQuery(
+              input.host,
+              core.checksMergeSha !== undefined,
+            ),
+            decode: decodePullRequestCheckContextsJson,
+          });
+        if (
+          read.headSha !== core.headSha ||
+          read.baseBranch !== core.baseBranch ||
+          read.mergeSha !== (core.checksMergeSha ?? null)
+        ) {
           return yield* readError(
             input.cwd,
             "getPullRequestDetail",
-            new Error("Pull request head changed while reading checks."),
+            new Error("Pull request base or commit changed while reading checks."),
           );
         }
-        headSha = read.headSha;
+        if (repeated(read.nextCursor)) return { contexts, truncated: true };
         contexts.push(...read.contexts);
+        if (!read.truncated) return { contexts, truncated: false };
         after = read.nextCursor;
-        if (after === null) break;
       }
-      return { headSha, contexts, truncated: after !== null };
+      return { contexts, truncated: true };
     });
+
+  const checkEvidenceUnavailable = (error: GitHubPullRequestCliError) =>
+    error._tag === "GitHubApiResponseError" && (error.status === 200 || error.status === 403);
 
   const getPullRequestDetail: GitHubPullRequestCli["Service"]["getPullRequestDetail"] = (input) => {
     const { owner, name } = parseRepositorySelector(input.repository);
     return AllowGitHubReserve.pipe(
-      Effect.flatMap((allowReserve) =>
-        graphqlRead({
-          allowReserve,
-          cwd: input.cwd,
-          host: input.host,
-          operation: "getPullRequestDetail",
-          variables: {
-            owner,
-            name,
-            number: input.number,
-            headRef: `refs/pull/${input.number}/head`,
-          },
-          query: pullRequestCoreGraphQlQuery(input.host),
-          decode: decodePullRequestCoreJson,
-        }).pipe(
-          // Past a hundred checks the first page would let the rest imply success, so the whole
-          // rollup is walked instead.
-          Effect.filterOrElse(
-            (core) => !core.checksTruncated,
-            (core) =>
-              readAllCheckContexts(input, allowReserve).pipe(
-                Effect.filterOrFail(
-                  (all) => all.headSha === core.headSha,
-                  () =>
-                    readError(
-                      input.cwd,
-                      "getPullRequestDetail",
-                      new Error("Pull request head changed while reading checks."),
-                    ),
-                ),
-                Effect.map((all) => ({
-                  ...core,
-                  ...pullRequestChecksFromContexts(all.contexts),
-                  checksTruncated: all.truncated,
-                })),
-              ),
+      Effect.flatMap((allowReserve) => {
+        const read = (checks: "full" | "jobs" | "rollup") =>
+          graphqlRead({
+            allowReserve,
+            cwd: input.cwd,
+            host: input.host,
+            operation: "getPullRequestDetail",
+            variables: {
+              owner,
+              name,
+              number: input.number,
+              headRef: `refs/pull/${input.number}/head`,
+            },
+            query: pullRequestCoreGraphQlQuery(input.host, checks),
+            decode: decodePullRequestCoreJson,
+          });
+        return read("full").pipe(
+          // A credential can read the PR and its check rollup but lack access to rules or suites.
+          Effect.catchIf(
+            (error) => input.host.toLowerCase() === "github.com" && checkEvidenceUnavailable(error),
+            () => read("jobs"),
           ),
-        ),
-      ),
+          Effect.catchIf(checkEvidenceUnavailable, () => read("rollup")),
+          Effect.flatMap(({ firstPage, ...core }) =>
+            firstPage === undefined
+              ? Effect.succeed(core)
+              : readAllCheckContexts(input, allowReserve, core, firstPage).pipe(
+                  Effect.map((all) => ({
+                    ...core,
+                    ...pullRequestChecksFromContexts(
+                      all.contexts,
+                      all.truncated ? [] : core.requiredChecks,
+                    ),
+                    checksTruncated: all.truncated,
+                  })),
+                ),
+          ),
+        );
+      }),
     );
   };
 
@@ -1608,24 +1676,25 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const { owner, name } = parseRepositorySelector(input.repository);
       const heads: GitHubPullRequestHead[] = [];
+      const repeated = trackCursors();
       let after: string | null = null;
       do {
-        const page: {
-          readonly heads: ReadonlyArray<GitHubPullRequestHead>;
-          readonly nextCursor: string | null;
-        } = yield* graphqlRead({
-          cwd: input.cwd,
-          host: input.host,
-          operation: "listWorkflowRunsRequiringApproval",
-          allowReserve: true,
-          variables: { owner, name, head: input.headBranch, after },
-          query: PULL_REQUEST_HEADS_GRAPHQL_QUERY,
-          decode: decodePullRequestHeadsJson,
-        });
+        const page: Result.Result.Success<ReturnType<typeof decodePullRequestHeadsJson>> =
+          yield* graphqlRead({
+            cwd: input.cwd,
+            host: input.host,
+            operation: "listWorkflowRunsRequiringApproval",
+            allowReserve: yield* AllowGitHubReserve,
+            variables: { owner, name, head: input.headBranch, after },
+            query: PULL_REQUEST_HEADS_GRAPHQL_QUERY,
+            decode: decodePullRequestHeadsJson,
+          });
         heads.push(...page.heads);
         after = page.nextCursor;
+        // Approval requires knowing that no other open pull request shares this head.
+        if (page.incomplete || repeated(after)) return { heads, truncated: true };
       } while (after !== null && heads.length <= workflowApprovalLimit);
-      return heads;
+      return { heads, truncated: after !== null };
     });
 
   /**
@@ -1650,6 +1719,7 @@ export const make = Effect.gen(function* () {
           run.head_branch === input.headBranch
             ? [
                 {
+                  pullRequestNumbers: run.pull_requests?.map((pr) => pr.number) ?? [],
                   id: run.id,
                   name: run.name?.trim() || `Workflow run ${run.id}`,
                   url: run.html_url?.trim() || null,
@@ -1667,7 +1737,7 @@ export const make = Effect.gen(function* () {
           operation: "listWorkflowRunsRequiringApproval",
           path: `repos/${owner}/${name}/actions/runs?head_sha=${encodeURIComponent(input.headSha)}&branch=${encodeURIComponent(input.headBranch)}&event=pull_request&status=action_required&per_page=100&page=${page}`,
           decode: decodeWorkflowRunsJson,
-        }).pipe(Effect.mapError((error) => workflowApprovalReadError(input.cwd, error)));
+        });
         runs.push(...read.runs);
         if (read.rawCount < 100) break;
       }
@@ -1675,71 +1745,62 @@ export const make = Effect.gen(function* () {
     });
 
   const listWorkflowRunsRequiringApproval: GitHubPullRequestCli["Service"]["listWorkflowRunsRequiringApproval"] =
-    (input) =>
-      Effect.all(
-        [
-          listHeadsByBranch(input).pipe(
-            Effect.flatMap(
-              (
-                heads,
-              ): Effect.Effect<
-                GitHubPullRequestHead,
-                GitHubPullRequestReadError | GitHubWorkflowApprovalRefusedError
-              > => {
-                const exactHeads = heads.filter(
-                  (pullRequest) =>
-                    pullRequest.headSha === input.headSha &&
-                    pullRequest.isCrossRepository === true &&
-                    pullRequest.headRepositoryOwner?.toLowerCase() ===
-                      input.headRepositoryOwner.toLowerCase(),
-                );
-                if (heads.length > workflowApprovalLimit) {
-                  return Effect.fail(
-                    new GitHubWorkflowApprovalRefusedError({
-                      command: "gh",
-                      cwd: input.cwd,
-                      number: input.number,
-                      reason: "head-list-truncated",
-                      observedCount: heads.length,
-                      limit: workflowApprovalLimit,
-                    }),
-                  );
-                }
-                if (exactHeads.length !== 1 || exactHeads[0]?.number !== input.number) {
-                  return Effect.fail(
-                    new GitHubWorkflowApprovalRefusedError({
-                      command: "gh",
-                      cwd: input.cwd,
-                      number: input.number,
-                      reason: "head-not-unique",
-                      observedCount: exactHeads.length,
-                      limit: workflowApprovalLimit,
-                    }),
-                  );
-                }
-                return Effect.succeed(exactHeads[0]);
-              },
-            ),
-          ),
-          listActionRequiredRuns(input).pipe(
-            Effect.flatMap((runs) =>
-              runs.length > workflowApprovalLimit
-                ? Effect.fail(
-                    new GitHubWorkflowApprovalRefusedError({
-                      command: "gh",
-                      cwd: input.cwd,
-                      number: input.number,
-                      reason: "run-list-truncated",
-                      observedCount: runs.length,
-                      limit: workflowApprovalLimit,
-                    }),
-                  )
-                : Effect.succeed(runs),
-            ),
-          ),
-        ],
-        { concurrency: 2 },
-      ).pipe(Effect.map(([, runs]) => runs));
+    Effect.fn("GitHubPullRequestCli.listWorkflowRunsRequiringApproval")(function* (input) {
+      const runs = yield* listActionRequiredRuns(input);
+      if (runs.length > workflowApprovalLimit) {
+        return yield* new GitHubWorkflowApprovalRefusedError({
+          command: "gh",
+          cwd: input.cwd,
+          number: input.number,
+          reason: "run-list-truncated",
+          observedCount: runs.length,
+          limit: workflowApprovalLimit,
+        });
+      }
+      // GitHub can omit PR associations for fork runs. Only a unique head can identify those.
+      if (!input.isCrossRepository && runs.some((run) => run.pullRequestNumbers.length === 0)) {
+        return yield* workflowApprovalReadError(
+          input.cwd,
+          new Error("GitHub omitted workflow run pull-request associations."),
+        );
+      }
+      const candidates = runs.filter((run) =>
+        run.pullRequestNumbers.length === 0
+          ? input.isCrossRepository
+          : run.pullRequestNumbers.includes(input.number),
+      );
+      if (candidates.length === 0) return [];
+
+      const { heads, truncated } = yield* listHeadsByBranch(input);
+      if (truncated || heads.length > workflowApprovalLimit) {
+        return yield* new GitHubWorkflowApprovalRefusedError({
+          command: "gh",
+          cwd: input.cwd,
+          number: input.number,
+          reason: "head-list-truncated",
+          observedCount: heads.length,
+          limit: workflowApprovalLimit,
+        });
+      }
+      const exactHeads = heads.filter(
+        (pullRequest) =>
+          pullRequest.headSha === input.headSha &&
+          pullRequest.isCrossRepository === input.isCrossRepository &&
+          pullRequest.headRepositoryOwner?.toLowerCase() ===
+            input.headRepositoryOwner.toLowerCase(),
+      );
+      if (exactHeads.length !== 1 || exactHeads[0]?.number !== input.number) {
+        return yield* new GitHubWorkflowApprovalRefusedError({
+          command: "gh",
+          cwd: input.cwd,
+          number: input.number,
+          reason: "head-not-unique",
+          observedCount: exactHeads.length,
+          limit: workflowApprovalLimit,
+        });
+      }
+      return candidates;
+    });
 
   /** One pull request's summary, through the same aliased query the batch uses. */
   const viewPullRequestSummary = (input: PullRequestSummaryRead) => {
@@ -1749,7 +1810,7 @@ export const make = Effect.gen(function* () {
       host: input.host,
       operation: "getPullRequestSummary",
       variables: { owner, name, number: input.number },
-      query: pullRequestSummaryGraphQlQuery(input.host === "github.com"),
+      query: pullRequestSummaryGraphQlQuery(input.host === "github.com", false),
       decode: decodePullRequestSummariesJson,
     }).pipe(
       Effect.flatMap((summaries) => {
@@ -1788,12 +1849,14 @@ export const make = Effect.gen(function* () {
       );
       // Stack membership rides along where GitHub serves stacks, so the background sync can skip
       // the REST stack read for pull requests that are in none.
-      const query = buildPullRequestSummariesGraphQlQuery(
-        batchable.map((entry) => entry.request),
-        first.request.host === "github.com",
-      );
-      const batched =
-        query === null
+      const cloud = first.request.host === "github.com";
+      const readBatch = (includeChecks: boolean) => {
+        const query = buildPullRequestSummariesGraphQlQuery(
+          batchable.map((entry) => entry.request),
+          cloud,
+          includeChecks,
+        );
+        return query === null
           ? Effect.succeed(new Map<number, GitHubPullRequestSummary>())
           : graphqlRead({
               cwd: first.request.cwd,
@@ -1802,7 +1865,12 @@ export const make = Effect.gen(function* () {
               query,
               decode: decodePullRequestSummariesJson,
             });
-      return batched.pipe(
+      };
+      return readBatch(cloud).pipe(
+        Effect.catchIf(
+          (error) => cloud && checkEvidenceUnavailable(error),
+          () => readBatch(false),
+        ),
         // A GraphQL error anywhere fails the whole document — one repository gone or out of
         // reach — so a batch that could not be read leaves every entry to its own read. A paused
         // budget is the exception: reading one at a time would only spend what is being saved.
@@ -1810,7 +1878,11 @@ export const make = Effect.gen(function* () {
           (cause) =>
             !Cause.hasInterruptsOnly(cause) &&
             !Cause.findErrorOption(cause).pipe(
-              Option.exists((error) => error._tag === "SourceControlRateLimitPausedError"),
+              Option.exists(
+                (error) =>
+                  error._tag === "SourceControlRateLimitPausedError" ||
+                  error._tag === "GitHubApiRateLimitError",
+              ),
             ),
           (cause) =>
             Effect.logDebug("batched pull request summary read failed", { cause }).pipe(
@@ -2143,6 +2215,51 @@ export const make = Effect.gen(function* () {
         decode: decodePullRequestPreviewJson,
       });
     },
+    listUnfinishedWorkflowRuns: Effect.fn("GitHubPullRequestCli.listUnfinishedWorkflowRuns")(
+      function* (input) {
+        const { owner, name } = parseRepositorySelector(input.repository);
+        const operation = "listUnfinishedWorkflowRuns";
+        const runs =
+          input.runs ??
+          (yield* restRead({
+            cwd: input.cwd,
+            host: input.host,
+            operation,
+            path: `repos/${owner}/${name}/actions/runs?head_sha=${encodeURIComponent(input.headSha)}&per_page=100`,
+            decode: decodeUnfinishedWorkflowRunsJson,
+          }));
+        const ids = runs.flatMap((run) => run.waitingNodeId ?? []);
+        if (ids.length === 0) return runs;
+        const heldJobs =
+          input.host.toLowerCase() === "github.com"
+            ? yield* graphqlRead({
+                ...input,
+                operation,
+                query: WAITING_WORKFLOW_RUNS_GRAPHQL_QUERY,
+                variables: { ids },
+                decode: decodeJobsAwaitingReviewJson,
+              }).pipe(
+                Effect.catchIf(
+                  (error) =>
+                    error._tag !== "GitHubApiRateLimitError" &&
+                    error._tag !== "SourceControlRateLimitPausedError",
+                  () => Effect.undefined,
+                ),
+              )
+            : undefined;
+        // Name the held jobs as the check rollup does, so a hold reads the same from either.
+        return runs.flatMap(
+          ({ waitingNodeId, ...run }): ReadonlyArray<GitHubUnfinishedWorkflowRun> =>
+            heldJobs?.get(waitingNodeId ?? "")?.map((job) => ({
+              ...run,
+              name: job.name,
+              url: job.detailsUrl ?? run.url,
+              status: "action-required",
+            })) ?? [run],
+        );
+      },
+    ),
+
     listWorkflowRunsRequiringApproval,
 
     getPullRequestStack: (input) => {
@@ -2173,12 +2290,97 @@ export const make = Effect.gen(function* () {
       );
     },
 
+    getPullRequestConversation: Effect.fn("GitHubPullRequestCli.getPullRequestConversation")(
+      function* (input, cursor) {
+        const { owner, name } = parseRepositorySelector(input.repository);
+        let remarksReadAt: number | undefined;
+        const target = { ...input, operation: "getPullRequestConversation" };
+        const remarks: PullRequestComment[] = [];
+        const entries: GitHubReviewThreadEntry[] = [];
+        const dismissals = new Map<string, string>();
+        let commentsAfter: string | null = cursor?.commentsAfter ?? null;
+        let reviewsAfter: string | null = cursor?.reviewsAfter ?? null;
+        let threadsAfter: string | null = null;
+        let dismissalsAfter: string | null = null;
+        const repeatedComment = trackCursors(commentsAfter);
+        const repeatedReview = trackCursors(reviewsAfter);
+        const repeatedThread = trackCursors();
+        const repeatedDismissal = trackCursors();
+        for (let page = 0; page < REVIEW_THREAD_PAGES; page++) {
+          const initial = page === 0 && cursor === undefined;
+          const variables = {
+            owner,
+            name,
+            number: input.number,
+            withComments: initial || commentsAfter !== null,
+            commentsAfter,
+            withReviews: initial || reviewsAfter !== null,
+            reviewsAfter,
+            withThreads: initial || threadsAfter !== null,
+            threadsAfter,
+            withDismissals:
+              initial || (page === 0 && reviewsAfter !== null) || dismissalsAfter !== null,
+            dismissalsAfter,
+          };
+          const read: Result.Result.Success<ReturnType<typeof decodeConversationPage>> =
+            yield* graphqlRead({
+              ...target,
+              query: pullRequestConversationQuery(input.host),
+              variables,
+              decode: decodeConversationPage,
+              ...(initial && {
+                onResponseDate: (time: number) => {
+                  remarksReadAt = time;
+                },
+              }),
+            });
+          if (
+            (variables.withComments && read.incomplete.comments) ||
+            (variables.withReviews && read.incomplete.reviews) ||
+            (variables.withThreads && read.incomplete.threads) ||
+            (variables.withDismissals && read.incomplete.dismissals) ||
+            repeatedComment(read.commentsAfter) ||
+            repeatedReview(read.reviewsAfter) ||
+            repeatedThread(read.threadsAfter) ||
+            repeatedDismissal(read.dismissalsAfter)
+          ) {
+            return yield* readError(
+              input.cwd,
+              target.operation,
+              new Error("Invalid conversation cursor."),
+            );
+          }
+          remarks.push(...read.remarks);
+          entries.push(...read.threads);
+          for (const [id, message] of read.dismissals) dismissals.set(id, message);
+          ({ commentsAfter, reviewsAfter, threadsAfter, dismissalsAfter } = read);
+          if (!commentsAfter && !reviewsAfter && !threadsAfter && !dismissalsAfter) break;
+        }
+        const threads = threadConversation(entries, threadsAfter);
+        const topLevelCommentsTruncated = commentsAfter !== null || reviewsAfter !== null;
+        return {
+          comments: [
+            ...remarks.map((comment) => ({ ...comment, body: reviewBody(comment, dismissals) })),
+            ...threads.comments,
+          ].sort((left, right) => left.createdAt.localeCompare(right.createdAt)),
+          commentCount: remarks.length + threads.commentCount,
+          commentsTruncated: topLevelCommentsTruncated || threads.truncated,
+          ...(remarksReadAt !== undefined && { remarksReadAt }),
+          ...(topLevelCommentsTruncated ? { nextRemarks: { commentsAfter, reviewsAfter } } : {}),
+          reviewThreads: threads.reviewThreads,
+          reviewThreadsTruncated: threads.reviewThreadsTruncated,
+          commits: [],
+        };
+      },
+    ),
+
     getPullRequestActivity: (input) =>
       Effect.gen(function* () {
         const { owner, name } = parseRepositorySelector(input.repository);
         let author: PullRequestActor | null = null;
         let commits: ReadonlyArray<PullRequestCommit> = [];
         const remarks: PullRequestComment[] = [];
+        let commentCount: number | undefined;
         let commentsAfter: string | null = null;
         let reviewsAfter: string | null = null;
         let withComments = true;
@@ -2204,6 +2406,7 @@ export const make = Effect.gen(function* () {
           });
           if (page === 0) {
             author = read.author ?? null;
+            commentCount = read.commentCount;
             commits = read.commits ?? [];
           }
           remarks.push(...read.remarks);
@@ -2214,6 +2417,8 @@ export const make = Effect.gen(function* () {
         }
         return {
           author,
+          ...(withComments || withReviews ? { truncated: true } : {}),
+          ...(commentCount !== undefined ? { commentCount } : {}),
           comments: remarks.toSorted((left, right) =>
             left.createdAt.localeCompare(right.createdAt),
           ),
@@ -2280,7 +2485,7 @@ export const make = Effect.gen(function* () {
 
     getPullRequestDiffFileContents,
 
-    getReviewThreadComments: (input) => {
+    getReviewThreadComments: (input, mode) => {
       const { owner, name } = parseRepositorySelector(input.repository);
       return graphqlRead({
         cwd: input.cwd,
@@ -2293,12 +2498,12 @@ export const make = Effect.gen(function* () {
           threadId: input.threadId,
           cursor: input.cursor,
         },
-        query: REVIEW_THREAD_COMMENTS_GRAPHQL_QUERY,
+        query: reviewThreadCommentsQuery(mode),
         decode: decodeReviewThreadCommentsJson,
       }).pipe(
-        Effect.flatMap(({ belongsToPullRequest, comments, nextCursor }) =>
+        Effect.flatMap(({ belongsToPullRequest, ...page }) =>
           belongsToPullRequest
-            ? Effect.succeed({ comments, nextCursor })
+            ? Effect.succeed(page)
             : Effect.fail(
                 new GitHubSubjectScopeError({
                   command: "gh",
@@ -2387,22 +2592,9 @@ export const make = Effect.gen(function* () {
           dismissalPage += 1;
         }
 
-        const reviewThreads = entries.map((entry) => ({
-          ...entry.thread,
-          commentCount: entry.commentCount,
-          ...(entry.nextCommentCursor === null
-            ? {}
-            : { nextCommentsCursor: entry.nextCommentCursor }),
-        }));
         return {
-          comments: reviewThreadConversation(reviewThreads),
+          ...threadConversation(entries, cursor),
           dismissalsByReviewId,
-          reviewThreads,
-          // GitHub's own count of each thread, so the number the page shows is the host's even
-          // where a bound kept some of the words on GitHub.
-          commentCount: entries.reduce((total, entry) => total + entry.commentCount, 0),
-          truncated: cursor !== null || entries.some((entry) => entry.nextCommentCursor !== null),
-          reviewThreadsTruncated: cursor !== null,
           reactions,
           reactionsById,
           editedAtById,
@@ -2569,7 +2761,6 @@ export const make = Effect.gen(function* () {
         const { owner, name } = parseRepositorySelector(input.repository);
         return getPullRequestDetail(input).pipe(
           Effect.flatMap((detail) => {
-            if (detail.isCrossRepository !== true) return Effect.void;
             if (detail.headSha == null || detail.headRepositoryOwner == null) {
               return Effect.fail(
                 new GitHubWorkflowApprovalHeadUnavailableError({
@@ -2587,7 +2778,7 @@ export const make = Effect.gen(function* () {
               headSha: expectedHeadSha,
               headBranch: expectedHeadBranch,
               headRepositoryOwner: expectedHeadRepositoryOwner,
-              isCrossRepository: true,
+              isCrossRepository: detail.isCrossRepository === true,
             }).pipe(
               Effect.flatMap((runs) =>
                 Effect.forEach(
@@ -2605,7 +2796,7 @@ export const make = Effect.gen(function* () {
                           );
                         }
                         if (
-                          current.isCrossRepository !== true ||
+                          current.isCrossRepository !== detail.isCrossRepository ||
                           current.headSha !== expectedHeadSha ||
                           current.headBranch !== expectedHeadBranch ||
                           current.headRepositoryOwner.toLowerCase() !==
@@ -2624,7 +2815,7 @@ export const make = Effect.gen(function* () {
                           headSha: current.headSha,
                           headBranch: current.headBranch,
                           headRepositoryOwner: current.headRepositoryOwner,
-                          isCrossRepository: true,
+                          isCrossRepository: detail.isCrossRepository === true,
                         });
                       }),
                       Effect.flatMap((currentRuns) =>

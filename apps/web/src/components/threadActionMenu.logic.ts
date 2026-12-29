@@ -85,10 +85,13 @@ type ThreadMenuItem = ContextMenuItem<ThreadActionMenuId>;
 
 /** The local read marker is a watermark relative to the last visible completion. */
 export function canMarkLatestRunUnread(
-  thread: Pick<EnvironmentThreadShell, "latestRun" | "runtime">,
+  thread: Pick<EnvironmentThreadShell, "latestRun" | "runtime"> & {
+    source?: Pick<EnvironmentThreadShell["source"], "latestRunQuiet">;
+  },
 ): boolean {
   const run = thread.latestRun;
   return (
+    thread.source?.latestRunQuiet !== true &&
     (run?.status === "completed" || run?.status === "failed") &&
     run.completedAt != null &&
     Number.isFinite(Date.parse(run.completedAt)) &&

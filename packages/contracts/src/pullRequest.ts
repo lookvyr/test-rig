@@ -104,7 +104,7 @@ export const PullRequestAction = Schema.Literals([
   "disable-auto-merge",
   /** Open a new change request that reverses a merged one. */
   "revert",
-  /** Allow Actions workflows from a fork pull request to begin running. */
+  /** Allow Actions workflows belonging to this pull request to begin running. */
   "approve-workflows",
 ]);
 export type PullRequestAction = typeof PullRequestAction.Type;
@@ -158,6 +158,8 @@ export type PullRequestCheckStatus = typeof PullRequestCheckStatus.Type;
 export const PullRequestCheck = Schema.Struct({
   name: TrimmedNonEmptyString,
   status: PullRequestCheckStatus,
+  /** Stable within one attempt, distinct across retries. */
+  attemptId: Schema.optionalKey(TrimmedNonEmptyString),
   /** A placeholder means a check read was incomplete, never that a person must act. */
   placeholder: Schema.optionalKey(Schema.Boolean),
   description: Schema.NullOr(Schema.String),
@@ -1237,6 +1239,8 @@ export type PullRequestThreadCommentsInput = typeof PullRequestThreadCommentsInp
 export const PullRequestThreadCommentsResult = Schema.Struct({
   comments: Schema.Array(PullRequestThreadComment),
   nextCursor: Schema.NullOr(TrimmedNonEmptyString),
+  // The host includes minimized replies in the thread count even when a watch skips them.
+  hiddenCount: Schema.optional(NonNegativeInt),
 });
 export type PullRequestThreadCommentsResult = typeof PullRequestThreadCommentsResult.Type;
 

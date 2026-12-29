@@ -2,7 +2,7 @@ import {
   DispatchModeRefusal,
   provideDispatchModeLimit,
 } from "../orchestration-v2/DispatchModeLimit.ts";
-import { dispatchRefusal } from "./dispatchAccess.ts";
+import { dispatchRefusal, awaitingCallerRun, loadAfterPendingWake } from "./dispatchAccess.ts";
 import type {
   ProjectionRecordField,
   ProjectionRecordFilter,
@@ -106,7 +106,10 @@ function assertLiveCaller({
       );
 }
 export const readMutationCaller = Effect.fn("mcp.readMutationCaller")(function* () {
-  const context = yield* readCaller();
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const context = yield* loadAfterPendingWake(scope, readCaller(), ({ caller }) =>
+    awaitingCallerRun(scope, caller),
+  );
   yield* assertLiveCaller(context);
   return context;
 });
@@ -146,8 +149,13 @@ export const readThread = Effect.fn("mcp.readThread")(function* <
 
 export const readWritableThread = Effect.fn("mcp.readWritableThread")(function* <
   K extends ProjectionRecordField = never,
->(threadId?: ThreadId, fields: ReadonlyArray<K> = []) {
-  const context = yield* readThread(threadId, fields);
+>(threadId?: ThreadId, fields: ReadonlyArray<K> = [], filter?: ProjectionRecordFilter) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const context = yield* loadAfterPendingWake(
+    scope,
+    readThread(threadId, fields, filter),
+    ({ caller }) => awaitingCallerRun(scope, caller),
+  );
   yield* assertLiveCaller(context);
   yield* OrchestrationMcp.resolveRuntimeMode(
     context.caller.runtimeMode,
@@ -163,6 +171,7 @@ export const readWritableThread = Effect.fn("mcp.readWritableThread")(function* 
   const threads: ThreadManagement.ThreadManagementServiceShape = {
     ...context.threads,
     dispatch: (command) => context.threads.dispatch(command).pipe(guard),
+    steerQueuedRun: (input) => context.threads.steerQueuedRun(input).pipe(guard),
     settleThread: (input) => context.threads.settleThread(input).pipe(guard),
   };
   return { ...context, threads };

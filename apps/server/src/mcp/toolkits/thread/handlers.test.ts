@@ -23,6 +23,7 @@ import * as Stream from "effect/Stream";
 import type { Tool } from "effect/unstable/ai";
 
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import { DispatchModeLimit } from "../../../orchestration-v2/DispatchModeLimit.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { ThreadToolkitHandlersLive, normalizeAnswerKeys } from "./handlers.ts";
 import { ThreadToolkit } from "./tools.ts";
@@ -106,12 +107,25 @@ function organizeFixture(
             runtimeRequests: [
               { id: requestId, kind: "user_input", status: "pending" },
               { id: "approval", kind: "approval", status: "pending" },
+              { id: "legacy-secret", kind: "user_input", status: "pending" },
+              { id: "user-only", kind: "user_input", status: "pending", userOnly: true },
               { id: "old", kind: "user_input", status: "resolved" },
             ],
-            turnItems: [requestId, "old"].map((id) => ({
+            turnItems: [requestId, "old", "legacy-secret", "user-only"].map((id) => ({
               type: "user_input_request",
               requestId: id,
-              questions: [{ id: "0", header: "Pick", question: "Which?", options: [] }],
+              questions: [
+                {
+                  id: "0",
+                  header: "Pick",
+                  question: "Which?",
+                  options: [{ label: "Green", description: "Use green", preview: "#00ff00" }],
+                  initialAnswer: "Green",
+                  multiSelect: true,
+                  minSelections: 1,
+                  ...(id === "legacy-secret" ? { isSecret: true } : {}),
+                },
+              ],
             })),
           } as never);
         },
@@ -131,6 +145,15 @@ function organizeFixture(
           Effect.sync(() => {
             commands.push(command);
             return { sequence: 1, storedEvents: [] };
+          }),
+        steerQueuedRun: ({ threadId, queuedRunId }) =>
+          Effect.gen(function* () {
+            expect(yield* DispatchModeLimit).toMatchObject({
+              threadId: caller.id,
+              runtimeMode: caller.runtimeMode,
+            });
+            expect(threadId).toBe(targetId);
+            return queuedRunId === runId;
           }),
         settleThread: (input) =>
           Effect.sync(() => {
@@ -366,14 +389,29 @@ it.effect(
   "pending questions cannot expose approvals, double-answer or override a direct answer",
   () =>
     Effect.gen(function* () {
-      const { handle, targetId, commands, requestId } = yield* organizeFixture("other");
+      const { handle, targetId, commands, requestId, filters } = yield* organizeFixture("other");
       expect(yield* handle("t3_pending_request", { action: "list" })).toEqual({
         requestIds: [requestId],
       });
       expect(yield* handle("t3_pending_request", { action: "read", requestId })).toMatchObject({
         requestId,
-        questions: [{ id: "0" }],
+        questions: [
+          { id: "0", initialAnswer: "Green", minSelections: 1, options: [{ preview: "#00ff00" }] },
+        ],
       });
+      expect(filters.at(-1)).toMatchObject({ turnItemRequestIds: [requestId] });
+      for (const requestId of ["legacy-secret", "user-only", "secret-card"]) {
+        expect(yield* handle("t3_pending_request", { action: "read", requestId })).toMatchObject({
+          code: "invalid_request",
+        });
+        expect(
+          yield* handle("t3_pending_request", {
+            action: "respond",
+            requestId,
+            answers: { 0: "no" },
+          }),
+        ).toMatchObject({ code: "invalid_request" });
+      }
       expect(
         yield* handle("t3_pending_request", { action: "read", requestId: "old" }),
       ).toMatchObject({
@@ -393,8 +431,17 @@ it.effect(
         requestId,
         answers: { '"0"': "green" },
       });
+      expect(filters.at(-1)).toMatchObject({ turnItemRequestIds: [requestId] });
       expect(commands).toMatchObject([
-        { type: "runtime-request.respond", threadId: targetId, requestId, answers: { 0: "green" } },
+        {
+          type: "runtime-request.respond",
+          threadId: targetId,
+          requestId,
+          answers: { 0: "green" },
+          createdBy: "agent",
+          creationSource: "mcp",
+          answeredBy: { threadId: "thread:caller", environmentId: "environment:test" },
+        },
       ]);
       const both = { 0: "direct", '"0"': "quoted" };
       expect(normalizeAnswerKeys(both, new Set(["0"]))).toEqual(both);
@@ -423,6 +470,19 @@ it.effect(
       });
       yield* handle("t3_queue", { ...common, action: "reorder", beforeRunId: null });
       yield* handle("t3_queue", { ...common, action: "edit", text: "Updated" });
+      expect(yield* handle("t3_queue", { ...common, action: "promote_to_steer" })).toEqual({
+        delivery: "steered",
+      });
+      expect(
+        yield* handle("t3_queue", {
+          ...common,
+          action: "promote_to_steer",
+          queuedRunId: "run:cannot-steer",
+        }),
+      ).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("stays queued"),
+      });
       yield* handle("t3_queue", {
         ...common,
         action: "promote_to_steer",

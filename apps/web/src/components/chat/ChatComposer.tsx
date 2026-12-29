@@ -1485,6 +1485,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const pendingInputCanRespond = activePendingUserInput?.responseCapability !== "not_resumable";
   const customAnswerAllowed =
     pendingInputCanRespond &&
+    pendingQuestion?.allowCustomAnswer !== false &&
     (!pendingQuestion ||
       pendingQuestion.isOther !== false ||
       pendingQuestion.options.length === 0 ||

@@ -1,5 +1,7 @@
 import {
   isProviderSendTurnSupportedImageMimeType,
+  MessageId,
+  type OrchestrationV2TurnItem,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
 } from "@t3tools/contracts";
 import {
@@ -110,16 +112,21 @@ function boundedId(value: unknown): string | undefined {
   return Array.from(value).join("");
 }
 
-/** Keeps only render references, IDs and failure metadata used by T3's grouped tool summaries. */
-export function compactDynamicToolOutput(value: unknown): CompactToolOutput | undefined {
+/** Unwrap the bounded result envelopes used by the provider adapters. */
+export function readDynamicToolResult(value: unknown): ResultEnvelope {
   const budget: ResultReadBudget = {
     remainingBytes: MAX_PARSED_BYTES,
     remainingNodes: MAX_ENVELOPE_NODES,
     exceeded: false,
   };
   const result = readResult(value, budget);
-  const output: CompactToolOutput = result.failed ? { isError: true } : {};
-  const data = budget.exceeded ? undefined : result.data;
+  return budget.exceeded ? { failed: result.failed } : result;
+}
+
+/** Keeps only render references, IDs and failure metadata used by T3's grouped tool summaries. */
+export function compactDynamicToolOutput(value: unknown): CompactToolOutput | undefined {
+  const { failed, data } = readDynamicToolResult(value);
+  const output: CompactToolOutput = failed ? { isError: true } : {};
   if (data !== undefined) {
     if (
       typeof data.sentMessage === "string" &&
@@ -187,6 +194,35 @@ export function sentMessageFromToolItem(item: {
   return output?.isError ? undefined : output?.sentMessage;
 }
 
+/** Use the durable tool item id as the message id across search, Find and message-only reads. */
+export function visibleMessageItem(item: OrchestrationV2TurnItem) {
+  if (item.type === "user_message" || item.type === "assistant_message") return item;
+  if (item.type !== "dynamic_tool" || item.status !== "completed") return undefined;
+  const text = sentMessageFromToolItem(item);
+  if (text === undefined) return undefined;
+  // Project only the reply. In particular, arguments and the rest of the output stay in activity.
+  return {
+    type: "assistant_message",
+    id: item.id,
+    messageId: MessageId.make(item.id),
+    threadId: item.threadId,
+    runId: item.runId,
+    nodeId: item.nodeId,
+    providerThreadId: item.providerThreadId,
+    providerTurnId: item.providerTurnId,
+    nativeItemRef: null,
+    parentItemId: item.parentItemId,
+    ordinal: item.ordinal,
+    status: item.status,
+    title: null,
+    startedAt: item.startedAt,
+    completedAt: item.completedAt,
+    updatedAt: item.updatedAt,
+    streaming: false,
+    text,
+  } satisfies OrchestrationV2TurnItem;
+}
+
 export function htmlRenderFromToolItem(item: {
   readonly toolName: string | null | undefined;
   readonly output?: unknown;
@@ -222,6 +258,22 @@ export function toolOutputIndicatesFailure(text: string): boolean {
     /<exited with exit code\s+[1-9]\d*\s*>/i.test(text) ||
     /exit(?:ed)? with exit code\s+[1-9]\d*/i.test(text) ||
     /exit code\s*[:\s]\s*[1-9]\d*\b/i.test(text)
+  );
+}
+
+/** A nonzero exit or a failure marker in truncated provider output. */
+export function commandIndicatesFailure(command: {
+  readonly exitCode?: number | undefined;
+  readonly outputIndicatesFailure?: boolean | undefined;
+  readonly output?: string | undefined;
+}): boolean {
+  if (command.exitCode !== undefined) return command.exitCode !== 0;
+  const output = command.output ?? "";
+  // Exit markers print last, so check the tail as well as the head.
+  return (
+    command.outputIndicatesFailure === true ||
+    toolOutputIndicatesFailure(output.slice(0, 32_768)) ||
+    (output.length > 32_768 && toolOutputIndicatesFailure(output.slice(-32_768)))
   );
 }
 

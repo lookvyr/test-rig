@@ -3126,6 +3126,120 @@ const delegationProvider: ServerProvider = {
 };
 
 it.effect(
+  "replays accepted MCP work across catalog changes and user edits to queued messages",
+  () => {
+    const providers: Array<ServerProvider> = [delegationProvider];
+    const harness = makeHarness({ providers });
+    const layer = OrchestratorMcpService.layer.pipe(
+      Layer.provideMerge(harness.layer),
+      Layer.provide(NodeCrypto.layer),
+      Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+      Layer.provide(Layer.mock(ProviderInstanceRegistry)({})),
+      Layer.provide(Layer.mock(ScheduledTasks.ScheduledTaskService)({})),
+      Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
+    );
+    return Effect.gen(function* () {
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const parent = launchInput({
+        command: "delegation-parent",
+        thread: "parent-for-retries",
+        message: "Review the project",
+      });
+      yield* launches.launch(parent);
+      const scope = {
+        environmentId: EnvironmentId.make("mcp-retry-test"),
+        threadId: parent.threadId,
+        providerSessionId: "parent-session",
+        providerInstanceId: modelSelection.instanceId,
+        capabilities: new Set(["orchestration"] as const),
+        issuedAt: 1,
+      };
+      const input = {
+        task: "/plugin:review src",
+        role: "review" as const,
+        target: { model: modelSelection.model },
+        clientRequestId: "review-child",
+      };
+      const first = yield* service.delegateTask(scope, input);
+      const threadId = first.childThreadId;
+      const child = yield* threads.getThreadProjection(threadId);
+      assert.equal(child.messages[0]?.text, input.task);
+      assert.equal(child.thread.runtimeMode, parent.runtimeMode);
+      providers[0] = {
+        ...delegationProvider,
+        models: [{ slug: "new", name: "New", isCustom: false, capabilities: null }],
+      };
+      const retried = yield* service.delegateTask(scope, input);
+      assert.equal(retried.taskId, first.taskId);
+      assert.equal(retried.childThreadId, threadId);
+      const refused = yield* service
+        .delegateTask(scope, { ...input, clientRequestId: "new-review" })
+        .pipe(Effect.flip);
+      assert.equal(refused.code, "model_unavailable");
+      assert.lengthOf((yield* threads.getThreadProjection(parent.threadId)).subagents, 1);
+
+      const all = yield* service.listThreads(scope, {});
+      assert.include(
+        all.threads.map((thread) => thread.threadId),
+        threadId,
+      );
+      const roots = yield* service.listThreads(scope, { excludeLocalSubagents: true });
+      assert.deepEqual(
+        roots.threads.map((thread) => thread.threadId),
+        [parent.threadId],
+      );
+
+      const send = {
+        threadId,
+        mode: "queue" as const,
+        message: "Review docs",
+        clientRequestId: "docs",
+      };
+      const sent = yield* service.sendToThread(scope, send);
+      assert.equal(sent.delivery, "queued");
+      assert.isUndefined(sent.read);
+      assert.include(sent.next ?? "", '"action":"promote_to_steer"');
+      assert.include(sent.next ?? "", sent.runId);
+      assert.isFalse(
+        yield* threads.steerQueuedRun({
+          threadId,
+          commandId: CommandId.make("promote-review"),
+          queuedRunId: sent.runId,
+        }),
+      );
+      yield* threads.dispatch({
+        type: "queued-run.edit",
+        threadId,
+        commandId: CommandId.make("edit-review"),
+        runId: sent.runId,
+        text: "Edited by user",
+      });
+      assert.equal((yield* service.sendToThread(scope, send)).runId, sent.runId);
+      const conflict = yield* service
+        .sendToThread(scope, { ...send, message: "Something else" })
+        .pipe(Effect.flip);
+      assert.equal(conflict.code, "invalid_request");
+      assert.include(conflict.message, "different message");
+      const updated = yield* threads.getThreadProjection(threadId);
+      assert.deepEqual(
+        updated.messages.map((message) => message.text),
+        [input.task, "Edited by user"],
+      );
+      const fresh = yield* service.sendToThread(scope, {
+        ...send,
+        message: "Review in fresh context",
+        clientRequestId: "fresh-review",
+        freshContext: true,
+      });
+      assert.equal(fresh.delivery, "queued");
+      assert.isUndefined(fresh.next);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect(
   "replays a single MCP launch across a lost response without changing the user's group or title",
   () => {
     const folderChecks: ThreadId[] = [];
@@ -3296,8 +3410,28 @@ it.effect(
       });
       const unlinked = yield* threads.getThreadShell(threadId);
       assert.isFalse(unlinked?.pullRequests?.some((link) => link.reviewTarget === true) ?? false);
-      const idle = yield* launch({ title: "Idle", message: "  \n" });
+      const idleKey = "archive-this-launch";
+      const idle = yield* launch({
+        title: "Café Straße",
+        message: "  \n",
+        clientRequestId: idleKey,
+      });
       assert.include(idle, { status: null, runId: null });
+      if (!("threadId" in idle)) throw new Error("Expected the idle launch to succeed.");
+      yield* threads.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("archive-idle"),
+        threadId: idle.threadId,
+      });
+      const archivedQuery = { titleContains: "CAFE strasse" };
+      assert.equal((yield* service.listThreads(scope, archivedQuery)).total, 0);
+      const archived = yield* service.listThreads(scope, { ...archivedQuery, archived: true });
+      assert.equal(archived.total, 1);
+      assert.equal(archived.threads[0]?.threadId, idle.threadId);
+      assert.isString(archived.threads[0]?.archivedAt);
+      assert.equal((yield* service.listThreads(scope, { clientRequestId: idleKey })).total, 0);
+      const exact = yield* service.listThreads(scope, { clientRequestId: idleKey, archived: true });
+      assert.deepEqual(exact.threads, archived.threads);
 
       // A retry may have reached thread.create but not the first message.
       // Never send that first message to a thread broader than requested.

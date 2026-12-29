@@ -1,3 +1,5 @@
+import { HttpClient } from "effect/unstable/http";
+import { GitHubApi } from "../sourceControl/GitHubApi.ts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -129,6 +131,11 @@ it.effect("registers only GitHub even when old settings enable removed hosts", (
     Effect.provide(
       Layer.mergeAll(
         Layer.mock(GitHubPullRequestCli.GitHubPullRequestCli)({}),
+        Layer.mock(GitHubApi)({}),
+        Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make(() => Effect.die("unexpected HTTP request")),
+        ),
         Layer.mock(ServerSettingsService)({
           getSettings: Effect.succeed({
             ...DEFAULT_SERVER_SETTINGS,

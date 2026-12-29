@@ -69,6 +69,7 @@ export const readLogs = Effect.fn("GitHubTools.readLogs")(function* (input: type
         if (!job)
           return {
             name,
+            url: check.url,
             log: null,
             truncated: false,
             detail: "This check does not have a GitHub Actions job log.",
@@ -78,11 +79,12 @@ export const readLogs = Effect.fn("GitHubTools.readLogs")(function* (input: type
           timeout: "60 seconds",
         });
         const lines = response.body.trimEnd().split(/\r?\n/u);
-        const count = input.tailLines ?? 100;
+        const count = input.tailLines ?? 200;
         const tail = lines.slice(-count).join("\n");
         const maxChars = 64_000;
         return {
           name,
+          url: check.url,
           log: tail.slice(-maxChars),
           truncated: response.truncated || lines.length > count || tail.length > maxChars,
           detail: response.truncated

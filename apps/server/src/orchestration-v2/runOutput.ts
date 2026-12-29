@@ -1,8 +1,15 @@
+import type { OrchestrationV2Run } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as JsonSchema from "effect/JsonSchema";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SchemaRepresentation from "effect/SchemaRepresentation";
+
+/** Whether a restart cut the run before it gave the result it was asked for. */
+export const wasCutOwingOutput = (
+  run: Pick<OrchestrationV2Run, "status" | "outputSchema" | "output">,
+): boolean =>
+  run.status === "cancelled" && run.outputSchema !== undefined && run.output === undefined;
 
 type OutputSchema = Readonly<Record<string, Schema.Json>>;
 

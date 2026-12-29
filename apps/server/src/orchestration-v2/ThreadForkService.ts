@@ -108,7 +108,8 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
           group: null,
           // Keep the PR context. Only the original thread watches or reviews it.
           pullRequests: input.sourceProjection.thread.pullRequests?.map(
-            ({ watch: _watch, reviewTarget: _reviewTarget, ...link }) => link,
+            ({ watch: _watch, endedWatch: _endedWatch, reviewTarget: _reviewTarget, ...link }) =>
+              link,
           ),
           createdBy: input.createdBy,
           creationSource: input.creationSource,
@@ -139,6 +140,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
           pinnedAt: null,
           pinOrderKey: null,
           activeOrderKey: null,
+          lastResultAt: null,
           lastVisitedAt: null,
           // A fork is a new thread; its source's open history is not its own.
           opens: null,

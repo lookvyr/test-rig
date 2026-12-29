@@ -34,7 +34,7 @@ import {
   ThreadMetadataMcpUpdateResult,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/unstable/ai";
+import { McpSchema, Tool, Toolkit } from "effect/unstable/ai";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
@@ -86,8 +86,7 @@ const TaskStatusTool = Tool.make("task_status", {
   dependencies,
 })
   .annotate(Tool.Title, "Get delegated task status")
-  // Reading a finished task acknowledges its completion wake, which is the caller's own
-  // bookkeeping and changes nothing else, so it counts as a read.
+  // Test Rig treats acknowledgement of a result already read as bookkeeping.
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
@@ -118,7 +117,7 @@ export const WorkflowStopTool = Tool.make("t3_workflow_stop", {
 
 export const BackgroundWaitTool = Tool.make("t3_background_wait", {
   description:
-    "Claude only. Mark running task IDs this thread awaits. Set needsUserAction=true for a human step such as sign-in. Leave ongoing servers and watchers unmarked. waiting=false clears the mark without stopping work.",
+    "Mark background shell or Monitor task IDs this thread awaits. Set needsUserAction=true for a human step such as sign-in. Leave ongoing servers, subagents and PRs unmarked. waiting=false clears the mark without stopping work.",
   parameters: OrchestratorMcpBackgroundWaitInput,
   success: OrchestratorMcpBackgroundWaitResult,
   failure: OrchestratorMcpFailure,
@@ -126,6 +125,8 @@ export const BackgroundWaitTool = Tool.make("t3_background_wait", {
   dependencies,
 })
   .annotate(Tool.Title, "Wait on background work")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.backgroundWaitEnabled)
+  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true })
   // Only marks which tasks keep the thread Working; Claude Plan mode blocks tools without this.
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
@@ -198,7 +199,7 @@ export const CreateThreadsTool = Tool.make("create_threads", {
 
 const ThreadListTool = Tool.make("t3_thread_list", {
   description:
-    "List threads newest first (10 by default), in one project or with `allProjects`. Page with `cursor`. Supply `clientRequestId` to find your single launch after a lost reply. A miss can mean creation is still in flight.",
+    "List active threads newest first (10 by default), in one project or with `allProjects`. Use `archived:true` for archived threads only, `excludeLocalSubagents:true` to hide children. Page with `cursor`. Supply `clientRequestId` to find your single launch after a lost reply. A miss can mean creation is still in flight.",
   parameters: OrchestratorMcpThreadListInput,
   success: OrchestratorMcpThreadListResult,
   failure: OrchestratorMcpFailure,
@@ -240,7 +241,7 @@ export const ThreadUpdateTool = Tool.make("t3_thread_update", {
 
 const ThreadSendTool = Tool.make("t3_thread_send", {
   description:
-    "Send a message to any thread. The target cannot run with broader modes than yours. `mode:'auto'` starts an idle thread, steers a running turn, or queues. `queue`: new turn. `steer`: mid-turn update. For a steer, read=true means the provider confirmed reading it. Do not resend an unconfirmed steer automatically. `restart`: interrupt and restart. A send to a finished child thread starts a fresh task and returns its `taskId`. In your reply, name it as its `link` verbatim.",
+    "Send a message to a thread within your modes. Default `auto` starts an idle thread, steers a running turn, or queues. Use `queue` for later work after its turn, `steer` for a mid-turn update or `restart` to interrupt and restart. For a steer, read=true means the provider confirmed reading it. Do not resend an unconfirmed steer automatically. A send to a finished child thread starts a fresh task and returns its `taskId`. In your reply, name it as its `link` verbatim.",
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,

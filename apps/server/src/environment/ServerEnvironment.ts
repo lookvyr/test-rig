@@ -140,6 +140,7 @@ export const make = Effect.gen(function* () {
       repositoryIdentity: true,
       connectionProbe: true,
       freshContext: true,
+      threadStop: true,
       threadSettlement: true,
       threadAutoSettleOptOut: true,
       threadSnooze: true,

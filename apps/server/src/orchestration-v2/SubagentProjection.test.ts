@@ -357,6 +357,52 @@ it("scopes follow-up descendants while retaining native work across later provid
   );
 });
 
+it("returns only the blocked action warning from the delegated run that stopped on it", () => {
+  const { projection, run } = taskFixture();
+  const notice = {
+    id: TurnItemId.make("blocked-action"),
+    type: "system_notice" as const,
+    threadId: run.threadId,
+    runId: run.id,
+    nodeId: run.rootNodeId,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed" as const,
+    title: null,
+    startedAt: parentCreatedAt,
+    completedAt: childCreatedAt,
+    updatedAt: childCreatedAt,
+    level: "warning" as const,
+    message: "Auto mode blocked the requested action.",
+  };
+  const records = {
+    ...projection,
+    turnItems: [
+      {
+        ...notice,
+        id: TurnItemId.make("prior"),
+        runId: RunId.make("prior"),
+        message: "Old warning",
+      },
+      {
+        ...notice,
+        id: TurnItemId.make("info"),
+        level: "info" as const,
+        message: "More information",
+      },
+      notice,
+    ],
+  };
+  assert.notInclude(subagentResultForRun(records, run).text, notice.message);
+  const text = subagentResultForRun(records, { ...run, permissionDenied: true }).text;
+  assert.include(text, notice.message);
+  assert.notInclude(text, "Old warning");
+  assert.notInclude(text, "More information");
+});
+
 it("keeps reports across silent completions but stops at another task or a failure", () => {
   const { projection, run } = taskFixture();
   const original = { ...run, delegatedTaskId: NodeId.make("review") };

@@ -472,6 +472,7 @@ export function routeProviderEvent(
     case "steer.updated":
       return [event.threadId === input.threadId && ownsRun(event.runId), state];
     case "turn_item.updated": {
+      if (event.sessionScoped === true) return [false, state];
       if (ownsRun(event.turnItem.runId) || ownsChildThread(event.turnItem.threadId)) {
         return [true, state];
       }
@@ -714,6 +715,9 @@ export const layer: Layer.Layer<
           ...runWithoutDelegatedCompletion,
           status: persistedStatus,
           completedAt: input.terminal.status === "completed" ? null : completedAt,
+          ...(input.terminal.status === "completed" && input.terminal.permissionDenied === true
+            ? { permissionDenied: true as const }
+            : {}),
         };
         const finalizedRootNode: OrchestrationV2ExecutionNode = {
           ...input.rootNode,

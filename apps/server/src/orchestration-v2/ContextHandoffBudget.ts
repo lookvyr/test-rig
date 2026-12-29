@@ -8,8 +8,11 @@ import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
+import { isCompactionCommandMessage } from "@t3tools/contracts";
+import { visibleMessageItem } from "@t3tools/shared/toolOutput";
 
 import * as Config from "effect/Config";
+import { isHandoffToolReference } from "./handoffHistory.ts";
 
 export const DEFAULT_HANDOFF_TOKEN_CAP = 16_000;
 const HANDOFF_BYTE_CAP = 64_000;
@@ -104,6 +107,18 @@ export function attachmentTokenAllowance(attachments: ReadonlyArray<ChatAttachme
   );
 }
 
+export function handoffWindow(input: {
+  readonly providerThread: OrchestrationV2ProviderThread;
+  readonly modelContextWindow?: number | undefined;
+}) {
+  const usage = input.providerThread.contextUsage;
+  return Math.min(
+    input.modelContextWindow ?? usage?.maxTokens ?? 128_000,
+    usage?.maxTokens ?? Infinity,
+    usage?.autoCompactThreshold ?? Infinity,
+  );
+}
+
 // One UTF-8 byte per token is deliberately pessimistic for byte-based tokenizers,
 // including multilingual text. It is not a tokenizer or a guarantee for arbitrary
 // custom models. Unknown windows use a 128k allowance, reserving a quarter for
@@ -117,11 +132,7 @@ export function handoffBudget(input: {
   readonly modelContextWindow?: number | undefined;
 }): number {
   const usage = input.providerThread.contextUsage;
-  const window = Math.min(
-    input.modelContextWindow ?? usage?.maxTokens ?? 128_000,
-    usage?.maxTokens ?? Infinity,
-    usage?.autoCompactThreshold ?? Infinity,
-  );
+  const window = handoffWindow(input);
   const native = usage?.usedTokens ?? input.nativeContextEstimate;
   const current =
     Buffer.byteLength(JSON.stringify(input.userText)) + attachmentTokenAllowance(input.attachments);
@@ -138,14 +149,30 @@ export function handoffBudget(input: {
 }
 
 export function historicalMessage(
-  item: OrchestrationV2TurnItem,
+  source: OrchestrationV2TurnItem,
 ): OrchestrationV2HistoricalMessage | null {
+  const item = visibleMessageItem(source) ?? source;
   let text: string;
   switch (item.type) {
     case "user_message":
     case "assistant_message":
       text = item.text;
       break;
+    case "dynamic_tool":
+      if (!isHandoffToolReference(item.toolName)) return null;
+      text = `Tool call: ${item.toolName} (arguments and result not included)`;
+      break;
+    case "web_search": {
+      const refs = new Set([
+        ...(item.patterns ?? []),
+        ...(item.results ?? []).flatMap((result) => result.url ?? []),
+      ]);
+      const listed = [...refs]
+        .slice(0, 5)
+        .map((ref) => ref.slice(0, 300).replace(/[\uD800-\uDBFF]$/u, ""));
+      text = `Web search: ${listed.join(", ") || item.title || "unknown"} (results not included)`;
+      break;
+    }
     case "command_execution":
       text = [
         `Command: ${item.input}`,
@@ -160,7 +187,7 @@ export function historicalMessage(
       text = item.message;
       break;
     case "file_change":
-      text = `File change: ${item.fileName}`;
+      text = `File change: ${item.changes?.length ? item.changes.map((change) => change.path).join(", ") : item.fileName}`;
       break;
     case "proposed_plan":
       text = item.markdown;
@@ -177,6 +204,15 @@ export function historicalMessage(
     providerThreadId: item.providerThreadId,
     status: item.status,
     kind: item.type,
+    ...(item.type === "user_message" &&
+    (item.createdBy !== "user" || item.scheduledTaskId !== undefined)
+      ? { automatedPrompt: true }
+      : {}),
+    // An attached file makes even a literal /compact a user instruction.
+    ...(item.type === "user_message" &&
+    isCompactionCommandMessage({ role: "user", text: item.text })
+      ? { compactionCommand: item.attachments.length === 0 }
+      : {}),
   };
 }
 
@@ -253,11 +289,37 @@ export function selectHistory(input: {
     selected.add(index);
     remaining -= cost;
   };
-  // Prioritize the latest request and partial answer, then original constraints.
-  // Oversized items are omitted whole and remain available through thread_read.
-  tryAdd(messages.findLastIndex((message) => message.role === "user"));
-  tryAdd(messages.findLastIndex((message) => message.role === "assistant"));
-  tryAdd(messages.findIndex((message) => message.role === "user"));
+  // Tool activity also has the assistant role. Prefer the actual conversation,
+  // with typed instructions taking precedence over automatic wakes.
+  const isInstruction = (message: OrchestrationV2HistoricalMessage) =>
+    message.kind === "user_message" &&
+    !(message.compactionCommand ?? isCompactionCommandMessage(message));
+  const isUserInstruction = (message: OrchestrationV2HistoricalMessage) =>
+    !message.automatedPrompt && isInstruction(message);
+  const isConversation = (message: OrchestrationV2HistoricalMessage) =>
+    ["user_message", "assistant_message", "proposed_plan", "error"].includes(message.kind);
+  const latestUser = messages.findLastIndex(isUserInstruction);
+  const latest = messages.findLastIndex(isInstruction);
+  tryAdd(latestUser);
+  if (latest !== latestUser) {
+    tryAdd(messages.findIndex(isUserInstruction));
+    tryAdd(latest);
+  }
+  tryAdd(messages.findLastIndex((message) => message.kind === "assistant_message"));
+  tryAdd(messages.findIndex(isUserInstruction));
+  tryAdd(messages.findIndex(isInstruction));
+  tryAdd(
+    messages.findLastIndex(
+      (message) =>
+        !isConversation(message) &&
+        message.kind !== "dynamic_tool" &&
+        message.kind !== "web_search",
+    ),
+  );
+  tryAdd(messages.findLastIndex((message) => message.kind === "file_change"));
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (isConversation(messages[index]!)) tryAdd(index);
+  }
   for (let index = messages.length - 1; index >= 0; index--) tryAdd(index);
   return {
     messages: messages.filter((_, index) => selected.has(index)),

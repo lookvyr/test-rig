@@ -18,11 +18,11 @@ describe("T3 orchestration provider instructions", () => {
   it("starts a new delegate for each review round and continues discussions in the child", () => {
     assert.include(
       T3_CODE_ORCHESTRATION_INSTRUCTIONS,
-      "Every new delegate review or re-check is a new `delegate_task` (brief, findings, objections), never a `t3_thread_send`",
+      "Start a new `delegate_task` by default for reviews and re-checks, with the original brief, findings and objections",
     );
     assert.include(
       T3_CODE_ORCHESTRATION_INSTRUCTIONS,
-      "Continue discussions and clarifications with `t3_thread_send` on the existing `childThreadId`",
+      "To continue with the same reviewer, use `t3_thread_send` on the existing `childThreadId` even after completion",
     );
     assert.include(
       T3_CODE_ORCHESTRATION_INSTRUCTIONS,
@@ -30,7 +30,7 @@ describe("T3 orchestration provider instructions", () => {
     );
     assert.include(
       T3_CODE_ORCHESTRATION_INSTRUCTIONS,
-      "other threads require an explicit user request",
+      "Other threads require an explicit user request",
     );
     assert.include(
       T3_CODE_ORCHESTRATION_INSTRUCTIONS,
@@ -48,6 +48,21 @@ describe("T3 orchestration provider instructions", () => {
   it("teaches local retries, group identity, structured results and approval boundaries", () => {
     for (const phrase of [
       "clientRequestId",
+      "once per thread before the first `delegate_task`",
+      "Use Workflow only when asked",
+      "Never put secrets in a task",
+      "Do not replace those the user cancels",
+      "target.options",
+      "Never switch or use a fallback unasked",
+      "run_in_background:false",
+      "Send async delegates before a blocking",
+      "reachable commit or complete patch",
+      "task_cancel",
+      "move this thread with `t3_worktree_handoff`",
+      "look back past compaction",
+      "never a transcript file",
+      "without running the prompt",
+      "reuse this thread's valid sudo file",
       "t3_thread_group",
       "t3_submit_output",
       "t3_mcp_server_update",

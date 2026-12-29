@@ -107,7 +107,11 @@ describe("orchestrator MCP contracts", () => {
   });
 
   it("accepts canonical and historical launch selection ids with strict options", () => {
-    for (const id of [{ instanceId: "codex" }, { provider: "codex" }]) {
+    for (const id of [
+      { instanceId: "codex" },
+      { provider: "codex" },
+      { provider: "codex", instanceId: null },
+    ]) {
       expect(decodeLaunchSelection({ ...id, model: "gpt-5", options: { fastMode: true } })).toEqual(
         {
           instanceId: "codex",

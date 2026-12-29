@@ -27,6 +27,7 @@ import {
   staleHead,
   type GitHubContext,
 } from "./client.ts";
+import { CHILD_PULL_REQUEST_REPORT_NEXT, OPENED_PULL_REQUEST_NEXT } from "../pullRequests/tools.ts";
 import type { CreateInput } from "./tools.ts";
 
 const git = Effect.fn("GitHubTools.git")(function* (
@@ -293,6 +294,8 @@ export const createPull = Effect.fn("GitHubTools.createPull")(function* (
   if (input.private)
     return yield* denied("Private PRs are unavailable on GitHub. Nothing was published.");
   const ctx = yield* gitHubContext(true);
+  const delegated = ctx.caller.lineage.relationshipToParent === "subagent";
+  const next = delegated ? CHILD_PULL_REQUEST_REPORT_NEXT : OPENED_PULL_REQUEST_NEXT;
   const branch = input.head ?? ctx.caller.branch;
   if (!branch || !validBranch(branch) || (input.base !== undefined && !validBranch(input.base)))
     return yield* invalid("Specify valid local head and base branch names.");
@@ -303,6 +306,7 @@ export const createPull = Effect.fn("GitHubTools.createPull")(function* (
       ...identity(ctx.repo, existing.number),
       headBranch: branch,
       created: false,
+      next,
       note: "Linked the existing PR. Its branch and text were left unchanged.",
     };
   }
@@ -346,6 +350,7 @@ export const createPull = Effect.fn("GitHubTools.createPull")(function* (
       ...pr,
       created: true,
       headBranch: pull.head.ref,
+      ...(delegated && { next }),
       note: "GitHub opened the PR on a different revision. Check it before continuing. No labels or stack changes were made.",
     };
   }
@@ -377,6 +382,7 @@ export const createPull = Effect.fn("GitHubTools.createPull")(function* (
     ...pr,
     created: true,
     headBranch: branch,
+    ...(Result.isSuccess(linked) || delegated ? { next } : {}),
     ...(stack ? { stack } : {}),
     ...(notes.length ? { note: notes.join(" ") } : {}),
   };

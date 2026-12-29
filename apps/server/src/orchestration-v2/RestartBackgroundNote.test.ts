@@ -1,6 +1,11 @@
+import * as DateTime from "effect/DateTime";
 import { assert, it } from "@effect/vitest";
 import {
   MessageId,
+  NodeId,
+  type OrchestrationV2Subagent,
+  type ThreadPullRequestLink,
+  type ThreadPullRequestWatch,
   ProviderThreadId,
   RunAttemptId,
   RunId,
@@ -11,6 +16,11 @@ import {
   cancelledRosterTaskWork,
   cancelledTurnItemWork,
   isAwaitedWork,
+  pendingStoppedDelegatedTasks,
+  pendingStoppedPullRequestWatches,
+  stoppedDelegatedTasksNote,
+  stoppedPullRequestWatchesNote,
+  previousTurnInterruptedOnFailure,
   pendingRestartCancelledBackgroundWork,
   restartCancelledBackgroundWorkNote,
   mergeRestartCancelledBackgroundWork,
@@ -178,4 +188,178 @@ it("does not repeat the note when a steer restarts the run on a new attempt", ()
   assert.deepEqual(pending([firstAttempt, RunAttemptId.make("attempt:2b")], true), []);
   // A first attempt that never reached the provider did not deliver it.
   assert.deepEqual(pending([firstAttempt, RunAttemptId.make("attempt:2b")], false), lost);
+});
+
+it("tells the next completed turn about delegated tasks its Stop interrupted, once", () => {
+  const at = (minute: number) => DateTime.makeUnsafe(`2026-10-03T10:0${minute}:00.000Z`);
+  const spawning = run(1, claudeThread, {
+    requestedAt: at(0),
+    delegatedCompletion: { disposition: "stopped", nextGeneration: 1, delivery: null },
+  });
+  const task = (id: string, extra: Partial<OrchestrationV2Subagent> = {}) =>
+    ({
+      id: NodeId.make(id),
+      runId: spawning.id,
+      origin: "app_owned",
+      prompt: `Run ${id}.`,
+      title: null,
+      status: "interrupted",
+      completionDelivery: { state: "disposed", observedByRunId: null },
+      completedAt: at(1),
+      ...extra,
+    }) as OrchestrationV2Subagent;
+  const stopped = task("stopped", { title: "Build A" });
+  const subagents = [
+    stopped,
+    task("cancelled", { cancelledRunId: RunId.make("run:child") }),
+    task("finished", { status: "completed" }),
+    task("delivered", { completionDelivery: { state: "delivered", observedByRunId: null } }),
+  ];
+  const pending = (runs: ReadonlyArray<OrchestrationV2Run>, providerThreadId = claudeThread) =>
+    pendingStoppedDelegatedTasks({
+      providerThreadId,
+      runs,
+      providerTurns: runs.map(turnFor),
+      attempts: runs.map((source) => ({ id: source.activeAttemptId!, runId: source.id })),
+      subagents,
+      compactionMessageIds: new Set(),
+    });
+
+  assert.deepEqual(pending([spawning]), [stopped]);
+  // A /clear turn starts a fresh provider thread that never saw the stopped tasks.
+  assert.deepEqual(pending([spawning], codexThread), []);
+  assert.equal(stoppedDelegatedTasksNote([stopped]).split("\n")[1], "- Build A (task stopped)");
+  // Requested while the task was still settling, so its turn start could not see it.
+  const racing = run(2, claudeThread, { requestedAt: at(0), startedAt: at(2) });
+  assert.deepEqual(pending([spawning, racing]), [stopped]);
+  assert.deepEqual(pending([spawning, racing, run(3, claudeThread, { requestedAt: at(2) })]), []);
+  // A fresh-context turn on another provider thread never carried the note.
+  assert.deepEqual(pending([spawning, run(3, codexThread, { requestedAt: at(2) })]), [stopped]);
+  // Rolling back the turn that delivered the note must not suppress re-delivery.
+  assert.deepEqual(
+    pending([spawning, run(3, claudeThread, { requestedAt: at(2), status: "rolled_back" })]),
+    [stopped],
+  );
+  // Rolling back the stopped turn itself must not inject a stale note.
+  assert.deepEqual(pending([{ ...spawning, status: "rolled_back" }]), []);
+});
+
+it("tells the next completed turn about pull request watches Stop ended, once", () => {
+  const at = (minute: number) => DateTime.makeUnsafe(`2026-10-03T10:0${minute}:00.000Z`);
+  const iso = (minute: number) => DateTime.formatIso(at(minute));
+  const watch = (extra: Partial<ThreadPullRequestWatch> = {}): ThreadPullRequestWatch => ({
+    startedAt: iso(0),
+    headSha: "abc123",
+    failedChecks: [],
+    passed: false,
+    passedChecks: [],
+    remarksThrough: iso(0),
+    remarkIds: [],
+    conflicting: false,
+    wakes: 0,
+    ...extra,
+  });
+  const pr = (
+    number: number,
+    extra: Partial<ThreadPullRequestLink> = {},
+  ): ThreadPullRequestLink => ({
+    host: "github.com",
+    repository: "acme/app",
+    number,
+    url: `https://github.com/acme/app/pull/${number}`,
+    source: "created",
+    linkedAt: iso(0),
+    snapshot: null,
+    stack: null,
+    ...extra,
+  });
+  const stopped = pr(147, { endedWatch: watch({ stoppedAt: iso(1) }) });
+  const pullRequests = [
+    stopped,
+    pr(148, { endedWatch: watch() }),
+    pr(149, { watch: watch(), endedWatch: watch({ stoppedAt: iso(1) }) }),
+    pr(150, {
+      endedWatch: watch({ stoppedAt: iso(1) }),
+      snapshot: {
+        state: "merged",
+        title: "Merged",
+        headBranch: "feat/a",
+        baseBranch: "main",
+        isDraft: false,
+        updatedAt: null,
+        syncedAt: iso(1),
+      },
+    }),
+    pr(151, { source: "stack-dismissed", endedWatch: watch({ stoppedAt: iso(1) }) }),
+  ];
+  const initial = run(1, claudeThread, { requestedAt: at(0) });
+  const pending = (
+    runs: ReadonlyArray<OrchestrationV2Run>,
+    providerThreadId = claudeThread,
+    compactionMessageIds: ReadonlySet<string> = new Set(),
+  ) =>
+    pendingStoppedPullRequestWatches({
+      providerThreadId,
+      runs,
+      providerTurns: runs.map(turnFor),
+      attempts: runs.map((source) => ({ id: source.activeAttemptId!, runId: source.id })),
+      pullRequests,
+      compactionMessageIds,
+    });
+
+  assert.deepEqual(pending([initial]), [stopped]);
+  assert.equal(
+    stoppedPullRequestWatchesNote([stopped]).split("\n")[1],
+    "- #147 (https://github.com/acme/app/pull/147)",
+  );
+  // A /clear turn starts a fresh provider thread after Stop and never saw the old watch.
+  assert.deepEqual(
+    pending([initial, run(2, codexThread, { requestedAt: at(2) })], codexThread),
+    [],
+  );
+  // A compaction turn after Stop does not count as telling the agent.
+  const compact = run(2, claudeThread, { requestedAt: at(2) });
+  assert.deepEqual(pending([initial, compact], claudeThread, new Set([compact.userMessageId])), [
+    stopped,
+  ]);
+  assert.deepEqual(pending([initial, run(2, claudeThread, { requestedAt: at(2) })]), []);
+  // Rolling back the only pre-stop run leaves no conversation that knew about the watch.
+  assert.deepEqual(pending([{ ...initial, status: "rolled_back" }]), []);
+});
+
+it("tells the next turn only after a failed run whose turn Test Rig interrupted", () => {
+  const at = (seconds: number) => DateTime.makeUnsafe(seconds * 1000);
+  const started = (ordinal: number, extra: Partial<OrchestrationV2Run> = {}) =>
+    run(ordinal, claudeThread, {
+      startedAt: at(ordinal),
+      completedAt: at(ordinal + 0.5),
+      ...extra,
+    });
+  const turn = (source: OrchestrationV2Run, status: "interrupted" | "failed") => ({
+    runAttemptId: source.activeAttemptId!,
+    ordinal: source.ordinal,
+    status,
+  });
+  const failed = started(1, { status: "failed" });
+  const next = run(2, claudeThread, { status: "starting", startedAt: at(2), completedAt: null });
+  const told = (runs: ReadonlyArray<OrchestrationV2Run>, status: "interrupted" | "failed") =>
+    previousTurnInterruptedOnFailure({
+      run: runs.at(-1)!,
+      runs,
+      providerTurns: runs.filter((source) => source.id === failed.id).map((s) => turn(s, status)),
+    });
+
+  assert.isTrue(told([failed, next], "interrupted"));
+  // The provider failed the turn itself, so nothing was presented as the user's.
+  assert.isFalse(told([failed, next], "failed"));
+  // A user Stop interrupts the run, not fails it.
+  assert.isFalse(
+    previousTurnInterruptedOnFailure({
+      run: next,
+      runs: [started(1, { status: "interrupted" }), next],
+      providerTurns: [turn(failed, "interrupted")],
+    }),
+  );
+  const later = run(3, claudeThread, { status: "starting", startedAt: at(3), completedAt: null });
+  assert.isFalse(told([failed, started(2), later], "interrupted"));
 });

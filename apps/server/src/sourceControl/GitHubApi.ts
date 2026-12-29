@@ -94,6 +94,7 @@ export class GitHubApiResponseError extends Schema.TaggedError<GitHubApiResponse
     operation: Schema.String,
     status: Schema.Int,
     githubErrors: Schema.optionalKey(Schema.Array(Schema.String)),
+    githubErrorTypes: Schema.optionalKey(Schema.Array(Schema.NullOr(Schema.String))),
   },
 ) {
   override get message(): string {
@@ -146,6 +147,8 @@ export interface GitHubGraphQlInput {
   readonly variables?: Readonly<Record<string, unknown>>;
   readonly allowReserve?: boolean;
   readonly maxResponseBytes?: number;
+  /** GitHub's own response time in milliseconds, used to bound paged watch reads. */
+  readonly onResponseDate?: (time: number) => void;
 }
 
 export class GitHubApi extends Context.Service<
@@ -298,7 +301,10 @@ type Answer = Data.TaggedEnum<{
   RateLimited: {};
   Unauthorized: {};
   NotFound: {};
-  Failed: { readonly messages: ReadonlyArray<string> | undefined };
+  Failed: {
+    readonly messages: ReadonlyArray<string> | undefined;
+    readonly types?: ReadonlyArray<string | null>;
+  };
 }>;
 const Answer = Data.taggedEnum<Answer>();
 
@@ -318,7 +324,7 @@ function classify(input: {
   const errors = input.graphql
     ? Option.getOrUndefined(decodeGraphQlErrors(body))?.errors
     : undefined;
-  const types = errors?.flatMap((error) => (error.type === undefined ? [] : [error.type])) ?? [];
+  const types = errors?.map((error) => error.type ?? null) ?? [];
   const messages = errors?.flatMap((error) => (error.message === undefined ? [] : [error.message]));
   if (
     status === 429 ||
@@ -343,7 +349,7 @@ function classify(input: {
   ) {
     return Answer.NotFound();
   }
-  if (errors !== undefined) return Answer.Failed({ messages });
+  if (errors !== undefined) return Answer.Failed({ messages, types });
   if ((status >= 200 && status < 300) || (status === 304 && input.acceptNotModified)) {
     return Answer.Ok();
   }
@@ -495,12 +501,13 @@ export const make = Effect.gen(function* () {
               .invalidate(host)
               .pipe(Effect.andThen(Effect.fail(new GitHubApiAuthenticationError(context)))),
           NotFound: () => Effect.fail(new GitHubApiNotFoundError(context)),
-          Failed: ({ messages }) =>
+          Failed: ({ messages, types }) =>
             Effect.fail(
               new GitHubApiResponseError({
                 ...context,
                 status,
                 ...(messages === undefined ? {} : { githubErrors: messages }),
+                ...(types === undefined ? {} : { githubErrorTypes: types }),
               }),
             ),
         },
@@ -582,6 +589,10 @@ export const make = Effect.gen(function* () {
           });
         }
         yield* budget.observe(host, response.body);
+        if (input.onResponseDate && response.headers["date"]) {
+          const time = Date.parse(response.headers["date"]);
+          if (Number.isFinite(time)) input.onResponseDate(time);
+        }
         const cost = Option.getOrUndefined(decodeGraphQlCost(response.body));
         if (cost !== undefined) {
           yield* Effect.annotateCurrentSpan({

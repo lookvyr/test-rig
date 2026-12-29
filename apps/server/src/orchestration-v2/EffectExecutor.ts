@@ -401,6 +401,7 @@ export const executorLayer: Layer.Layer<
               .stopDelegatedTasks({
                 threadId: effect.threadId,
                 commandId: effect.commandId,
+                requestedAt: effect.createdAt,
                 reason: effect.request.reason,
               })
               .pipe(

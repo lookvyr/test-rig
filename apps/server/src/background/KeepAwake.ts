@@ -1,5 +1,6 @@
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import { PULL_REQUEST_WATCH_CANDIDATE_CONDITION } from "../orchestration-v2/pullRequestWatch.ts";
 import * as Layer from "effect/Layer";
 import * as ChildProcess from "effect/unstable/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
@@ -165,12 +166,8 @@ export const hasActiveWork = Effect.gen(function* () {
       )
       OR EXISTS (
         SELECT 1 FROM orchestration_v2_projection_threads AS thread
-          INDEXED BY orchestration_v2_projection_threads_pull_requests_idx
-        WHERE thread.deleted_at IS NULL
-          AND thread.archived_at IS NULL
-          AND (CASE WHEN json_valid(thread.payload_json)
-               THEN json_type(thread.payload_json, '$.pullRequests[0]')
-               END) IS NOT NULL
+          INDEXED BY orchestration_v2_projection_threads_pull_request_watch_idx
+        WHERE ${sql.literal(PULL_REQUEST_WATCH_CANDIDATE_CONDITION)}
           AND EXISTS (
             SELECT 1 FROM json_each(
               CASE WHEN json_valid(thread.payload_json) THEN thread.payload_json ELSE '{}' END,

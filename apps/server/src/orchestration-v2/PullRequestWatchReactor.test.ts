@@ -1,15 +1,25 @@
+import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
 import { assert, it } from "@effect/vitest";
 import {
+  EventId,
   ProjectId,
+  ProviderInstanceId,
+  type OrchestrationV2DomainEvent,
+  type ServerSettings as ServerSettingsValue,
   PullRequestOperationError,
   ThreadId,
-  type PullRequestActivity,
   type PullRequestComment,
   type PullRequestDetail,
   type ThreadPullRequestWatch,
   type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts";
+import type { ProviderChangeRequestActivity } from "../pullRequest/PullRequestProvider.ts";
+import * as DateTime from "effect/DateTime";
+import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import * as Clock from "effect/Clock";
+import { v2PullRequestThread } from "./testkit/pullRequestFixtures.ts";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -96,7 +106,9 @@ const detail: PullRequestDetail = {
     requestReviewers: false,
   },
 };
-const activity = (overrides: Partial<PullRequestActivity> = {}): PullRequestActivity => ({
+const activity = (
+  overrides: Partial<ProviderChangeRequestActivity> = {},
+): ProviderChangeRequestActivity => ({
   comments: [],
   commentCount: 0,
   commentsTruncated: false,
@@ -117,13 +129,14 @@ const crypto = Crypto.make({
 const harness = Effect.fn("PullRequestWatchTest.harness")(function* (
   options: {
     disabled?: boolean;
+    watchFeed?: PullRequestService.PullRequestService["Service"]["watchFeed"];
     watchFingerprint?: PullRequestService.PullRequestService["Service"]["watchFingerprint"];
     invalidate?: PullRequestService.PullRequestService["Service"]["invalidate"];
     dispatch?: (
       command: SyncCommand,
     ) => Effect.Effect<void, Orchestrator.OrchestratorDispatchError>;
     detail?: PullRequestService.PullRequestService["Service"]["detail"];
-    activity?: PullRequestService.PullRequestService["Service"]["activity"];
+    activity?: PullRequestService.PullRequestService["Service"]["watchActivity"];
     threadComments?: PullRequestService.PullRequestService["Service"]["threadComments"];
   } = {},
 ) {
@@ -155,24 +168,68 @@ const harness = Effect.fn("PullRequestWatchTest.harness")(function* (
     },
   ]);
   const commands = yield* Ref.make<ReadonlyArray<SyncCommand>>([]);
+  const events = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
+  const settings = yield* ServerSettings.ServerSettingsService.pipe(
+    Effect.provide(
+      ServerSettings.layerTest({ sourceControlProviders: { github: !options.disabled } }),
+    ),
+  );
+  const changes = yield* Queue.unbounded<ServerSettingsValue>();
+  const enable = (github: boolean) =>
+    settings
+      .updateSettings({ sourceControlProviders: { github } })
+      .pipe(Effect.flatMap((next) => Queue.offer(changes, next)));
+  const publish = (thread: ProjectionStore.ProjectionThreadPullRequests) =>
+    PubSub.publish(events, {
+      type: "thread.pull-request-synced",
+      id: EventId.make("watch-changed"),
+      threadId: thread.id,
+      occurredAt: DateTime.makeUnsafe(NOW),
+      payload: {
+        ...v2PullRequestThread({
+          id: thread.id,
+          projectId: thread.projectId,
+          title: "Watch",
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          runtimeMode: "auto",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          pullRequests: thread.pullRequests ?? [],
+          createdAt: NOW,
+          updatedAt: NOW,
+          archivedAt: null,
+          settledAt: null,
+          settledOverride: null,
+          latestUserMessageAt: NOW,
+        }),
+        lastVisitedAt: null,
+      },
+    });
   let fingerprintRead = 0;
   const dependencies = Layer.mergeAll(
+    AgentPullRequestEnds.layer,
     Layer.succeed(Crypto.Crypto, crypto),
-    ServerSettings.layerTest({ sourceControlProviders: { github: !options.disabled } }),
+    Layer.succeed(ServerSettings.ServerSettingsService, {
+      ...settings,
+      subscribeChanges: Effect.succeed(Stream.fromQueue(changes)),
+    }),
     Layer.mock(ProjectionStore.ProjectionStoreV2)({
       getThreadsWithPullRequests: () => Ref.get(threads),
     }),
     Layer.mock(PullRequestService.PullRequestService)({
+      watchFeed: options.watchFeed ?? (() => Effect.succeed(null)),
       watchFingerprint:
         options.watchFingerprint ??
         (() =>
           Effect.succeed({ status: String(fingerprintRead++), remarks: String(fingerprintRead) })),
       invalidate: options.invalidate ?? (() => Effect.void),
       detail: options.detail ?? (() => Effect.succeed(detail)),
-      activity: options.activity ?? (() => Effect.succeed(activity())),
+      watchActivity: options.activity ?? (() => Effect.succeed(activity())),
       threadComments: options.threadComments ?? (() => Effect.die("unexpected reply page")),
     }),
     Layer.mock(Orchestrator.OrchestratorV2)({
+      streamDomainEvents: Stream.fromPubSub(events),
       dispatch: (command) => {
         if (command.type !== "thread.pull-request-watch.sync")
           return Effect.die("unexpected command");
@@ -186,9 +243,16 @@ const harness = Effect.fn("PullRequestWatchTest.harness")(function* (
                   : {
                       ...thread,
                       pullRequests: thread.pullRequests!.map((link) => {
-                        if (link.watch?.startedAt !== command.startedAt) return link;
+                        const update = [command, ...(command.others ?? [])].find(
+                          (candidate) =>
+                            candidate.number === link.number &&
+                            candidate.host === link.host &&
+                            candidate.repository === link.repository &&
+                            candidate.startedAt === link.watch?.startedAt,
+                        );
+                        if (!update) return link;
                         const { watch: _previous, ...rest } = link;
-                        return command.watch ? { ...rest, watch: command.watch } : rest;
+                        return update.watch ? { ...rest, watch: update.watch } : rest;
                       }),
                     },
               ),
@@ -200,7 +264,7 @@ const harness = Effect.fn("PullRequestWatchTest.harness")(function* (
     }),
   );
   const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(dependencies));
-  return { reactor, commands, threads };
+  return { reactor, commands, threads, enable, publish };
 });
 
 it.effect("a plain comment establishes the review baseline and wakes with only comment news", () =>
@@ -745,4 +809,199 @@ it.effect(
       assert.equal(commands[0]!.expectedWatch?.checksResetId, "push");
       assert.isUndefined(commands[0]!.watch?.pushedAt);
     }),
+);
+
+it.effect(
+  "shares one live subscription, reads on a hint and releases on disable and last unwatch",
+  () =>
+    Effect.gen(function* () {
+      const lifetimes = yield* Queue.unbounded<"open" | "close">();
+      const hints = yield* Queue.unbounded<void>();
+      const reads = yield* Queue.unbounded<number>();
+      const wakes = yield* Queue.unbounded<string>();
+      let latest = 0;
+      const fixture = yield* harness({
+        watchFeed: () =>
+          Effect.succeed({
+            account: "one-account",
+            changes: Stream.unwrap(
+              Effect.acquireRelease(Queue.offer(lifetimes, "open"), () =>
+                Queue.offer(lifetimes, "close"),
+              ).pipe(Effect.as(Stream.fromQueue(hints))),
+            ),
+          }),
+        watchFingerprint: () => Effect.succeed(null),
+        detail: () => Queue.offer(reads, latest).pipe(Effect.as(detail)),
+        activity: () =>
+          Effect.succeed(
+            activity(
+              latest === 0
+                ? {}
+                : {
+                    comments: [comment("changed", "2026-10-06T12:15:00.000Z")],
+                    commentCount: 1,
+                  },
+            ),
+          ),
+        dispatch: (command) =>
+          command.wake ? Queue.offer(wakes, command.threadId).pipe(Effect.asVoid) : Effect.void,
+      });
+      const [first] = yield* Ref.get(fixture.threads);
+      const second = { ...first!, id: ThreadId.make("other-watch-thread") };
+      yield* Ref.set(fixture.threads, [first!, second]);
+      yield* fixture.reactor.start();
+      assert.equal(yield* Queue.take(lifetimes), "open");
+      assert.equal(yield* Queue.take(reads), 0);
+      latest++;
+      yield* Queue.offer(hints, undefined);
+      assert.equal(yield* Queue.take(reads), 1);
+      assert.deepEqual([yield* Queue.take(wakes), yield* Queue.take(wakes)].sort(), [
+        second.id,
+        first!.id,
+      ]);
+      yield* fixture.enable(false);
+      assert.equal(yield* Queue.take(lifetimes), "close");
+      yield* fixture.reactor.sweep;
+      assert.equal(yield* Queue.size(reads), 0);
+      yield* fixture.enable(true);
+      assert.equal(yield* Queue.take(lifetimes), "open");
+      yield* Ref.set(fixture.threads, [second]);
+      yield* fixture.publish({ ...first!, pullRequests: [] });
+      yield* Ref.set(fixture.threads, []);
+      yield* fixture.publish({ ...second, pullRequests: [] });
+      assert.equal(yield* Queue.take(lifetimes), "close");
+      assert.equal(yield* Queue.size(lifetimes), 0);
+      yield* Ref.set(fixture.threads, [first!]);
+      yield* fixture.publish(first!);
+      assert.equal(yield* Queue.take(lifetimes), "open");
+      assert.equal(yield* Queue.take(reads), 1);
+    }),
+);
+
+it.effect("does not give a new watcher another thread's read failures", () =>
+  Effect.gen(function* () {
+    const fixture = yield* harness({
+      detail: () =>
+        Effect.fail(new PullRequestOperationError({ operation: "detail", detail: "missing" })),
+    });
+    for (let i = 0; i < 7; i++) yield* fixture.reactor.sweep;
+    yield* Ref.update(fixture.threads, ([first]) => [
+      first!,
+      { ...first!, id: ThreadId.make("new-watcher") },
+    ]);
+    yield* fixture.reactor.sweep;
+    const [prior, recent] = yield* Ref.get(fixture.threads);
+    assert.isUndefined(prior!.pullRequests![0]!.watch);
+    assert.isDefined(recent!.pullRequests![0]!.watch);
+    assert.deepEqual(
+      (yield* Ref.get(fixture.commands)).map((command) => command.threadId),
+      [prior!.id],
+    );
+  }),
+);
+
+it.effect("counts minimized replies without exposing or waiting forever on them", () =>
+  Effect.gen(function* () {
+    const first = comment("public", "2026-10-06T12:06:00.000Z");
+    const fixture = yield* harness({
+      activity: () =>
+        Effect.succeed(
+          activity({
+            comments: [first],
+            commentCount: 2,
+            commentsTruncated: true,
+            reviewThreads: [
+              {
+                id: "r",
+                path: "file",
+                line: 1,
+                side: "right",
+                isResolved: false,
+                isOutdated: false,
+                comments: [first],
+                commentCount: 2,
+                nextCommentsCursor: "more",
+              },
+            ],
+          }),
+        ),
+      threadComments: (_, mode) => {
+        assert.equal(mode, "conversation");
+        return Effect.succeed({ comments: [], hiddenCount: 1, nextCursor: null });
+      },
+    });
+    yield* fixture.reactor.sweep;
+    const [command] = yield* Ref.get(fixture.commands);
+    assert.include(command?.wake?.text ?? "", "Report public");
+    assert.equal(command?.watch?.remarksThrough, first.editedAt);
+  }),
+);
+
+it.effect("defers a paged scan's new tail until edits to the prefix can be seen", () =>
+  Effect.gen(function* () {
+    let scan = 0;
+    const fixture = yield* harness({
+      watchFingerprint: () => Effect.succeed({ status: "still", remarks: "still" }),
+      activity: (_, cursor) =>
+        Effect.sync(() => {
+          if (cursor) {
+            assert.equal(cursor.commentsAfter, "more");
+            return activity({
+              comments: [comment("tail", "2026-10-06T12:05:00.000Z")],
+              commentCount: 2,
+            });
+          }
+          scan++;
+          return activity({
+            comments: [
+              comment(
+                "prefix",
+                scan === 1 ? "2026-10-06T12:01:00.000Z" : "2026-10-06T12:04:00.000Z",
+              ),
+            ],
+            commentCount: 2,
+            commentsTruncated: true,
+            nextRemarks: { commentsAfter: "more", reviewsAfter: null },
+            remarksReadAt: Date.parse(
+              scan === 1 ? "2026-10-06T12:02:00.000Z" : "2026-10-06T12:06:00.000Z",
+            ),
+          });
+        }),
+    });
+    yield* fixture.reactor.sweep;
+    assert.isEmpty(yield* Ref.get(fixture.commands));
+    yield* fixture.reactor.sweep;
+    const first = (yield* Ref.get(fixture.commands))[0];
+    assert.equal(first?.watch?.remarksThrough, "2026-10-06T12:01:00.000Z");
+    assert.notInclude(first?.wake?.text ?? "", "Report tail");
+    yield* fixture.reactor.sweep;
+    yield* fixture.reactor.sweep;
+    const last = (yield* Ref.get(fixture.commands)).at(-1);
+    assert.equal(last?.watch?.remarksThrough, "2026-10-06T12:05:00.000Z");
+    assert.include(last?.wake?.text ?? "", "Report prefix");
+    assert.include(last?.wake?.text ?? "", "Report tail");
+    assert.equal(scan, 2);
+  }),
+);
+
+it.effect("restarts a repeated top-level cursor without advancing the previous watermark", () =>
+  Effect.gen(function* () {
+    let beginnings = 0;
+    const fixture = yield* harness({
+      activity: (_, cursor) => {
+        if (!cursor) beginnings++;
+        return Effect.succeed(
+          activity({
+            comments: [comment("prefix", "2026-10-06T12:03:00.000Z")],
+            commentsTruncated: true,
+            nextRemarks: { commentsAfter: "repeat", reviewsAfter: null },
+            remarksReadAt: Date.parse("2026-10-06T12:05:00.000Z"),
+          }),
+        );
+      },
+    });
+    for (let i = 0; i < 3; i++) yield* fixture.reactor.sweep;
+    assert.equal(beginnings, 2);
+    assert.isEmpty(yield* Ref.get(fixture.commands));
+  }),
 );

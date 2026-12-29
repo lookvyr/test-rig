@@ -2,12 +2,55 @@ import { describe, expect, it } from "vite-plus/test";
 import { buildRuntimeInstructions, buildWorkspaceInstructions } from "./RuntimeInstructions.ts";
 
 describe("buildRuntimeInstructions", () => {
-  it("requires explicit registration of every PR and stack layer", () => {
-    const instructions = buildRuntimeInstructions({ harness: "Codex" });
-    expect(instructions).toContain("When the test_rig MCP server exposes link_pull_request");
-    expect(instructions).toContain("with the full PR URL immediately after creating a PR");
-    expect(instructions).toContain("For a stack, call it for every layer");
-    expect(instructions).toContain("call list_thread_pull_requests and link any PR");
+  it("links work, respects opt-outs and distinguishes an active merge from checks", () => {
+    const instructions = buildRuntimeInstructions({
+      harness: "Codex",
+      tools: { githubEnabled: true },
+    });
+    for (const phrase of [
+      "create, take over or push to",
+      "link_pull_request with the full URL for every stack layer",
+      "Skip read-only reviews",
+      "unlink_pull_request",
+      "t3_thread_organize to unsettle",
+      "work waits on checks or reviews",
+      "watch only if explicitly asked",
+      "Update and push first",
+      'until:"checks"',
+      'until:"merged"',
+      "unwatch_pull_request",
+      "link_issue",
+    ])
+      expect(instructions).toContain(phrase);
+    expect(instructions).not.toContain("delegated child");
+  });
+
+  it("gives delegated workers a handback format and no watch tools", () => {
+    const instructions = buildRuntimeInstructions({
+      harness: "Claude Code",
+      tools: { githubEnabled: true, subagent: true },
+    });
+    expect(instructions).toContain("Never watch a PR, even if asked");
+    expect(instructions).toContain("PR <full URL>, head <SHA>, checks and reviews <state>");
+    expect(instructions).toContain("link_pull_request");
+    expect(instructions).not.toContain("watch_pull_request");
+    expect(instructions).not.toContain('until:"merged"');
+  });
+
+  it("keeps Jira issue links separate and omits disabled integrations", () => {
+    const jira = buildRuntimeInstructions({
+      harness: "GitHub Copilot CLI",
+      tools: { jiraEnabled: true },
+    });
+    expect(jira).toContain("link_issue");
+    expect(jira).toContain("Jira tools depend on this project's connection");
+    expect(jira).not.toContain("pull_request_create");
+    expect(jira).not.toContain("watch_pull_request");
+    for (const tools of [undefined, {}, { jiraEnabled: false, githubEnabled: false }]) {
+      const instructions = buildRuntimeInstructions({ harness: "Claude Code", tools });
+      expect(instructions).not.toContain("<pull_request_linking>");
+      expect(instructions).toContain("[http.ts:42](/abs/path/http.ts:42)");
+    }
   });
 
   it("keeps known model and effort metadata on one line", () => {
@@ -30,7 +73,11 @@ describe("buildRuntimeInstructions", () => {
   });
 
   it.each([undefined, "", "auto", "default"])("omits unresolved model %s", (model) => {
-    const instructions = buildRuntimeInstructions({ harness: "Cursor", model });
+    const instructions = buildRuntimeInstructions({
+      harness: "Cursor",
+      model,
+      reasoningEffort: model,
+    });
     expect(instructions).toContain("through the Cursor harness.");
     expect(instructions).not.toContain("reasoning effort");
   });

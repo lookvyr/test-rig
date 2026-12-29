@@ -4,7 +4,9 @@ import {
   MessageId,
   ProjectId,
   ProviderInstanceId,
+  RunId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2DomainEvent,
   type ThreadLinkedPullRequest,
   type ThreadPullRequestLink,
@@ -649,3 +651,124 @@ it.layer(TestLayer)("ThreadSearch.searchThreadsWithOlderSettledRows", (it) => {
     }),
   );
 });
+
+it.effect(
+  "finds only successful visible sends, respecting scope, rollback and subsequent updates",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:send");
+      const other = ProjectId.make("project:other");
+      yield* createProject(project);
+      yield* createProject(other);
+      const active = ThreadId.make("ordinary");
+      const elsewhere = ThreadId.make("elsewhere");
+      const rolled = ThreadId.make("rolled");
+      const send = (
+        threadId: ThreadId,
+        name: string,
+        options: {
+          status?: "failed" | "completed";
+          toolName?: string;
+          error?: boolean;
+          text?: string;
+        } = {},
+      ) =>
+        store.apply({
+          id: EventId.make(`event:${name}:${options.status ?? "completed"}`),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: at(2),
+          payload: {
+            id: TurnItemId.make(name),
+            threadId,
+            runId: threadId === rolled ? RunId.make("old") : null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: options.status ?? "completed",
+            title: null,
+            startedAt: at(1),
+            completedAt: at(2),
+            updatedAt: at(2),
+            type: "dynamic_tool",
+            toolName: options.toolName ?? "mcp__test_rig__send_to_user",
+            input: { message: "secret-arguments" },
+            output: {
+              isError: options.error ?? false,
+              structuredContent: {
+                sentMessage: options.text ?? "Release candidate ready",
+                debug: "secret-result",
+              },
+            },
+          },
+        });
+      for (const event of [
+        thread(active, project),
+        thread(elsewhere, other),
+        thread(rolled, project),
+        thread(ThreadId.make("side"), project, { sideOfThreadId: active }),
+        thread(ThreadId.make("child"), project, { subagentOf: active }),
+        thread(ThreadId.make("archived"), project, { archivedAt: at(3) }),
+        thread(ThreadId.make("deleted"), project, { deletedAt: at(3) }),
+      ]) {
+        yield* store.apply(event);
+        yield* send(event.threadId, "answer-" + event.threadId);
+      }
+      yield* store.apply({
+        id: EventId.make("rollback"),
+        type: "run.updated",
+        threadId: rolled,
+        occurredAt: at(3),
+        payload: {
+          id: RunId.make("old"),
+          threadId: rolled,
+          ordinal: 1,
+          providerInstanceId,
+          modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
+          providerThreadId: null,
+          userMessageId: MessageId.make("rolled-user"),
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "rolled_back",
+          requestedAt: at(0),
+          startedAt: at(1),
+          completedAt: at(2),
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      });
+      yield* send(active, "failed", { status: "failed" });
+      yield* send(active, "error", { error: true });
+      yield* send(active, "foreign", { toolName: "mcp__other__send_to_user" });
+      const query = "release candidate";
+      const scoped = (yield* search.search({ query, projectIds: [project] })).matches;
+      assert.lengthOf(scoped, 1);
+      assert.equal(scoped[0]?.source, "assistant");
+      assert.equal(scoped[0]?.hits, 1);
+      assert.equal(scoped[0]?.messageId, "answer-ordinary");
+      assert.equal(scoped[0]?.snippet, "Release candidate ready");
+      assert.sameMembers(
+        (yield* search.search({ query })).matches.map((match) => match.threadId),
+        [active, elsewhere],
+      );
+      assert.isEmpty((yield* search.search({ query: "secret" })).matches);
+      assert.deepEqual(
+        (yield* search.searchThreads({ projectId: project, query })).matches.map(
+          (match) => match.threadId,
+        ),
+        [active],
+      );
+      yield* send(active, "answer-ordinary", { status: "failed" });
+      assert.isEmpty((yield* search.search({ query, projectIds: [project] })).matches);
+      yield* send(active, "answer-ordinary", { text: "Release candidate promoted" });
+      assert.equal(
+        (yield* search.search({ query: "promoted" })).matches[0]?.messageId,
+        "answer-ordinary",
+      );
+    }).pipe(Effect.provide(TestLayer)),
+);

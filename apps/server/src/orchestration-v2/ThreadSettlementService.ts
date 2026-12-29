@@ -213,6 +213,13 @@ export function isAutoSettlementCandidate(
   if (thread.pinnedAt != null || thread.autoSettleDisabledAt != null) return false;
   // Blocked-on-you work must never park behind a settled override.
   if (thread.pendingRuntimeRequest !== null) return false;
+  // Keep a blocked turn visible until the user sees it. A delegated thread reports to its parent.
+  if (
+    thread.hasUnseenPermissionDenial === true &&
+    thread.lineage.relationshipToParent !== "subagent"
+  ) {
+    return false;
+  }
   // Terminal subprocesses are checked separately just before dispatch.
   if (thread.activityRunStatus != null) return false;
   if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])) return false;

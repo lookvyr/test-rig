@@ -14,6 +14,7 @@ import { gitHubViewerPermissions, loginAvatarUrl, make } from "./GitHubPullReque
 import type { GitHubReviewThreadComments } from "./gitHubPullRequestJson.ts";
 
 const coreFields = {
+  workflowRuns: { awaitingApproval: true, unfinished: [] },
   checksTruncated: false,
   comparison: { behindBy: 0, viewerCanUpdate: true },
   viewerAccess: {
@@ -485,6 +486,7 @@ describe("gitHubViewerPermissions", () => {
             Effect.succeed([
               {
                 id: 123,
+                pullRequestNumbers: [7],
                 name: "contributor tests",
                 url: "https://github.com/acme/web/actions/runs/123",
               },
@@ -546,7 +548,14 @@ it.effect(
             getPullRequestDetail: () =>
               Effect.succeed({ ...openDetail, comparison: { behindBy: 2, viewerCanUpdate: true } }),
             listWorkflowRunsRequiringApproval: () =>
-              Effect.succeed([{ id: 123, name: "tests", url: "https://example.com/runs/123" }]),
+              Effect.succeed([
+                {
+                  id: 123,
+                  pullRequestNumbers: [7],
+                  name: "tests",
+                  url: "https://example.com/runs/123",
+                },
+              ]),
           }),
         ),
       );
@@ -569,7 +578,7 @@ it.effect(
     }),
 );
 
-it.effect("does not classify same-repository gates as fork workflow approvals", () =>
+it.effect("skips approval and unfinished-run reads when head suites rule out both", () =>
   Effect.gen(function* () {
     const provider = yield* make;
     const detail = yield* provider.getChangeRequest({
@@ -585,9 +594,14 @@ it.effect("does not classify same-repository gates as fork workflow approvals", 
     Effect.provide(
       Layer.mock(GitHubPullRequestCli.GitHubPullRequestCli)({
         revalidateChecks: (_input, read) => read,
-        getPullRequestDetail: () => Effect.succeed({ ...openDetail, isCrossRepository: false }),
+        getPullRequestDetail: () =>
+          Effect.succeed({
+            ...openDetail,
+            isCrossRepository: false,
+            workflowRuns: { awaitingApproval: false, unfinished: [] },
+          }),
         listWorkflowRunsRequiringApproval: () =>
-          Effect.die("same-repository pull requests must not probe fork workflow approvals"),
+          Effect.die("complete head suite evidence needs no fallback approval read"),
         getViewerAccess: () =>
           Effect.succeed({
             canWrite: true,
@@ -599,6 +613,95 @@ it.effect("does not classify same-repository gates as fork workflow approvals", 
       }),
     ),
   ),
+);
+
+it.effect("combines same-repository approvals and held jobs with the current rollup", () =>
+  Effect.gen(function* () {
+    const seen = "https://github.com/acme/web/actions/runs/10";
+    const waiting = "https://github.com/acme/web/actions/runs/11";
+    const provider = yield* make.pipe(
+      Effect.provide(
+        Layer.mock(GitHubPullRequestCli.GitHubPullRequestCli)({
+          getPullRequestDetail: () =>
+            Effect.succeed({
+              ...openDetail,
+              workflowRuns: undefined,
+              isCrossRepository: false,
+              checks: [
+                { name: "test", url: seen + "/job/2", status: "pending", description: null },
+              ],
+            }),
+          listWorkflowRunsRequiringApproval: (input) => {
+            expect(input.isCrossRepository).toBe(false);
+            return Effect.succeed([{ id: 12, pullRequestNumbers: [7], name: "build", url: null }]);
+          },
+          listUnfinishedWorkflowRuns: () =>
+            Effect.succeed([
+              { id: 10, pullRequestNumbers: [7], name: "ci", url: seen, status: "pending" },
+              {
+                id: 11,
+                pullRequestNumbers: [7],
+                name: "deploy",
+                url: waiting + "/job/1",
+                status: "action-required",
+              },
+              {
+                id: 11,
+                pullRequestNumbers: [7],
+                name: "publish",
+                url: waiting + "/job/2",
+                status: "action-required",
+              },
+              { id: 13, pullRequestNumbers: [7], name: "queued", url: null, status: "pending" },
+            ]),
+        }),
+      ),
+    );
+    const detail = yield* provider.getChangeRequest({
+      cwd: "/w",
+      repository: "acme/web",
+      host: "github.com",
+      number: 7,
+    });
+    expect(detail.workflowApprovalsRequired).toBe(1);
+    expect(detail.checks.map(({ name, status }) => [name, status])).toEqual([
+      ["test", "pending"],
+      ["deploy", "action-required"],
+      ["publish", "action-required"],
+      ["queued", "pending"],
+      ["build", "action-required"],
+    ]);
+  }),
+);
+
+it.effect("marks a clipped check or rules list as incomplete, preserving real failures", () =>
+  Effect.gen(function* () {
+    for (const partial of [{ checksTruncated: true }, { checkRulesTruncated: true }]) {
+      const provider = yield* make.pipe(
+        Effect.provide(
+          Layer.mock(GitHubPullRequestCli.GitHubPullRequestCli)({
+            getPullRequestDetail: () =>
+              Effect.succeed({
+                ...openDetail,
+                ...partial,
+                workflowRuns: { awaitingApproval: false, unfinished: [] },
+                checks: [{ name: "test", url: null, status: "failure", description: null }],
+              }),
+          }),
+        ),
+      );
+      const detail = yield* provider.getChangeRequest({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 7,
+      });
+      expect(detail.checks).toMatchObject([
+        { name: "test", status: "failure" },
+        { placeholder: true, status: "pending" },
+      ]);
+    }
+  }),
 );
 
 it.effect("keeps an unsafe workflow approval scope visible as unknown", () =>
@@ -888,6 +991,67 @@ describe("getChangeRequest commits", () => {
         }),
       listReviewThreadComments: () => Effect.succeed({ ...baseThreadComments, commits }),
     });
+
+  it.effect("forwards a watch cursor to the conversation read and skips the client queries", () =>
+    Effect.gen(function* () {
+      const ref = { cwd: "/w", repository: "acme/web", host: "github.com", number: 7 };
+      const cursor = { commentsAfter: null, reviewsAfter: "r10" };
+      const cursors: unknown[] = [];
+      const provider = yield* make.pipe(
+        Effect.provide(
+          Layer.mock(GitHubPullRequestCli.GitHubPullRequestCli)({
+            getPullRequestConversation: (input, after) => {
+              expect(input).toEqual(ref);
+              cursors.push(after);
+              return Effect.succeed({
+                comments: [],
+                commentCount: 0,
+                commentsTruncated: after === undefined,
+                reviewThreads: [],
+                commits: [],
+                ...(after === undefined && { nextRemarks: cursor, remarksReadAt: 42 }),
+              });
+            },
+          }),
+        ),
+      );
+      const first = yield* provider.getChangeRequestActivity(ref, "conversation");
+      expect(first.remarksReadAt).toBe(42);
+      const rest = yield* provider.getChangeRequestActivity(ref, first.nextRemarks);
+      expect(rest.commentsTruncated).toBe(false);
+      expect(cursors).toEqual([undefined, cursor]);
+    }),
+  );
+
+  it.effect("keeps capped issue comments distinct from complete inline reviews", () =>
+    Effect.gen(function* () {
+      const provider = yield* make.pipe(
+        Effect.provide(
+          Layer.mock(GitHubPullRequestCli.GitHubPullRequestCli)({
+            getPullRequestActivity: () =>
+              Effect.succeed({
+                author: null,
+                commits: [],
+                comments: [],
+                commentCount: 1_101,
+                truncated: true,
+              }),
+            listReviewThreadComments: () =>
+              Effect.succeed({ ...baseThreadComments, commits: [], commentCount: 2 }),
+          }),
+        ),
+      );
+      const activity = yield* provider.getChangeRequestActivity({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 7,
+      });
+      expect(activity.commentCount).toBe(1_103);
+      expect(activity.commentsTruncated).toBe(true);
+      expect(activity.reviewThreadsTruncated).toBe(false);
+    }),
+  );
 
   it.effect("prefers the GraphQL commits, which are the newest, over the gh view list", () =>
     Effect.gen(function* () {

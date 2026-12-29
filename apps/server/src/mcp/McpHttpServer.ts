@@ -1,4 +1,8 @@
-import { advertisedJsonSchema, compactToolkit } from "./advertisedJsonSchema.ts";
+import {
+  advertisedJsonSchema,
+  compactToolkit,
+  decodeAsAdvertised,
+} from "./advertisedJsonSchema.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
@@ -46,7 +50,7 @@ import type * as Path from "effect/Path";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import type * as Types from "effect/Types";
-import { McpProtocol, McpSchema, McpServer, Tool } from "effect/unstable/ai";
+import { AiError, McpProtocol, McpSchema, McpServer, Tool } from "effect/unstable/ai";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 import {
   OrchestratorMcpFailure,
@@ -161,6 +165,10 @@ const makeMcpAuthMiddleware = Effect.all({
             )
           : undefined;
       return yield* httpEffect.pipe(
+        Effect.provideService(
+          McpInvocationContext.credentialIsCurrent,
+          registry.resolve(token).pipe(Effect.map((current) => current === invocation)),
+        ),
         Effect.provideService(McpInvocationContext.McpInvocationContext, {
           ...invocation,
           ...discovery,
@@ -176,6 +184,11 @@ const makeMcpAuthMiddleware = Effect.all({
 const McpAuthMiddlewareLive = HttpRouter.middleware<{
   provides: McpInvocationContext.McpInvocationContext;
 }>()(makeMcpAuthMiddleware).layer;
+
+const parameterValidationMessage = (error: unknown) =>
+  AiError.isAiError(error) && error.reason._tag === "ToolParameterValidationError"
+    ? error.reason.message
+    : undefined;
 
 const previewSnapshotFailure = <E>(cause: Cause.Cause<E>) => {
   if (Cause.hasInterrupts(cause) || cause.reasons.some(Cause.isDieReason)) {
@@ -199,7 +212,12 @@ const previewSnapshotFailure = <E>(cause: Cause.Cause<E>) => {
         failureCount: failures.length,
       },
     },
-    content: [{ type: "text", text: `Preview snapshot failed: ${errorTag}.` }],
+    content: [
+      {
+        type: "text",
+        text: parameterValidationMessage(firstFailure) ?? `Preview snapshot failed: ${errorTag}.`,
+      },
+    ],
   });
   return Effect.logWarning("preview snapshot failed", {
     operation: "snapshot",
@@ -214,7 +232,7 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
   const saveServices = yield* Effect.context<
     ServerConfig.ServerConfig | FileSystem.FileSystem | Path.Path | Crypto.Crypto
   >();
-  const built = yield* PreviewSnapshotToolkit;
+  const built = yield* decodeAsAdvertised(PreviewSnapshotToolkit);
   const tool = PreviewSnapshotTool;
   yield* server.addTool({
     tool: new McpSchema.Tool({
@@ -361,7 +379,7 @@ const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(funct
     | ThreadManagementService.ThreadManagementService
     | ProjectService.ProjectService
   >();
-  const built = yield* HtmlPreviewToolkit;
+  const built = yield* decodeAsAdvertised(HtmlPreviewToolkit);
   const tool = HtmlPreviewTool;
   yield* server.addTool({
     tool: new McpSchema.Tool({
@@ -416,7 +434,8 @@ const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(funct
                     text:
                       error._tag === "OrchestratorMcpFailure"
                         ? error.message
-                        : "HTML preview failed: invalid input or tool response.",
+                        : (parameterValidationMessage(error) ??
+                          "HTML preview failed: invalid input or tool response."),
                   },
                 ],
               }),

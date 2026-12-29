@@ -74,6 +74,7 @@ function withFakeClaudeEnv<A, E, R>(
     exitCode?: number;
     stderr?: string;
     argsMustContain?: string;
+    managedMcpConfig?: boolean;
     argsMustNotContain?: string;
     stdinMustContain?: string;
     configDirMustBe?: string;
@@ -184,18 +185,30 @@ function withFakeClaudeEnv<A, E, R>(
     );
 
     const config = decodeClaudeSettings(input.claudeConfig ?? {});
-    const textGeneration = yield* makeClaudeTextGeneration(config);
+    const textGeneration = yield* makeClaudeTextGeneration(config).pipe(
+      Effect.provideService(
+        FileSystem.FileSystem,
+        FileSystem.FileSystem.of({
+          ...fs,
+          exists: (file) =>
+            file.endsWith("managed-mcp.json")
+              ? Effect.succeed(input.managedMcpConfig === true)
+              : fs.exists(file),
+        }),
+      ),
+    );
     return yield* effectFn(textGeneration);
   }).pipe(Effect.scoped);
 }
 
 it.layer(ClaudeTextGenerationTestLayer)("ClaudeTextGeneration", (it) => {
-  it.effect("runs guides without allowed tools, session persistence or skipped permissions", () =>
+  it.effect.each([true, false])("runs isolated guides with managed MCP=%s", (managed) =>
     withFakeClaudeEnv(
       {
         output: '{"structured_output":{"stops":[]}}',
-        argsMustContain: "--strict-mcp-config",
-        argsMustNotContain: "--dangerously-skip-permissions",
+        managedMcpConfig: managed,
+        argsMustContain: managed ? "--permission-mode dontAsk" : "--strict-mcp-config",
+        argsMustNotContain: managed ? "--strict-mcp-config" : "--dangerously-skip-permissions",
         stdinMustContain: "Review only this patch",
       },
       (textGeneration) =>

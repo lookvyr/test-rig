@@ -17,6 +17,7 @@ import { EnvironmentRpcUnavailableError, request } from "../rpc/client.ts";
 import { arrayElementsEqual } from "./entities.ts";
 import { createEnvironmentQueryAtomFamily, selectEnvironmentQueryData } from "./runtime.ts";
 import type { EnvironmentShellState } from "./shell.ts";
+import { sameThreadLineage } from "./shellReducer.ts";
 
 const EMPTY_FAMILY: OrchestrationV2ThreadFamily = { snapshotSequence: 0, threads: [] };
 const EMPTY_READS: ReadonlyArray<OrchestrationV2ThreadFamily> = [];
@@ -53,14 +54,23 @@ export function threadFamilyRowsMissingFromShell(input: {
   readonly removedAt: ReadonlyMap<ThreadId, number>;
 }): ReadonlyArray<OrchestrationV2ThreadShell> {
   const present = shellIds(input.shellThreads);
-  const seen = new Set<ThreadId>();
+  const seen = new Map<ThreadId, { index: number; sequence: number }>();
   const missing: OrchestrationV2ThreadShell[] = [];
   for (const family of input.families) {
     for (const thread of family.threads) {
-      if (present.has(thread.id) || seen.has(thread.id)) continue;
+      if (present.has(thread.id)) continue;
       if ((input.removedAt.get(thread.id) ?? -1) > family.snapshotSequence) continue;
-      seen.add(thread.id);
-      missing.push(thread);
+      const prior = seen.get(thread.id);
+      if (prior === undefined) {
+        seen.set(thread.id, { index: missing.length, sequence: family.snapshotSequence });
+        missing.push(thread);
+      } else if (family.snapshotSequence > prior.sequence) {
+        // Concurrent mounts keep their original row identity unless a more recent
+        // read places this omitted worker in a different family.
+        const current = missing[prior.index]!;
+        if (!sameThreadLineage(current.lineage, thread.lineage)) missing[prior.index] = thread;
+        prior.sequence = family.snapshotSequence;
+      }
     }
   }
   return missing;

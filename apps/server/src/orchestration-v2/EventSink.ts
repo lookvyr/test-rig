@@ -1,5 +1,6 @@
 import {
   CommandId,
+  EventId,
   type OrchestrationV2Run,
   type OrchestrationV2AppThread,
   type OrchestrationV2ProviderThread,
@@ -75,18 +76,20 @@ export type EventSinkV2Error = typeof EventSinkV2Error.Type;
  */
 export interface EventSinkV2Shape {
   readonly write: (input: {
-    readonly guardPendingUserInputCancellations?: boolean;
+    readonly guardPendingRequestCancellations?: boolean;
     readonly commandId?: CommandId;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
   }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
   readonly writeWithEffects: (input: {
-    readonly guardPendingUserInputCancellations?: boolean;
+    /** A cohort change must retain lifecycle updates committed since the run was read. */
+    readonly updateDelegatedCompletionOnlyRunId?: RunId;
+    readonly guardPendingRequestCancellations?: boolean;
     readonly commandId?: CommandId;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
   }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
   readonly writeIfRunCurrent: (input: {
-    readonly guardPendingUserInputCancellations?: boolean;
+    readonly guardPendingRequestCancellations?: boolean;
     readonly commandId?: CommandId;
     readonly threadId: ThreadId;
     readonly runId: RunId;
@@ -108,7 +111,7 @@ export interface EventSinkV2Shape {
    * a newer attempt that already claimed the thread.
    */
   readonly writeIfProviderThreadOwner: (input: {
-    readonly guardPendingUserInputCancellations?: boolean;
+    readonly guardPendingRequestCancellations?: boolean;
     readonly commandId?: CommandId;
     readonly providerThreadId: ProviderThreadId;
     readonly runId: RunId;
@@ -146,6 +149,7 @@ export interface EventSinkV2Shape {
     EventSinkV2Error
   >;
   readonly commitCommand: (input: {
+    readonly updateDelegatedCompletionOnlyRunId?: RunId;
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
     readonly commandType: string;
@@ -294,16 +298,12 @@ const baseLayer: Layer.Layer<
 
     // A user can answer after terminal normalization reads the pending request.
     // Recheck inside the write transaction so stale cleanup cannot erase answers.
-    const guardUserInputCancellations = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =>
+    const guardRequestCancellations = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =>
       Effect.gen(function* () {
         const staleRequests = new Set<RuntimeRequestId>();
         const staleNodes = new Set<NodeId>();
         for (const event of events) {
-          if (
-            event.type !== "runtime-request.updated" ||
-            event.payload.kind !== "user_input" ||
-            event.payload.status !== "cancelled"
-          )
+          if (event.type !== "runtime-request.updated" || event.payload.status !== "cancelled")
             continue;
           const current = yield* projectionStore.getRuntimeRequest(
             event.threadId,
@@ -311,7 +311,7 @@ const baseLayer: Layer.Layer<
           );
           if (
             current?.status !== "pending" ||
-            current.kind !== "user_input" ||
+            current.kind !== event.payload.kind ||
             current.providerTurnId !== event.payload.providerTurnId ||
             current.responseCapability.type === "message"
           ) {
@@ -327,7 +327,8 @@ const baseLayer: Layer.Layer<
               return event.payload.status !== "cancelled" || !staleNodes.has(event.payload.id);
             case "turn-item.updated":
               return (
-                event.payload.type !== "user_input_request" ||
+                (event.payload.type !== "user_input_request" &&
+                  event.payload.type !== "approval_request") ||
                 event.payload.status !== "cancelled" ||
                 !staleRequests.has(event.payload.requestId)
               );
@@ -337,7 +338,46 @@ const baseLayer: Layer.Layer<
         });
       });
 
-    const normalizeEvents = (events: ReadonlyArray<OrchestrationV2DomainEvent>) => {
+    const withoutGoalWake = (provider: OrchestrationV2ProviderThread) => {
+      if (!provider.goal?.resumeOnWake) return provider;
+      const { resumeOnWake: _resume, ...goal } = provider.goal;
+      return { ...provider, goal };
+    };
+
+    // A Stop can land after the provider paused for a PR or worker. Read under
+    // the write transaction, since the pause can finish after command planning.
+    const stopGoalWakes = Effect.fnUntraced(function* (
+      input: Parameters<EventSinkV2Shape["commitCommand"]>[0],
+    ) {
+      const { providerThreads } = yield* projectionStore.getThreadRecords(input.threadId, [
+        "providerThreads",
+      ]);
+      const written = new Set<ProviderThreadId>();
+      const events = input.events.map((event) => {
+        if (event.type !== "provider-thread.updated") return event;
+        written.add(event.payload.id);
+        return { ...event, payload: withoutGoalWake(event.payload) };
+      });
+      for (const provider of providerThreads) {
+        if (!provider.goal?.resumeOnWake || written.has(provider.id)) continue;
+        events.push({
+          type: "provider-thread.updated",
+          activate: false,
+          id: EventId.make(`event:${input.commandId}:stop-goal:${provider.id}`),
+          threadId: input.threadId,
+          driver: provider.driver,
+          providerInstanceId: provider.providerInstanceId,
+          occurredAt: input.acceptedAt,
+          payload: { ...withoutGoalWake(provider), updatedAt: input.acceptedAt },
+        });
+      }
+      return events;
+    });
+
+    const normalizeEvents = (
+      events: ReadonlyArray<OrchestrationV2DomainEvent>,
+      updateDelegatedCompletionOnlyRunId?: RunId,
+    ) => {
       const runOrdinals = new Map(
         events.flatMap((event) =>
           event.type === "run.created" || event.type === "run.updated"
@@ -347,15 +387,53 @@ const baseLayer: Layer.Layer<
       );
       return Effect.forEach(
         events,
-        (event): Effect.Effect<OrchestrationV2DomainEvent, unknown> =>
-          event.type === "turn-item.updated"
+        (event): Effect.Effect<OrchestrationV2DomainEvent, unknown> => {
+          // The native pause can acknowledge after Stop. An interrupted run
+          // cannot restore automatic goal activation, even on a late snapshot.
+          if (event.type === "provider-thread.updated" && event.payload.goal?.resumeOnWake) {
+            return sql`
+              SELECT 1 FROM orchestration_v2_projection_runs AS run
+              JOIN orchestration_v2_projection_turn_items AS item ON item.run_id = run.run_id
+              WHERE run.thread_id = ${event.threadId} AND run.ordinal = ${event.payload.lastRunOrdinal}
+                AND item.thread_id = run.thread_id AND item.type = 'run_interrupt_request'
+              LIMIT 1
+            `.pipe(
+              Effect.map((rows) =>
+                rows.length === 0 ? event : { ...event, payload: withoutGoalWake(event.payload) },
+              ),
+            );
+          }
+          // Read under this transaction so the event log and projection agree even when
+          // checkpoint capture finished between planning and committing a delivery.
+          if (
+            event.type === "run.updated" &&
+            event.payload.id === updateDelegatedCompletionOnlyRunId
+          ) {
+            return projectionStore
+              .getThreadRecords(event.threadId, ["runs"], { runIds: [event.payload.id] })
+              .pipe(
+                Effect.map(({ runs: [current] }) =>
+                  current === undefined
+                    ? event
+                    : {
+                        ...event,
+                        payload: {
+                          ...current,
+                          delegatedCompletion: event.payload.delegatedCompletion,
+                        },
+                      },
+                ),
+              );
+          }
+          return event.type === "turn-item.updated"
             ? turnItemPositions
                 .normalize(
                   event.payload,
                   event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
                 )
                 .pipe(Effect.map((payload) => ({ ...event, payload })))
-            : Effect.succeed(event),
+            : Effect.succeed(event);
+        },
         { concurrency: 1 },
       );
     };
@@ -408,9 +486,10 @@ const baseLayer: Layer.Layer<
       return yield* commitThenPublish(
         Effect.gen(function* () {
           const normalized = yield* normalizeEvents(
-            input.guardPendingUserInputCancellations === true
-              ? yield* guardUserInputCancellations(input.events)
+            input.guardPendingRequestCancellations === true
+              ? yield* guardRequestCancellations(input.events)
               : input.events,
+            input.updateDelegatedCompletionOnlyRunId,
           );
           const committed = yield* eventStore.append({
             ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
@@ -466,8 +545,8 @@ const baseLayer: Layer.Layer<
             }
 
             const normalized = yield* normalizeEvents(
-              input.guardPendingUserInputCancellations === true
-                ? yield* guardUserInputCancellations(input.events)
+              input.guardPendingRequestCancellations === true
+                ? yield* guardRequestCancellations(input.events)
                 : input.events,
             );
             const storedEvents = yield* eventStore.append({
@@ -530,8 +609,8 @@ const baseLayer: Layer.Layer<
           }
 
           const normalized = yield* normalizeEvents(
-            input.guardPendingUserInputCancellations === true
-              ? yield* guardUserInputCancellations(input.events)
+            input.guardPendingRequestCancellations === true
+              ? yield* guardRequestCancellations(input.events)
               : input.events,
           );
           const storedEvents = yield* eventStore.append({
@@ -636,12 +715,76 @@ const baseLayer: Layer.Layer<
             return { ...existing, committed: false as const, cancelledEffectIds: [] };
           }
 
-          const normalized = yield* normalizeEvents(input.events);
+          // Recheck in the write transaction. A merge-back needs a live source.
+          // Only a fork can reuse a deleted run that another live fork still shows.
+          if (input.commandType === "thread.fork" || input.commandType === "thread.merge_back") {
+            for (const event of input.events) {
+              let sourceId: ThreadId;
+              let forkRunId: RunId | undefined;
+              if (input.commandType === "thread.fork") {
+                if (event.type !== "thread.created" || event.payload.forkedFrom?.type !== "run")
+                  continue;
+                sourceId = event.payload.forkedFrom.threadId;
+                forkRunId = event.payload.forkedFrom.runId;
+              } else {
+                if (
+                  event.type !== "context-transfer.created" ||
+                  event.payload.type !== "merge_back"
+                )
+                  continue;
+                sourceId = event.payload.sourceThreadId;
+              }
+              const source = yield* sql`
+                SELECT 1 FROM orchestration_v2_projection_threads
+                WHERE thread_id = ${sourceId} AND deleted_at IS NULL
+              `;
+              if (
+                source.length === 0 &&
+                (forkRunId === undefined ||
+                  !(yield* projectionStore.isRunShownByLiveFork(sourceId, forkRunId)))
+              ) {
+                const receipt: CommandReceiptStore.CommandReceiptV2 = {
+                  commandId: input.commandId,
+                  threadId: input.threadId,
+                  commandType: input.commandType,
+                  acceptedAt: input.acceptedAt,
+                  resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
+                  status: "rejected",
+                  error:
+                    input.commandType === "thread.fork"
+                      ? "Cannot fork a missing or deleted thread."
+                      : "Cannot merge back from a missing or deleted thread.",
+                };
+                yield* commandReceipts.upsert(receipt);
+                return {
+                  receipt,
+                  storedEvents: [],
+                  committed: false as const,
+                  cancelledEffectIds: [],
+                };
+              }
+            }
+          }
+
+          const normalized = yield* normalizeEvents(
+            input.commandType === "thread.stop" || input.commandType === "run.interrupt"
+              ? yield* stopGoalWakes(input)
+              : input.events,
+            input.updateDelegatedCompletionOnlyRunId,
+          );
           const storedEvents = yield* eventStore.append({
             commandId: input.commandId,
             events: normalized,
           });
-          const sequence = storedEvents.at(-1)?.sequence;
+          // An idle parent can have running children. Commit its Stop effect and receipt
+          // together even if the parent itself had no state left to change.
+          const sequence =
+            storedEvents.at(-1)?.sequence ??
+            (input.effects.length === 0
+              ? undefined
+              : yield* eventStore.latestSequence(
+                  input.commandType === "thread.stop" ? undefined : { threadId: input.threadId },
+                ));
           if (sequence === undefined) {
             return yield* Effect.die(
               new Error(`Command ${input.commandId} produced no orchestration events.`),

@@ -336,6 +336,13 @@ it("routes only exact same-thread background items inherited from settled runs",
   );
   assert.isTrue(runningAccepted);
   assert.isFalse(
+    RunExecutionService.routeProviderEvent(
+      { ...inheritedRunning, sessionScoped: true },
+      identity,
+      initial,
+    )[0],
+  );
+  assert.isFalse(
     RunExecutionService.routeProviderEvent(unrelatedRunItem, identity, afterRunning)[0],
   );
   assert.isFalse(
@@ -1362,6 +1369,18 @@ it.effect("keeps ingesting owned child events after the root turn terminalizes",
     );
     assert.isTrue(Option.isSome(observed), "child message was not ingested after root terminal");
     assert.deepEqual(yield* Ref.get(order), ["root-finalized", "child-message"]);
+  }),
+);
+
+it.effect("records an unresolved blocked action from the completed provider turn", () =>
+  Effect.gen(function* () {
+    const observed = yield* runBackgroundItemScenario("blocked-action", (ids) => {
+      const terminal = rootTerminalEvent(ids, "completed");
+      if (terminal.type !== "turn.terminal" || terminal.status !== "completed")
+        return assert.fail("Expected a completed turn");
+      return [{ ...terminal, permissionDenied: true }];
+    });
+    assert.deepEqual(observed, ["root-finalized", "permission-denied"]);
   }),
 );
 
@@ -4094,6 +4113,16 @@ function runBackgroundItemScenario(
                   )
                 ) {
                   yield* Ref.update(observed, (current) => [...current, "root-finalized"]);
+                  if (
+                    input.events.some(
+                      (event) =>
+                        event.type === "run.updated" &&
+                        event.runId === ids.runId &&
+                        event.payload.permissionDenied === true,
+                    )
+                  ) {
+                    yield* Ref.update(observed, (current) => [...current, "permission-denied"]);
+                  }
                 }
                 return [];
               }),

@@ -94,7 +94,7 @@ import * as ApplicationEvents from "./orchestration-v2/Services/OrchestrationEve
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
-import { makeRoutesLayer } from "./server.ts";
+import { HTTP_ROUTER_CONFIG, makeRoutesLayer } from "./server.ts";
 import { resolveAvailableEditorsForConfig } from "./ws.ts";
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
@@ -508,6 +508,7 @@ const buildAppUnderTest = (options?: {
       ),
     );
     const servedRoutesLayer = HttpRouter.serve(makeRoutesLayer, {
+      routerConfig: HTTP_ROUTER_CONFIG,
       disableListenLog: true,
       disableLogger: true,
     }).pipe(
@@ -1615,6 +1616,46 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       assert.equal(response.headers.vary, "Accept-Encoding");
       assert.deepEqual(body, descriptor);
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect.each(["", "/bounded"])(
+    "serves escaped delegated thread IDs above the router default at /threads/:id%s",
+    (suffix) =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make(
+          "thread:delegated-task:command%3Amcp%3Aabfba0d2-b591-4b7e-aad1-e943d89811fa%3Adelegate-task%3Averify-input-0ae5edf4-2ea3-4ee3-ba7c-48de3ac92896",
+        );
+        yield* buildAppUnderTest({
+          layers: {
+            threads: {
+              getThreadSnapshotWindow: (requested) => {
+                assert.equal(requested, threadId);
+                return Effect.succeed({
+                  schemaVersion: 1,
+                  snapshotSequence: 1,
+                  projection: { ...v2Projection, thread: { ...v2Projection.thread, id: threadId } },
+                });
+              },
+            },
+          },
+        });
+        const response = yield* fetchEffect(
+          yield* getHttpServerUrl(
+            `/api/orchestration/threads/${encodeURIComponent(threadId)}${suffix}`,
+          ),
+          {
+            headers: {
+              authorization: `Bearer ${yield* getAuthenticatedBearerSessionToken()}`,
+              [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+            },
+          },
+        );
+        assert.equal(response.status, 200);
+        const body = yield* responseJsonEffect<{ projection: { thread: { id: ThreadId } } }>(
+          response,
+        );
+        assert.equal(body.projection.thread.id, threadId);
+      }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
   it.effect(

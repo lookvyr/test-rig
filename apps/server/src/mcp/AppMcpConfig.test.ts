@@ -101,15 +101,16 @@ describe("app-owned provider MCP configuration", () => {
     });
     try {
       const codex = codexThreadRuntimeParams({ threadId });
-      assert.deepEqual(codex.config.mcp_servers, {
-        ...codexAppMcpConfig(
-          appMcpProviderServers(McpProviderSession.readMcpProviderSession(threadId)!),
-        ),
-        test_rig: {
-          url: "http://localhost/mcp",
-          tool_timeout_sec: 65 * 60,
-          http_headers: { Authorization: "Bearer builtin" },
-        },
+      assert.isUndefined(codex.config.mcp_servers);
+      const appServers = codexAppMcpConfig(
+        appMcpProviderServers(McpProviderSession.readMcpProviderSession(threadId)!),
+      );
+      assert.deepEqual(codex.config["mcp_servers.tru-github"], appServers["tru-github"]);
+      assert.deepEqual(codex.config["mcp_servers.tru-local"], appServers["tru-local"]);
+      assert.deepEqual(codex.config["mcp_servers.test_rig"], {
+        url: "http://localhost/mcp",
+        tool_timeout_sec: 65 * 60,
+        http_headers: { Authorization: "Bearer builtin" },
       });
       assert.notInclude(JSON.stringify(codex.config), "header-secret");
       assert.include(JSON.stringify(codex.config), "http://localhost/mcp/app/github");

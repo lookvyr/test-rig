@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Migrator from "effect/unstable/sql/Migrator";
-import { migrationEntries } from "./Migrations.ts";
+import { migrationEntries, type RunMigrationsOptions } from "./Migrations.ts";
 import prerequisites from "./Migrations/040_ForkV2Prerequisites.ts";
 import v2 from "./Migrations/041_OrchestrationV2.ts";
 import indexes from "./Migrations/042_V2ProjectionIndexes.ts";
@@ -18,30 +18,40 @@ import backgroundWorkIndexes from "./Migrations/053_BackgroundWorkIndexes.ts";
 import scheduledTaskDelivery from "./Migrations/054_ScheduledTaskDelivery.ts";
 import threadNotificationIndex from "./Migrations/055_ThreadNotificationIndex.ts";
 import projectOrganization from "./Migrations/056_ProjectOrganization.ts";
+import threadHistoryReads from "./Migrations/057_ThreadHistoryReads.ts";
+import pullRequestWatches from "./Migrations/058_PullRequestWatches.ts";
 // V1 retains its historical ledger. Only the snapshot-backed V2 layer runs these entries.
-export const runV2Migrations = Effect.fn("runV2Migrations")(function* () {
+const v2Entries = [
+  ...migrationEntries.map(([id, name, migration]) => [`${id}_${name}`, migration] as const),
+  ["40_ForkV2Prerequisites", prerequisites],
+  ["41_OrchestrationV2", v2],
+  ["42_V2ProjectionIndexes", indexes],
+  ["43_NightlyV2Dependencies", nightlyDependencies],
+  ["44_ThreadSnapshotWindowIndexes", threadSnapshotIndexes],
+  ["45_DropUnusedV1Projections", dropUnusedV1Projections],
+  ["46_ThreadMessageSearch", threadMessageSearch],
+  ["47_ActiveTurnItemIndexes", activeTurnItemIndexes],
+  ["48_ScheduledTaskFreshSession", scheduledTaskFreshSession],
+  ["49_ProjectAddedFolders", projectAddedFolders],
+  ["50_PendingSettleScripts", pendingSettleScripts],
+  ["51_ThreadGroupIndex", threadGroupIndex],
+  ["052_RunRestartContinuationIndex", runRestartContinuationIndex],
+  ["053_BackgroundWorkIndexes", backgroundWorkIndexes],
+  ["054_ScheduledTaskDelivery", scheduledTaskDelivery],
+  ["055_ThreadNotificationIndex", threadNotificationIndex],
+  ["056_ProjectOrganization", projectOrganization],
+  ["057_ThreadHistoryReads", threadHistoryReads],
+  ["058_PullRequestWatches", pullRequestWatches],
+] as const;
+
+export const runV2Migrations = Effect.fn("runV2Migrations")(function* ({
+  toMigrationInclusive,
+}: RunMigrationsOptions = {}) {
+  const entries = v2Entries.filter(
+    ([key]) =>
+      toMigrationInclusive === undefined || Number.parseInt(key, 10) <= toMigrationInclusive,
+  );
   return yield* Migrator.make({})({
-    loader: Migrator.fromRecord(
-      Object.fromEntries([
-        ...migrationEntries.map(([id, name, migration]) => [`${id}_${name}`, migration]),
-        ["40_ForkV2Prerequisites", prerequisites],
-        ["41_OrchestrationV2", v2],
-        ["42_V2ProjectionIndexes", indexes],
-        ["43_NightlyV2Dependencies", nightlyDependencies],
-        ["44_ThreadSnapshotWindowIndexes", threadSnapshotIndexes],
-        ["45_DropUnusedV1Projections", dropUnusedV1Projections],
-        ["46_ThreadMessageSearch", threadMessageSearch],
-        ["47_ActiveTurnItemIndexes", activeTurnItemIndexes],
-        ["48_ScheduledTaskFreshSession", scheduledTaskFreshSession],
-        ["49_ProjectAddedFolders", projectAddedFolders],
-        ["50_PendingSettleScripts", pendingSettleScripts],
-        ["51_ThreadGroupIndex", threadGroupIndex],
-        ["052_RunRestartContinuationIndex", runRestartContinuationIndex],
-        ["053_BackgroundWorkIndexes", backgroundWorkIndexes],
-        ["054_ScheduledTaskDelivery", scheduledTaskDelivery],
-        ["055_ThreadNotificationIndex", threadNotificationIndex],
-        ["056_ProjectOrganization", projectOrganization],
-      ]),
-    ),
+    loader: Migrator.fromRecord(Object.fromEntries(entries)),
   });
 });

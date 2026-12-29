@@ -8,6 +8,7 @@ import type {
   OrchestrationV2CreationSource,
   OrchestrationV2ProviderRef,
   OrchestrationV2Run,
+  OrchestrationV2Subagent,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
   ProviderInstanceId,
@@ -17,6 +18,7 @@ import type {
   TurnItemId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
 import { deriveRunSignalTurnItem } from "./IdAllocator.ts";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { latestProviderTurnForAttempt, isOrchestrationV2WorkActive } from "@t3tools/contracts";
@@ -95,6 +97,7 @@ export function makeSubagentChildThread(input: {
     settledAt: null,
     snoozedUntil: null,
     snoozedAt: null,
+    lastResultAt: null,
     lastVisitedAt: null,
     deletedAt: null,
   };
@@ -222,7 +225,12 @@ export function subagentStopNotice(
       OrchestrationV2TurnItem,
       { readonly type: "system_notice" | "run_interrupt_result" }
     > =>
-      ids.has(item.id) &&
+      (ids.has(item.id) ||
+        // The adapter raises a blocked call's notice to a warning when the run ends on it.
+        (run.permissionDenied === true &&
+          item.runId === run.id &&
+          item.type === "system_notice" &&
+          item.level === "warning")) &&
       item.status !== "cancelled" &&
       (item.type === "system_notice" || item.type === "run_interrupt_result"),
   );
@@ -475,6 +483,41 @@ export function delegatedTaskProgress(
   };
 }
 
+/**
+ * A follow-up another agent's message started on a finished child. The parent tracks it and can
+ * read it, but its result wakes the parent only after the parent opts into wakes. It has no wake
+ * policy: restart recovery turns "settled_only", a blocking wait, into a wake.
+ */
+export function isQuietFollowup(
+  task: Pick<OrchestrationV2Subagent, "id" | "completionWake">,
+  child: Pick<OrchestrationV2AppThread, "forkedFrom">,
+): boolean {
+  return (
+    task.completionWake === undefined &&
+    child.forkedFrom?.type === "node" &&
+    task.id !== child.forkedFrom.nodeId
+  );
+}
+
+/** The parent or the user also wrote into a follow-up's runs, so the parent is owed its result. */
+export function parentJoinedFollowup(
+  messages: ReadonlyArray<
+    Pick<
+      OrchestrationV2ConversationMessage,
+      "role" | "createdBy" | "senderThreadId" | "notification" | "delegatedCompletion"
+    >
+  >,
+  parentThreadId: OrchestrationV2AppThread["id"],
+): boolean {
+  return messages.some(
+    (message) =>
+      message.role === "user" &&
+      message.notification === undefined &&
+      message.delegatedCompletion === undefined &&
+      (message.createdBy === "user" || message.senderThreadId === parentThreadId),
+  );
+}
+
 /** A follow-up task's runs: those tagged with it, and the untagged wakes for subagents they started. */
 export function delegatedTaskRuns(
   projection: {
@@ -512,15 +555,16 @@ export function delegatedTaskRuns(
 /** A follow-up task's latest run, passing over queued work it no longer waits on, as the original task does. */
 export function delegatedTaskResultRun(
   runs: ReadonlyArray<OrchestrationV2Run>,
+  messages: ReadonlyArray<Pick<OrchestrationV2ConversationMessage, "id" | "runId">>,
 ): OrchestrationV2Run | undefined {
+  const answerRunIds = new Set(
+    messages.flatMap((message) => (message.id.startsWith("async-answer:") ? [message.runId] : [])),
+  );
   const taskRuns = runs.toSorted((a, b) => b.ordinal - a.ordinal);
   const awaited = taskRuns.filter(
     (run) =>
-      !(
-        run.status === "cancelled" &&
-        run.startedAt === null &&
-        run.restartContinuationOfRunId === undefined
-      ) && !(run.status === "queued" && run.queueHeld === true),
+      !cancelledBeforeStart(run) &&
+      !(run.status === "queued" && run.queueHeld === true && !answerRunIds.has(run.id)),
   );
   // Executing work reports the task's state; a reordered queue can finish a newer run before an older one.
   const executing = awaited.find((run) =>

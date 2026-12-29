@@ -24,9 +24,36 @@ conversations. A busy parent receives child questions during its turn when its
 provider supports steering without interrupting tools; otherwise the notice waits
 for the next turn.
 
+When a child needs a secret, a sign-in, or an answer the parent couldn’t
+provide, choose **Open thread** above the parent’s composer to go to that
+child. Only you can answer a question marked for you, including one that asks
+for a secret. When another thread answers, select **Answered by** in the
+question’s history to open that thread.
+
 Answering or dismissing a question cancels a parent notification that has not
 started yet. Canceling or interrupting a delegated task dismisses its unanswered
 async questions, so answering an old question cannot restart canceled work.
+
+After a restart, an ordinary question can outlive the provider session that
+asked it. Your answer then starts a new turn in the same conversation.
+If the session handling a secret or an approval is gone, the agent needs to
+ask again. Never put a secret in a chat reply. Stopping a child dismisses its
+pending approvals.
+
+## When Auto blocks a child
+
+If an approval is waiting, review it above the parent’s composer. Approving
+that request leaves the child in Auto. A decision already made by Auto can
+instead appear as a blocked action in the child’s conversation. Claude marks
+an unresolved block **Needs you**. For Codex, check the explanation on the
+command or the interrupted turn.
+
+If the provider stops the turn after repeated denials, open the child in
+**Agents** and send a follow-up with instructions for how to proceed. You can
+stay in Auto or select the model name, open **Permissions** and choose
+**Full access** before sending. The child keeps its conversation. A denial
+doesn’t restart the turn or change permissions by itself. Built-in GitHub
+and Jira actions that need confirmation still ask in Full access.
 
 ## Workspace
 
@@ -44,8 +71,10 @@ a Git commit cannot create an isolated child.
 Stopping preparation closes its setup terminal and removes the newly created
 checkout. Once the child has started, Stop preserves its worktree and edits.
 Failed setup preserves the bound checkout for inspection. If cleanup fails, its
-path stays attached so you can find it. Repeating an accepted delegation request
-returns the same task; a new attempt after failure creates a new delegated task.
+path stays attached so you can find it. Retrying an accepted request with the
+same `clientRequestId` returns the original task even if the provider no longer
+lists its model. To start a new attempt after failure, use a fresh key and an
+available model.
 A child whose preparation failed or was stopped cannot resume through an ordinary
 follow-up, which could otherwise bypass setup or use the shared checkout.
 
@@ -57,15 +86,18 @@ you ask for an independent conversation.
 App-owned delegated agents start with the task prompt supplied by the parent.
 Parent conversation history and attachments are not copied automatically, and
 there is no include-history toggle. Ask the parent to include the relevant
-requirements, findings, and file locations in that brief.
+requirements, findings, and file locations in that brief. A leading slash
+command stays at the start of the prompt even when the parent assigns a role.
 
 This controls the child's initial context, not which conversations it can read.
 Existing project conversation access still applies. Context attached to the
 parent from another project is not automatically granted to the child.
 
-The child starts with the parent's provider and model unless another supported
-choice is requested. Permission and interaction modes inherit; a delegated
-agent cannot request broader permissions than its parent.
+The child normally inherits the parent's provider, model, permissions, and
+interaction mode. You can ask a parent in Auto to start a child with Full access
+or a parent with Full access to start a child in Auto. Test Rig never switches
+an inherited Auto request to Full access automatically. Provider restrictions
+and Plan mode still apply.
 
 App-owned children start at normal speed, even when the parent uses Fast mode.
 Fast mode or another service tier must be explicitly requested for that child.
@@ -162,6 +194,7 @@ starts gradually restore capacity. You can still stop queued work.
 Stopping the parent stops its app-owned delegated children and their delegated
 children recursively. It also ends those conversations' pull request watches
 and prevents pending delegated results from automatically waking them again.
+If a Codex goal was waiting for a result, Stop keeps it from resuming on its own.
 Independent historical forks are not part of this cancellation tree.
 
 To stop one child, use its Stop button in the Agents tab's Lineage list, open

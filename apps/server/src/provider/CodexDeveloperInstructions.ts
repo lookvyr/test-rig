@@ -1,6 +1,6 @@
 import type { ProviderInteractionMode } from "@t3tools/contracts";
 import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app-server/schema";
-import { buildRuntimeInstructions } from "./RuntimeInstructions.ts";
+import { buildRuntimeInstructions, type RuntimeToolScope } from "./RuntimeInstructions.ts";
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_SECTIONS,
@@ -197,6 +197,7 @@ Use the question tools exposed in this session for missing information or decisi
 </collaboration_mode>`;
 
 export interface CodexRuntimeInfo {
+  readonly tools?: RuntimeToolScope | undefined;
   readonly model: string;
   readonly reasoningEffort: string;
 }

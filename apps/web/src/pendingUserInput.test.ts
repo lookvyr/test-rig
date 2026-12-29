@@ -267,3 +267,24 @@ describe("native option values", () => {
     ).toBeNull();
   });
 });
+
+it("preserves editable initial text and enforces minimum selections and custom-answer rules", () => {
+  const seeded = { ...singleSelectQuestion, initialAnswer: "  review  " };
+  expect(derivePendingUserInputProgress([seeded], {}, 0).customAnswer).toBe("  review  ");
+  expect(resolvePendingUserInputAnswer(seeded, undefined)).toBe("  review  ");
+  expect(resolvePendingUserInputAnswer(seeded, { customAnswer: "" })).toBe("");
+  expect(
+    resolvePendingUserInputAnswer(
+      { ...seeded, allowCustomAnswer: false },
+      { customAnswer: "ignored" },
+    ),
+  ).toBeNull();
+  const required = { ...multiSelectQuestion, minSelections: 2, required: true };
+  expect(resolvePendingUserInputAnswer(required, { customAnswer: "ignored" })).toBeNull();
+  expect(
+    resolvePendingUserInputAnswer(required, { selectedOptionValues: ["Server", "Server"] }),
+  ).toBeNull();
+  expect(
+    resolvePendingUserInputAnswer(required, { selectedOptionValues: ["Server", "Web"] }),
+  ).toEqual(["Server", "Web"]);
+});

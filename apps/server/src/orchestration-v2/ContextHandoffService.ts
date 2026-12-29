@@ -1,3 +1,4 @@
+import { visibleMessageItem } from "@t3tools/shared/toolOutput";
 import {
   OrchestrationV2ContextHandoff,
   type OrchestrationV2TurnItem,
@@ -140,17 +141,15 @@ type HandoffSource = Pick<
 
 export const readConversationForHandoff = Effect.fn("orchestrationV2.readConversationForHandoff")(
   function* (
-    store: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
+    store: Pick<ProjectionStoreV2Shape, "getHandoffItems">,
     source: HandoffSource,
     runs: ReadonlyArray<OrchestrationV2Run>,
     includeImported = false,
   ) {
-    const { turnItems } = yield* store.getThreadRecords(source.thread.id, ["turnItems"], {
-      turnItemRunIds: [
-        ...runs.map((run) => run.id),
-        ...(includeImported && source.thread.historyOrigin === "v1_import" ? [null] : []),
-      ],
-    });
+    const turnItems = yield* store.getHandoffItems(source.thread.id, [
+      ...runs.map((run) => run.id),
+      ...(includeImported && source.thread.historyOrigin === "v1_import" ? [null] : []),
+    ]);
     const conversation = conversationSinceBoundary({
       runs,
       turnItems,
@@ -177,7 +176,7 @@ export function visibleDeltaRunOrdinals(
 
 /** Portable forks and native fork recovery must copy exactly the same conversation window. */
 export const prepareForkHandoff = Effect.fn("orchestrationV2.prepareForkHandoff")(function* (
-  store: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
+  store: Pick<ProjectionStoreV2Shape, "getHandoffItems">,
   service: Pick<ContextHandoffServiceV2Shape, "prepareProviderHandoff">,
   input: {
     readonly source: HandoffSource;
@@ -208,7 +207,8 @@ export const prepareForkHandoff = Effect.fn("orchestrationV2.prepareForkHandoff"
   });
 });
 
-function summarizeDeltaItem(item: OrchestrationV2TurnItem): string | null {
+function summarizeDeltaItem(source: OrchestrationV2TurnItem): string | null {
+  const item = visibleMessageItem(source) ?? source;
   switch (item.type) {
     case "user_message":
       return `- User: ${compactText(item.text)}`;
@@ -284,7 +284,9 @@ export function makeSideChatContext(input: {
 }
 
 function makeLegacyImportSummary(items: ReadonlyArray<OrchestrationV2TurnItem>): string {
-  const sections = items.flatMap((item) => {
+  const sections = items.flatMap((source) => {
+    const item = visibleMessageItem(source);
+    if (item === undefined) return [];
     switch (item.type) {
       case "user_message":
         return [{ label: "User", body: item.text }];

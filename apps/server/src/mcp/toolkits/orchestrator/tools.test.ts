@@ -95,12 +95,17 @@ describe("orchestrator MCP tool guidance", () => {
     assert.include(ThreadUpdateTool.description ?? "", "Workspace and branch cannot change");
   });
 
-  it("annotates tools the way upstream does", () => {
+  it("pre-approves result reads and marks workflow cancellation as destructive", () => {
     const tools = OrchestratorToolkit.tools;
     assert.isTrue(Context.get(tools.t3_background_wait.annotations, Tool.Readonly));
     const meta = Context.getOption(tools.request_secret.annotations, Tool.Meta);
     assert.deepEqual(Option.getOrNull(meta), { "anthropic/alwaysLoad": true });
     assert.isTrue(Context.get(tools.t3_thread_read.annotations, Tool.Strict));
+    for (const tool of [tools.task_status, tools.t3_thread_read]) {
+      assert.isTrue(Context.get(tool.annotations, Tool.Readonly));
+      assert.isFalse(Context.get(tool.annotations, Tool.Destructive));
+      assert.isTrue(Context.get(tool.annotations, Tool.Idempotent));
+    }
     assert.property(tools, "t3_workflow_stop");
     assert.isTrue(Context.get(tools.t3_workflow_stop.annotations, Tool.Destructive));
   });

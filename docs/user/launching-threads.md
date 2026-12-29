@@ -42,6 +42,10 @@ a committed feature branch.
   another project, include `allProjects: true` or the destination `projectId`
   in the lookup. A missing result can mean the request is still in progress.
   Use a fresh key for different work.
+- `t3_thread_list` shows active conversations by default. Use `archived: true`
+  for archived conversations only, including when looking up a launch by key.
+  Use `excludeLocalSubagents: true` to hide child agents. Title searches ignore
+  case and Latin accents, so `cafe` matches `Café`.
 - `notifyOnCompletion` queues a status message after the first run and its
   delegated work finish. This is best effort for 24 hours. A restart may drop
   the notice, and stopping or archiving the caller can suppress it. The
@@ -53,6 +57,16 @@ a committed feature branch.
 - `t3_thread_send_attachments` can retry a send with its own `clientRequestId`.
   Keep the target, message, files and options unchanged. A changed request is
   rejected. The caller must own the uploads.
+
+For a follow-up, `t3_thread_send` normally starts an idle thread or steers a
+running turn when possible. Use `mode: "queue"` for later work. A queued message
+hasn't reached the running turn. If it needs that information now, the agent
+can ask `t3_queue` to promote the message to a steer. If the provider can't take
+it without interruption, it stays queued. A steer with `read: true` confirms
+the provider read the message. Use `t3_thread_wait` to check completion.
+
+Retry a lost send with its original key and text. Reusing that key with
+different text is rejected, even if you edited the queued message afterward.
 
 ## Worktrees
 

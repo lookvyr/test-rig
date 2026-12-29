@@ -69,7 +69,7 @@ it.effect(
             providerTurnId: null,
             nativeItemRef: null,
             parentItemId: null,
-            ordinal: index + 1,
+            ordinal: index * 2 + 1,
             status: "completed",
             title: null,
             startedAt: v2Now,
@@ -92,6 +92,21 @@ it.effect(
       assert.isFalse(
         recent.projection.visibleTurnItems.some((row) => row.sourceItemId === "item-0"),
       );
+      yield* store.apply({
+        id: EventId.make("reply"),
+        threadId: v2ThreadId,
+        type: "turn-item.updated",
+        occurredAt: v2Now,
+        payload: {
+          ...recent.projection.turnItems.find((item) => item.type === "user_message")!,
+          id: TurnItemId.make("item-reply"),
+          ordinal: 2,
+          type: "dynamic_tool",
+          toolName: "mcp__test_rig__send_to_user",
+          input: { text: "not part of the reply" },
+          output: { sentMessage: "Another needle", unrelated: "private" },
+        },
+      });
       const find = yield* makeThreadFind.pipe(
         Effect.provide(
           Layer.mock(ThreadManagementService)({
@@ -105,6 +120,9 @@ it.effect(
       );
       const first = yield* find.search({ threadId: v2ThreadId, query: "needle" });
       assert.equal(first.messages[0]?.sourceItemId, "item-0");
+      assert.equal(first.messages[1]?.id, "item-reply");
+      assert.equal(first.messages[1]?.role, "assistant");
+      assert.equal(first.messages[1]?.text, "Another needle");
       assert.isTrue(first.truncated);
       assert.isNotNull(first.nextCursor);
       const second = yield* find.search({
@@ -133,6 +151,15 @@ it.effect(
       });
       const inherited = yield* find.search({ threadId: childId, query: "needle" });
       assert.equal(inherited.messages[0]?.sourceThreadId, v2ThreadId);
+      assert.equal(inherited.messages[1]?.sourceThreadId, v2ThreadId);
+      const replyContext = yield* find.getContext({
+        threadId: childId,
+        sourceThreadId: v2ThreadId,
+        sourceItemId: TurnItemId.make("item-reply"),
+      });
+      assert.isTrue(
+        replyContext.projection.visibleTurnItems.some((row) => row.sourceItemId === "item-reply"),
+      );
       const context = yield* find.getContext({
         threadId: childId,
         sourceThreadId: v2ThreadId,

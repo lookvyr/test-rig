@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
-import { projectForPullRequest } from "./threadPullRequests";
+import { canStartThreadPullRequestWatch, projectForPullRequest } from "./threadPullRequests";
 
 const environmentId = EnvironmentId.make("local");
 function project(name: string, origin?: string): EnvironmentProject {
@@ -37,5 +37,31 @@ describe("projectForPullRequest", () => {
       fork,
     );
     expect(projectForPullRequest([upstream], EnvironmentId.make("remote"), key)).toBeUndefined();
+  });
+});
+
+describe("canStartThreadPullRequestWatch", () => {
+  const id = ThreadId.make("parent");
+  const thread = {
+    archivedAt: null,
+    settledAt: null,
+    settledOverride: null,
+    lineage: { rootThreadId: id, parentThreadId: null, relationshipToParent: null },
+  };
+  it("offers new watches only to eligible threads", () => {
+    expect(canStartThreadPullRequestWatch(thread)).toBe(true);
+    expect(canStartThreadPullRequestWatch({ ...thread, archivedAt: "2026-12-01T10:00:00Z" })).toBe(
+      false,
+    );
+    expect(canStartThreadPullRequestWatch({ ...thread, settledAt: "2026-12-01T10:00:00Z" })).toBe(
+      false,
+    );
+    expect(canStartThreadPullRequestWatch({ ...thread, settledOverride: "settled" })).toBe(false);
+    expect(
+      canStartThreadPullRequestWatch({
+        ...thread,
+        lineage: { rootThreadId: id, parentThreadId: id, relationshipToParent: "subagent" },
+      }),
+    ).toBe(false);
   });
 });

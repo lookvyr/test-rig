@@ -62,6 +62,8 @@ interface DispatchLimit extends Actor, Modes {
   readonly refused?: Ref.Ref<DispatchModeRefusal | undefined>;
   /** A self-stop terminates its own caller before it walks the rest of the tree. */
   readonly continuingSelfStop?: boolean;
+  /** A watch registration can be waiting on its host while Stop replaces the caller's run. */
+  readonly expectedCallerRunId?: OrchestrationV2ThreadShell["activeRunId"];
 }
 
 /** Only agent-initiated writes carry a limit. User Stop and server reactions are independent. */
@@ -74,7 +76,7 @@ export const DispatchModeLimit = Context.Reference<DispatchLimit | undefined>(
 export const provideDispatchModeLimit = (
   actor: Actor,
   caller: Modes,
-  options?: Pick<DispatchLimit, "refused" | "continuingSelfStop">,
+  options?: Pick<DispatchLimit, "refused" | "continuingSelfStop" | "expectedCallerRunId">,
 ) =>
   Effect.provideService(DispatchModeLimit, {
     threadId: actor.threadId,
@@ -115,6 +117,8 @@ export const checkDispatchModeLimit = <E>(
       caller.deletedAt !== null ||
       caller.archivedAt !== null ||
       caller.providerInstanceId !== limit.providerInstanceId ||
+      (limit.expectedCallerRunId !== undefined &&
+        caller.activeRunId !== limit.expectedCallerRunId) ||
       (!completing && !isLiveCallerShell(caller, limit.providerInstanceId))
     ) {
       return yield* refuse(limit.threadId, "inactive");

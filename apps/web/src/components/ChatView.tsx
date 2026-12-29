@@ -198,7 +198,10 @@ import { ThreadRelationshipsPanel } from "./chat/ThreadRelationshipsControl";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { deriveProviderInstanceEntries, shouldShowInstanceBadge } from "../providerInstances";
 import { isProviderNativeSubagentThread } from "@t3tools/contracts";
-import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/threadRequests";
+import {
+  derivePendingThreadRequests,
+  questionAnswerModel,
+} from "@t3tools/client-runtime/state/threadRequests";
 import {
   deriveThreadActivityRun,
   deriveThreadRuntime,
@@ -376,7 +379,7 @@ import {
 } from "./ChatView.logic";
 import type { ThreadSyncPhase } from "../threadSync";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
-import { useComposerHandleContext } from "../composerHandleContext";
+import { type ComposerHandleRef, useComposerHandleContext } from "../composerHandleContext";
 import { sanitizeThreadErrorMessage } from "~/rpc/transportError";
 import { RightPanelSheet } from "./RightPanelSheet";
 import { previewEnvironment } from "../state/preview";
@@ -544,6 +547,11 @@ function shouldTypeToFocusComposer(event: KeyboardEvent): boolean {
   if (document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR)) return false;
 
   return true;
+}
+
+// Read the selection at send time, including edits made while a question was pending.
+function selectedComposerModel(ref: ComposerHandleRef) {
+  return ref.current?.getSendContext().selectedModelSelection;
 }
 
 const SCRIPT_TERMINAL_COLS = 120;
@@ -3589,7 +3597,7 @@ function ChatViewContent(props: ChatViewProps) {
       // A side chat starts with the model, reasoning level and permissions the parent's composer
       // shows. Plan mode is the parent's task, so the side chat starts in default mode.
       const drafts = useComposerDraftStore.getState();
-      const modelSelection = composerRef.current?.getSendContext().selectedModelSelection;
+      const modelSelection = selectedComposerModel(composerRef);
       if (modelSelection) drafts.setModelSelection(sideRef, modelSelection);
       drafts.setRuntimeMode(sideRef, runtimeMode);
       drafts.setInteractionMode(sideRef, "default");
@@ -5958,6 +5966,11 @@ function ChatViewContent(props: ChatViewProps) {
           threadId: activeThreadId,
           requestId,
           answers,
+          ...questionAnswerModel(
+            request,
+            threadProjection?.thread.modelSelection,
+            selectedComposerModel(composerRef),
+          ),
         },
       });
       if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -5978,6 +5991,8 @@ function ChatViewContent(props: ChatViewProps) {
       setThreadError,
       routeThreadRef,
       allPendingUserInputs,
+      composerRef,
+      threadProjection?.thread.modelSelection,
     ],
   );
 
@@ -6981,7 +6996,10 @@ function ChatViewContent(props: ChatViewProps) {
                           </button>
                         </div>
                       )}
-                      <ChildThreadApprovals threadRef={activeThreadRef} />
+                      <ChildThreadApprovals
+                        threadRef={activeThreadRef}
+                        onOpenThread={onOpenRelatedThread}
+                      />
                       <div
                         className="relative"
                         style={

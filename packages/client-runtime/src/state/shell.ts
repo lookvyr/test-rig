@@ -27,7 +27,12 @@ import { runCachePersistence } from "./cachePersistence.ts";
 import { subscribeDynamic } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import * as ShellSnapshotLoader from "./shellSnapshotHttp.ts";
-import { applyShellStreamEvent, mergeShellSnapshotProjects } from "./shellReducer.ts";
+import {
+  applyShellStreamEvent,
+  mergeShellSnapshotProjects,
+  priorShellThread,
+  sameThreadLineage,
+} from "./shellReducer.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 
@@ -38,9 +43,8 @@ export interface EnvironmentShellState {
   readonly status: EnvironmentShellStatus;
   readonly error: Option.Option<string>;
   /**
-   * Changes with each authoritative snapshot (not enrichment refreshes); 0 until the first one.
-   * Thread families read for an older generation may miss changes from before the latest snapshot,
-   * so they are read again.
+   * Changes with each authoritative snapshot and ownership change. A previous family
+   * read can still contain omitted descendants that now belong to another root.
    */
   readonly generation: number;
   /** Sequences of the thread removals applied since the latest authoritative snapshot. */
@@ -198,6 +202,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       }
       const authoritative =
         item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots === undefined;
+      let lineageChanged = false;
       const nextSnapshot =
         item.kind === "snapshot"
           ? mergeShellSnapshotProjects(
@@ -211,10 +216,15 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
             )
           : Option.match(next.snapshot, {
               onNone: () => null,
-              onSome: (snapshot) =>
-                item.sequence > snapshot.snapshotSequence
-                  ? applyShellStreamEvent(snapshot, item)
-                  : snapshot,
+              onSome: (snapshot) => {
+                if (item.sequence <= snapshot.snapshotSequence) return snapshot;
+                const previous = priorShellThread(snapshot, item);
+                lineageChanged =
+                  previous !== null &&
+                  item.kind === "thread.updated" &&
+                  !sameThreadLineage(previous.lineage, item.thread.lineage);
+                return applyShellStreamEvent(snapshot, item, previous);
+              },
             });
       if (nextSnapshot === null) continue;
       receivedSnapshot ||= item.kind === "snapshot";
@@ -227,7 +237,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         snapshot: Option.some(nextSnapshot),
         status: waiting ? "synchronizing" : "live",
         error: Option.none(),
-        generation: authoritative ? ++lastShellGeneration : next.generation,
+        generation: authoritative || lineageChanged ? ++lastShellGeneration : next.generation,
         removedAt: authoritative
           ? EMPTY_REMOVALS
           : removal === null

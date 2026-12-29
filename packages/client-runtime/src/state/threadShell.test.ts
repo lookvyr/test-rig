@@ -11,11 +11,36 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { Atom, AtomRegistry } from "effect/unstable/reactivity";
 import { PrimaryConnectionTarget } from "../connection/model.ts";
-import { createEnvironmentThreadShellAtoms } from "./threadShell.ts";
+import {
+  createEnvironmentThreadShellAtoms,
+  pendingSubagentRequestsByThread,
+} from "./threadShell.ts";
 import { presentThreadShell } from "./models.ts";
+import { hasUnseenPermissionDenial } from "./threadSettled.ts";
 import { v2Now, v2ThreadShell, v2ShellSnapshot } from "./orchestrationV2TestFixtures.ts";
 
 describe("quiet thread shell subscriptions", () => {
+  it("keeps a blocked finish visible over background work until the user opens it", () => {
+    const shell = {
+      ...v2ThreadShell,
+      status: "completed" as const,
+      latestRunId: RunId.make("denied-run"),
+      latestRunCompletedAt: v2Now,
+      latestRunPermissionDenied: true,
+      pendingBackgroundTasks: [{ taskId: "build", kind: "subagent" as const }],
+    };
+    const denied = presentThreadShell(EnvironmentId.make("environment"), shell);
+    expect(denied.runtime?.status).toBe("completed");
+    expect(hasUnseenPermissionDenial({ ...denied, lastVisitedAt: null })).toBe(true);
+    expect(hasUnseenPermissionDenial({ ...denied, lastVisitedAt: "2026-06-19T23:59:59Z" })).toBe(
+      true,
+    );
+    expect(hasUnseenPermissionDenial({ ...denied, lastVisitedAt: DateTime.formatIso(v2Now) })).toBe(
+      false,
+    );
+    expect(hasUnseenPermissionDenial({ ...denied, source: {} })).toBe(false);
+  });
+
   it("holds the list through opens and streaming while search, visits and order stay current", () => {
     const environmentId = EnvironmentId.make("environment");
     const target = new PrimaryConnectionTarget({
@@ -108,6 +133,21 @@ describe("quiet thread shell subscriptions", () => {
       expect(read()[1]?.hasPendingApprovals).toBe(true);
       set(tick);
       expect(read().map((thread) => thread.id)).toEqual([tick.id]);
+      const navigation = () => registry.get(atoms.navigationThreadShellsAtom).map((row) => row.id);
+      const child = {
+        ...tick,
+        lineage: {
+          rootThreadId: idle.id,
+          parentThreadId: idle.id,
+          relationshipToParent: "subagent" as const,
+        },
+      };
+      set(idle, child);
+      expect(navigation()).toEqual([idle.id]);
+      set(idle, tick);
+      expect(navigation()).toEqual([idle.id, tick.id]);
+      set({ ...idle, deletedAt: v2Now }, { ...tick, archivedAt: v2Now });
+      expect(navigation()).toEqual([]);
     } finally {
       for (const unmount of release) unmount();
       registry.dispose();
@@ -199,6 +239,7 @@ it("finds pending approvals in nested owned children, excluding independent fork
   const grandchild = {
     ...child,
     id: ThreadId.make("grandchild"),
+    status: "running" as const,
     lineage: { ...child.lineage, parentThreadId: child.id },
     pendingRuntimeRequest: {
       id: RuntimeRequestId.make("approval"),
@@ -225,14 +266,15 @@ it("finds pending approvals in nested owned children, excluding independent fork
   });
   const registry = AtomRegistry.make();
   const atom = atoms.childThreadInputsAtom({ environmentId, threadId: parent.id });
-  const badge = atoms.sideChatInputAtom({ environmentId, threadId: parent.id });
+  const badge = atoms.quietThreadShellAtom({ environmentId, threadId: parent.id });
   expect(registry.get(atom).map((thread) => thread.id)).toEqual([grandchild.id]);
-  expect(registry.get(badge)).toBeNull();
+  expect(registry.get(badge)?.pendingSubagentRequest).toBe("approval");
   registry.set(snapshot, {
     ...v2ShellSnapshot,
     threads: [parent, child, { ...grandchild, pendingRuntimeRequest: null }, fork],
   });
   expect(registry.get(atom)).toEqual([]);
+  expect(registry.get(badge)?.pendingSubagentRequest).toBeNull();
   const sideChat = {
     ...fork,
     lineage: { ...fork.lineage, sideChat: true },
@@ -243,11 +285,11 @@ it("finds pending approvals in nested owned children, excluding independent fork
     pendingRuntimeRequest: { ...sideChat.pendingRuntimeRequest, kind: "user_input" as const },
   };
   registry.set(snapshot, { ...v2ShellSnapshot, threads: [parent, sideChat, question] });
-  expect(registry.get(badge)).toBe("approval");
+  expect(registry.get(badge)?.pendingSubagentRequest).toBe("approval");
   registry.set(snapshot, { ...v2ShellSnapshot, threads: [parent, question] });
-  expect(registry.get(badge)).toBe("input");
+  expect(registry.get(badge)?.pendingSubagentRequest).toBe("user_input");
   registry.set(snapshot, { ...v2ShellSnapshot, threads: [parent] });
-  expect(registry.get(badge)).toBeNull();
+  expect(registry.get(badge)?.pendingSubagentRequest).toBeNull();
   registry.dispose();
 });
 
@@ -267,4 +309,118 @@ it("surfaces a background sign-in as pending input until the agent clears the ma
   });
   expect(running.hasPendingUserInput).toBe(false);
   expect(running.pendingRuntimeRequestAt).toBeNull();
+});
+
+it("keeps asynchronous questions across completion and lets the parent answer first", () => {
+  const parent = {
+    ...v2ThreadShell,
+    latestRunRequestedAt: DateTime.subtract(v2Now, { seconds: 1 }),
+  };
+  const child = {
+    ...v2ThreadShell,
+    id: ThreadId.make("child"),
+    status: "completed" as const,
+    activityRunStatus: null,
+    lineage: {
+      ...parent.lineage,
+      parentThreadId: parent.id,
+      relationshipToParent: "subagent" as const,
+    },
+    pendingRuntimeRequest: {
+      id: RuntimeRequestId.make("input"),
+      kind: "user_input" as const,
+      createdAt: v2Now,
+      blocking: false,
+    },
+  };
+  const afterWake = { ...parent, status: "completed" as const, latestRunRequestedAt: v2Now };
+  const stopped = { ...parent, status: "interrupted" as const, latestRunCompletedAt: v2Now };
+  const live = { ...afterWake, activityRunStatus: "running" as const };
+  const requests = (
+    owner: OrchestrationV2ThreadShell,
+    worker: OrchestrationV2ThreadShell = child,
+  ) =>
+    pendingSubagentRequestsByThread([owner, worker])
+      .get(parent.id)
+      ?.map(({ id }) => id) ?? [];
+  expect(requests(parent)).toEqual([]);
+  expect(requests(live)).toEqual([]);
+  expect(requests({ ...afterWake, status: "queued" })).toEqual([]);
+  expect(requests(afterWake)).toEqual(["input"]);
+  expect(requests(stopped)).toEqual(["input"]);
+  expect(
+    requests(afterWake, {
+      ...child,
+      pendingRuntimeRequest: { ...child.pendingRuntimeRequest, blocking: true },
+    }),
+  ).toEqual([]);
+  expect(requests(afterWake, { ...child, creationSource: "provider" })).toEqual([]);
+  expect(requests(afterWake, { ...child, archivedAt: v2Now })).toEqual([]);
+  expect(requests(afterWake, { ...child, deletedAt: v2Now })).toEqual([]);
+});
+
+it("prioritizes approvals and human-only steps even while a parent is working", () => {
+  const parent = { ...v2ThreadShell, status: "running" as const };
+  const child = (id: string): OrchestrationV2ThreadShell => ({
+    ...parent,
+    id: ThreadId.make(id),
+    lineage: { ...parent.lineage, parentThreadId: parent.id, relationshipToParent: "subagent" },
+  });
+  const rows: OrchestrationV2ThreadShell[] = [
+    parent,
+    {
+      ...child("question"),
+      pendingRuntimeRequest: {
+        kind: "user_input",
+        createdAt: v2Now,
+        id: RuntimeRequestId.make("question"),
+      },
+    },
+    {
+      ...child("secret"),
+      pendingRuntimeRequest: {
+        kind: "user_input",
+        createdAt: v2Now,
+        id: RuntimeRequestId.make("secret"),
+        blocking: true,
+        userOnly: true,
+      },
+    },
+    {
+      ...child("sign-in"),
+      status: "completed",
+      pendingBackgroundTasks: [{ kind: "command", taskId: "login", needsUserAction: true }],
+    },
+    {
+      ...child("approval"),
+      status: "completed",
+      runningSubagentCount: 1,
+      pendingRuntimeRequest: {
+        kind: "command",
+        createdAt: v2Now,
+        id: RuntimeRequestId.make("approval"),
+      },
+    },
+  ];
+  expect(
+    pendingSubagentRequestsByThread(rows)
+      .get(parent.id)
+      ?.map(({ id }) => id),
+  ).toEqual(["approval", "secret", "login"]);
+});
+
+it("uses the foreground count when supplied and falls back to older task rosters", () => {
+  const environment = EnvironmentId.make("local");
+  const old = {
+    ...v2ThreadShell,
+    pendingBackgroundTasks: [{ taskId: "review", kind: "subagent" as const }],
+  };
+  expect(presentThreadShell(environment, old).runningSubagentCount).toBe(1);
+  expect(
+    presentThreadShell(environment, { ...old, runningSubagentCount: 0 }).runningSubagentCount,
+  ).toBe(0);
+  expect(
+    presentThreadShell(environment, { ...v2ThreadShell, runningSubagentCount: 2 })
+      .runningSubagentCount,
+  ).toBe(2);
 });

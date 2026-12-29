@@ -5,6 +5,8 @@ import * as NodeCrypto from "node:crypto";
 let buffer = Buffer.alloc(0);
 let sessionId;
 let servers;
+let systemMessage;
+let sessionTrust;
 let shellRunning = false;
 let deferRoster = false;
 function send(message) {
@@ -94,6 +96,14 @@ function receive({ id, method, params = {}, result }) {
       if (!params.github?.fetchManagedSettings) throw Error("Missing managed settings");
       sessionId = params.sessionId;
       servers = params.mcp?.servers;
+      systemMessage = params.systemMessage?.content;
+      sessionTrust = {
+        method,
+        workspace: params.filesystem?.trustWorkingDirectory ?? null,
+        hooks: params.hooks?.enableRepositoryHooks,
+        lsp: !params.tools?.excludedTools?.includes("lsp"),
+        ownsPrWait: systemMessage?.includes("watch_pull_request") ?? false,
+      };
       return reply({ sessionId });
     case "sessions.checkInUse":
       return reply({ inUse: params.sessionIds.filter((id) => id === "busy-parent") });
@@ -171,6 +181,8 @@ function receive({ id, method, params = {}, result }) {
       emit("user.message", { content: params.prompt, clientTurnId: params.clientTurnId });
       emit("assistant.turn_start", { turnId: "0" });
       if (params.prompt === "hold") return;
+      if (params.prompt === "instructions") return finish(systemMessage ?? "");
+      if (params.prompt === "trust") return finish(JSON.stringify(sessionTrust));
       if (params.prompt === "mcp") return finish(JSON.stringify(servers ?? {}));
       if (params.prompt === "background" || params.prompt === "background-hold") {
         deferRoster = params.prompt === "background-hold";

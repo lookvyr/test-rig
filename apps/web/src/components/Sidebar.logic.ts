@@ -1,7 +1,12 @@
 import { sidebarOrder } from "./Sidebar.order";
-import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
+import {
+  resolveThreadWorkingStartedAt,
+  threadRuntimeIsActive,
+} from "@t3tools/client-runtime/state/models";
+import { hasUnseenPermissionDenial } from "@t3tools/client-runtime/state/thread-settled";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as React from "react";
+import * as DateTime from "effect/DateTime";
 import type { ContextMenuItem } from "@t3tools/contracts";
 import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/contracts/settings";
 import {
@@ -145,6 +150,7 @@ export interface ThreadStatusPill {
     | "Completed"
     | "Pending Approval"
     | "Awaiting Input"
+    | "Needs you"
     | "Plan Ready";
   colorClass: string;
   dotClass: string;
@@ -157,6 +163,7 @@ export interface ThreadStatusPill {
 const THREAD_STATUS_PRIORITY: Record<ThreadStatusPill["label"], number> = {
   "Pending Approval": 6,
   "Awaiting Input": 5,
+  "Needs you": 5,
   Working: 4,
   Connecting: 4,
   "Plan Ready": 3,
@@ -169,13 +176,20 @@ type ThreadStatusInput = Pick<
   | "hasActionableProposedPlan"
   | "hasPendingApprovals"
   | "hasPendingUserInput"
+  | "pendingSubagentRequest"
   | "interactionMode"
   | "latestRun"
   | "runtime"
   | "pendingBackgroundTasks"
   | "blockedOnThreadWait"
 > & {
-  lastVisitedAt?: string | undefined;
+  lastVisitedAt?: string | null | undefined;
+  source?: Partial<
+    Pick<
+      SidebarThreadSummary["source"],
+      "latestRunQuiet" | "lastResultAt" | "latestRunPermissionDenied" | "pendingRuntimeRequest"
+    >
+  >;
 };
 
 export interface ThreadJumpHintVisibilityController {
@@ -271,8 +285,15 @@ export function useThreadJumpHintVisibility(): {
 }
 
 export function hasUnseenCompletion(thread: ThreadStatusInput): boolean {
-  if (!thread.latestRun?.completedAt) return false;
-  const completedAt = Date.parse(thread.latestRun.completedAt);
+  if (thread.latestRun?.status === "interrupted" || thread.latestRun?.status === "cancelled") {
+    return false;
+  }
+  // Empty checks neither add a result nor clear an earlier unread one.
+  const completedAt = thread.source?.latestRunQuiet
+    ? thread.source.lastResultAt == null
+      ? NaN
+      : DateTime.toEpochMillis(thread.source.lastResultAt)
+    : Date.parse(thread.latestRun?.completedAt ?? "");
   if (Number.isNaN(completedAt)) return false;
   if (!thread.lastVisitedAt) return false;
 
@@ -445,29 +466,41 @@ export function resolveThreadRowClassName(input: {
 }
 
 // ── Sidebar v2 status model ─────────────────────────────────────────
-// Five visual states, three colors: color is reserved for "act now"
-// (approval), "in motion" (working), and "broken" (failed). Ready is the
-// unlabeled resting state — the agent stopped and is waiting on the user,
-// whether it finished, asked a question, or proposed a plan.
-// Unread completion is tracked separately: it describes whether a ready
-// thread needs attention, not what the thread is currently doing.
-export type SidebarV2Status = "approval" | "input" | "working" | "waiting" | "failed" | "ready";
+// Action asks the user to intervene without presenting a question or approval prompt.
+export type SidebarV2Status =
+  | "approval"
+  | "input"
+  | "action"
+  | "working"
+  | "waiting"
+  | "failed"
+  | "ready";
 
 type SidebarV2StatusInput = Pick<
   SidebarThreadSummary,
   | "hasPendingApprovals"
   | "hasPendingUserInput"
+  | "pendingSubagentRequest"
   | "runtime"
   | "pendingBackgroundTasks"
   | "blockedOnThreadWait"
->;
+> &
+  Partial<Pick<ThreadStatusInput, "latestRun" | "lastVisitedAt" | "source">>;
+
+function waitsOnlyOnUserAction(thread: SidebarV2StatusInput): boolean {
+  return (
+    thread.pendingSubagentRequest !== "user_input" &&
+    thread.source?.pendingRuntimeRequest?.kind !== "user_input" &&
+    thread.pendingBackgroundTasks?.some((task) => task.needsUserAction === true) === true
+  );
+}
 
 export function resolveSidebarV2Status(thread: SidebarV2StatusInput): SidebarV2Status {
-  if (thread.hasPendingApprovals) {
+  if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
     return "approval";
   }
-  if (thread.hasPendingUserInput) {
-    return "input";
+  if (thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input") {
+    return waitsOnlyOnUserAction(thread) ? "action" : "input";
   }
   // A turn blocked only on another thread is waiting on that thread, not working.
   if (thread.runtime?.status === "running" && thread.blockedOnThreadWait === true) {
@@ -480,6 +513,9 @@ export function resolveSidebarV2Status(thread: SidebarV2StatusInput): SidebarV2S
   // see the failure, not a stale Working (review finding).
   if (thread.runtime?.status === "failed") {
     return "failed";
+  }
+  if (thread.source?.latestRunPermissionDenied) {
+    return hasUnseenPermissionDenial(thread) ? "action" : "ready";
   }
   // Background work outlives the turn. Only work the agent waits on holds the
   // thread; a dev server it left running does not.
@@ -496,6 +532,8 @@ export function needsThreadAttention(thread: WorkingThreadInput): boolean {
   return (
     thread.hasPendingApprovals ||
     thread.hasPendingUserInput ||
+    thread.pendingSubagentRequest != null ||
+    hasUnseenPermissionDenial(thread) ||
     (thread.interactionMode === "plan" &&
       thread.hasActionableProposedPlan &&
       isLatestRunSettled(thread.latestRun, thread.runtime))
@@ -528,41 +566,13 @@ export function createInboxReturnTracker() {
   let lastWorkingKeys: ReadonlySet<string> = new Set();
   const returns = new Map<string, number>();
   return {
-    observe(
-      threads: ReadonlyArray<
-        WorkingThreadInput & InboxThreadInput & Pick<SidebarThreadSummary, "lineage">
-      > | null,
-      at = Date.now(),
-    ) {
+    observe(threads: ReadonlyArray<WorkingThreadInput & InboxThreadInput> | null, at = Date.now()) {
       const working = new Set<string>();
       const present = new Set<string>();
       for (const thread of threads ?? []) {
         const key = keyOf(thread);
         present.add(key);
         if (isSidebarThreadWorking(thread)) working.add(key);
-      }
-      // Child requests live on their own shells. Keep every delegated ancestor
-      // reachable while its descendant needs input; historical forks stay independent.
-      const byKey = new Map((threads ?? []).map((thread) => [keyOf(thread), thread]));
-      const attention = new Set<string>();
-      for (const thread of threads ?? []) {
-        if (!needsThreadAttention(thread)) continue;
-        let child = thread;
-        while (
-          child.lineage.relationshipToParent === "subagent" &&
-          child.lineage.parentThreadId !== null
-        ) {
-          const key = keyOf({
-            environmentId: child.environmentId,
-            id: child.lineage.parentThreadId,
-          });
-          if (attention.has(key)) break;
-          attention.add(key);
-          working.delete(key);
-          const parent = byKey.get(key);
-          if (parent === undefined) break;
-          child = parent;
-        }
       }
       for (const key of returns.keys()) {
         if (!present.has(key)) returns.delete(key);
@@ -672,18 +682,15 @@ export function sortSettledThreadsForSidebarV2<
   );
 }
 
-/** The timestamp a working thread's elapsed label counts from: the running
-    turn's start (request time until adoption), falling back to the session's
-    last transition when the turn projection lags behind. Malformed
-    timestamps fall through to the next candidate, not just missing ones. */
+/** A worker may still own activity after a newer run has already ended.
+ * Older shells without an activity clock fall back to the runtime transition. */
 export function resolveWorkingStartedAt(
   thread: Pick<SidebarThreadSummary, "latestRun" | "runtime">,
 ): string | null {
-  const turn = thread.latestRun;
-  if (turn && turn.completedAt === null) {
-    return firstValidTimestamp(turn.startedAt, turn.requestedAt, thread.runtime?.updatedAt);
-  }
-  return firstValidTimestamp(thread.runtime?.updatedAt);
+  const started = resolveThreadWorkingStartedAt(thread);
+  return thread.runtime?.activityStartedAt === undefined
+    ? (started ?? firstValidTimestamp(thread.runtime?.updatedAt))
+    : started;
 }
 
 export function formatWorkingDurationLabel(elapsedMs: number): string {
@@ -699,7 +706,7 @@ export function resolveThreadStatusPill(input: {
 }): ThreadStatusPill | null {
   const { thread } = input;
 
-  if (thread.hasPendingApprovals) {
+  if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
     return {
       label: "Pending Approval",
       colorClass: "text-amber-600 dark:text-amber-300/90",
@@ -708,13 +715,14 @@ export function resolveThreadStatusPill(input: {
     };
   }
 
-  if (thread.hasPendingUserInput) {
-    return {
-      label: "Awaiting Input",
-      colorClass: "text-indigo-600 dark:text-indigo-300/90",
-      dotClass: "bg-indigo-500 dark:bg-indigo-300/90",
-      pulse: false,
-    };
+  const needsYou: ThreadStatusPill = {
+    label: "Needs you",
+    colorClass: "text-indigo-600 dark:text-indigo-300/90",
+    dotClass: "bg-indigo-500 dark:bg-indigo-300/90",
+    pulse: false,
+  };
+  if (thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input") {
+    return waitsOnlyOnUserAction(thread) ? needsYou : { ...needsYou, label: "Awaiting Input" };
   }
 
   if (thread.runtime?.status === "running" && thread.blockedOnThreadWait !== true) {
@@ -734,6 +742,8 @@ export function resolveThreadStatusPill(input: {
       pulse: true,
     };
   }
+
+  if (hasUnseenPermissionDenial(thread)) return needsYou;
 
   // An actionable plan prompt outranks lingering background work: it needs
   // the user's decision, while liveness merely reports (review finding).

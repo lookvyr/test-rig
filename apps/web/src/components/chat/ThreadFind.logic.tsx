@@ -1,4 +1,5 @@
 import { isValidElement, type ReactNode } from "react";
+import { visibleMessageItem } from "@t3tools/shared/toolOutput";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { defaultUrlTransform } from "react-markdown";
@@ -173,8 +174,11 @@ export function mergeThreadFindMessages(
   const bySource = new Map(search.map((message) => [key(message), message]));
   const nextPosition = Math.max(-1, ...search.map((message) => message.position)) + 1;
   for (const row of live) {
-    const item = row.item;
-    if (item.type !== "user_message" && item.type !== "assistant_message") continue;
+    const item = visibleMessageItem(row.item);
+    if (item === undefined) {
+      if (row.item.type === "dynamic_tool") bySource.delete(key(row));
+      continue;
+    }
     const previous = bySource.get(key(row));
     bySource.set(key(row), {
       id: item.messageId,

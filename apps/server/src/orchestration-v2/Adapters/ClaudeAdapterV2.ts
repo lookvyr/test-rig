@@ -30,6 +30,7 @@ import {
   type ForkSessionOptions,
   type ForkSessionResult,
   getSubagentMessages,
+  type HookCallback,
   query,
   resolveSettings as resolveClaudeSettings,
   type Options as ClaudeQueryOptions,
@@ -42,6 +43,7 @@ import {
   type SDKAssistantMessage,
   type SDKAPIRetryMessage,
   type SDKMessage,
+  type SDKPermissionDeniedMessage,
   type SDKRateLimitInfo,
   type SDKResultMessage,
   type SDKUserMessage,
@@ -50,6 +52,7 @@ import type {
   AskUserQuestionInput,
   WebSearchOutput,
 } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
+import { SEND_TO_USER_TOOL_NAME } from "@t3tools/shared/toolOutput";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { parseCliArgs } from "@t3tools/shared/cliArgs";
 import { HostProcessEnvironment, HostProcessPlatform } from "@t3tools/shared/hostProcess";
@@ -150,8 +153,15 @@ import {
 } from "../../provider/Layers/claudeUsageLimits.ts";
 import type { ServerProviderShape } from "../../provider/Services/ServerProvider.ts";
 import { mergeProviderInstanceEnvironment } from "../../provider/ProviderInstanceEnvironment.ts";
-import { T3_CODE_ORCHESTRATION_INSTRUCTIONS } from "../../provider/T3OrchestrationInstructions.ts";
-import { buildRuntimeInstructions } from "../../provider/RuntimeInstructions.ts";
+import {
+  T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
+  T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+} from "../../provider/T3OrchestrationInstructions.ts";
+import {
+  buildRuntimeInstructions,
+  runtimeToolScope,
+  type RuntimeToolScope,
+} from "../../provider/RuntimeInstructions.ts";
 import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 import {
   appMcpProviderServers,
@@ -307,6 +317,7 @@ export const ClaudeProviderCapabilitiesV2 = {
     emitsToolOutput: true,
     supportsMcpTools: true,
     supportsDynamicToolCallbacks: true,
+    supportsBackgroundWait: true,
   },
   approvals: {
     supportsCommandApproval: true,
@@ -1007,13 +1018,11 @@ function parseClaudeInteger(text: string): number {
   return Number.parseInt(value, 10);
 }
 
-// Claude Code defers MCP tools behind ToolSearch, so the agent only finds
-// t3_background_wait when the system prompt says when to reach for it.
 const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
 
 ### Background work you wait on
 
-To wait for a background command or Monitor you started (tests, a build), call \`t3_background_wait\` with its task ID before you end your turn. If the task needs a person to continue, such as a sign-in, include \`needsUserAction: true\`. Do not mark work you leave running, or PRs. T3 MCP tools are deferred: load one with ToolSearch before you call it.
+To wait for a background command or Monitor you started (tests, a build), call \`t3_background_wait\` with \`taskIds: ["<taskId>"]\` before you end your turn. If the task needs a person to continue, such as a sign-in, include \`needsUserAction: true\`. Do not mark work you leave running, or PRs. Use ToolSearch for deferred tools when available.
 `;
 
 export function makeClaudeQueryOptions(input: {
@@ -1038,12 +1047,14 @@ export function makeClaudeQueryOptions(input: {
   readonly environment?: NodeJS.ProcessEnv;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
   readonly skillCatalogue?: string | undefined;
+  readonly toolScope?: RuntimeToolScope | undefined;
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
   readonly permissionMode?: PermissionMode;
   readonly canUseTool?: CanUseTool;
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
+  readonly onStop?: HookCallback;
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
 }): ClaudeAgentSdkQueryOptions {
@@ -1125,6 +1136,7 @@ export function makeClaudeQueryOptions(input: {
         ? {}
         : { settings: effectiveQuerySettings }),
     ...(input.onUserDialog === undefined ? {} : { onUserDialog: input.onUserDialog }),
+    ...(input.onStop === undefined ? {} : { hooks: { Stop: [{ hooks: [input.onStop] }] } }),
     ...(input.supportedDialogKinds === undefined
       ? {}
       : { supportedDialogKinds: input.supportedDialogKinds }),
@@ -1139,11 +1151,16 @@ export function makeClaudeQueryOptions(input: {
       append:
         buildRuntimeInstructions({
           harness: "Claude Code",
+          tools: input.mcpServers === undefined ? undefined : input.toolScope,
           runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
         }) +
         (input.mcpServers === undefined
           ? ""
-          : T3_CODE_ORCHESTRATION_INSTRUCTIONS + CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS) +
+          : T3_CODE_ORCHESTRATION_INSTRUCTIONS +
+            (input.toolScope?.browser ? T3_CODE_BROWSER_TOOL_INSTRUCTIONS : "") +
+            (input.toolScope?.backgroundWait === false
+              ? ""
+              : CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS)) +
         (input.skillCatalogue === undefined ? "" : `\n\n${input.skillCatalogue}`),
     },
     ...(Object.keys(extraArgs).length === 0 ? {} : { extraArgs }),
@@ -1256,6 +1273,7 @@ const CLAUDE_GOAL_ACTIVE = /^Goal active: ([\s\S]+?) \((?:not yet evaluated|(\d+
 function nextClaudeGoal(
   current: OrchestrationV2ProviderGoal | null,
   message: SDKMessage,
+  now: DateTime.Utc,
 ): OrchestrationV2ProviderGoal | null | undefined {
   if (message.type === "assistant") {
     if (message.parent_tool_use_id !== null || message.message.model !== "<synthetic>") {
@@ -1264,7 +1282,9 @@ function nextClaudeGoal(
     const text = textFromClaudeContent(message.message.content).trim();
     if (text.startsWith(CLAUDE_GOAL_SET_PREFIX)) {
       const objective = text.slice(CLAUDE_GOAL_SET_PREFIX.length).trim();
-      return objective.length === 0 ? undefined : { objective, status: "active", checks: 0 };
+      return objective.length === 0
+        ? undefined
+        : { objective, status: "active", startedAt: DateTime.formatIso(now), checks: 0 };
     }
     if (text.startsWith("Goal cleared: ") || text.startsWith("No goal set")) return null;
     const active = CLAUDE_GOAL_ACTIVE.exec(text);
@@ -1785,20 +1805,22 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
     readOnlyTools !== undefined && readOnlyPolicyAllowsGlobalReads(runtimePolicy)
       ? readOnlyTools
       : undefined;
-  // acceptEdits approves edits before the callback runs; everything else it
-  // leaves to the callback, which must ask rather than allow.
+  // Auto and acceptEdits already handled their approved operations. The SDK
+  // asks us only about the operations still waiting for a human decision.
   const installPermissionCallback =
-    runtimePolicy.approvalPolicy === undefined
+    permissionMode === "auto" ||
+    (runtimePolicy.approvalPolicy === undefined
       ? runtimePolicy.runtimeMode === "approval-required" ||
         runtimePolicy.runtimeMode === "auto-accept-edits"
-      : runtimePolicy.approvalPolicy !== "never";
+      : runtimePolicy.approvalPolicy !== "never");
 
   if (permissionMode === "plan") {
     return {
       permissionMode,
       ...(readOnlyTools === undefined ? {} : { tools: readOnlyTools }),
       ...(allowedTools === undefined ? {} : { allowedTools }),
-      installPermissionCallback,
+      // Claude also sends Plan-mode writes here in Auto and Full access.
+      installPermissionCallback: true,
     };
   }
 
@@ -1844,9 +1866,13 @@ export function claudeEffectiveQueryPolicyKey(
   },
   // Folders are fixed when a query starts, so a changed list needs a new one.
   workspace?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspace"],
+  toolScope?: RuntimeToolScope,
+  skillCatalogue?: string,
 ): string {
   return JSON.stringify({
     workspace,
+    toolScope,
+    skillCatalogue,
     runtimePolicy: claudeRuntimeQueryPolicyKey({
       ...queryPolicy,
       ...(mcpOverrides.allowedTools === undefined
@@ -2960,6 +2986,21 @@ function formatClaudeUsageLimitWait(waitMs: number): string {
   return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
 }
 
+// A result's permission_denials can also include the user's own decisions.
+// Only permission_denied events identify calls Claude Code blocked itself.
+function claudeBlockedCallNotice(message: SDKPermissionDeniedMessage, agent?: string): string {
+  const reason = (message.decision_reason?.trim() || message.message)
+    .slice(0, 400)
+    .replace(/[\uD800-\uDBFF]$/u, "");
+  return `Claude Code blocked ${message.tool_name}${agent === undefined ? "" : ` in ${agent}`}: ${reason}`;
+}
+
+function passClaudeBlockedCalls(turn: ActiveClaudeTurnContext, exceptBatch?: string) {
+  for (const call of turn.blockedToolCalls.values()) {
+    if (exceptBatch === undefined || call.batch !== exceptBatch) call.stands = false;
+  }
+}
+
 interface ActiveClaudeTurnContext {
   // Where Claude compacts on its own for this turn, from our setting or Claude's settings files.
   readonly autoCompactWindow: string;
@@ -2996,6 +3037,14 @@ interface ActiveClaudeTurnContext {
     >;
   };
   readonly toolCalls: Map<string, ActiveClaudeToolCall>;
+  // Parallel tools from the same assistant message were already dispatched
+  // when Claude learned about a block. Only a later batch can resolve it.
+  readonly unresolvedToolUseBatches: Map<string, string>;
+  readonly capturedPlanToolUseIds: Set<string>;
+  readonly blockedToolCalls: Map<
+    string,
+    { readonly nativeItemId: string; readonly batch: string | undefined; stands: boolean }
+  >;
   readonly ignoredTaskIds: Set<string>;
   readonly announcedUsageLimits: Set<string>;
   authenticationFailureMessage: string | undefined;
@@ -3257,6 +3306,9 @@ export function claudeUserInputQuestions(
           if (label.length === 0) return [];
           return [
             {
+              ...(typeof optionRecord.preview === "string"
+                ? { preview: optionRecord.preview }
+                : {}),
               label,
               description:
                 typeof optionRecord.description === "string" ? optionRecord.description.trim() : "",
@@ -3397,6 +3449,15 @@ function claudeTaskSteps(tasks: ClaudeTaskList): ReadonlyArray<OrchestrationV2Pl
 }
 
 const CLAUDE_TASK_TOOL_NAMES = new Set(["TaskCreate", "TaskUpdate", "TaskList"]);
+// Reporting or recording a block is not progress past it.
+const CLAUDE_BOOKKEEPING_TOOL_NAMES = new Set([
+  ...CLAUDE_TASK_TOOL_NAMES,
+  "TaskGet",
+  "TodoWrite",
+  "ToolSearch",
+  "SendUserMessage",
+  `mcp__test_rig__${SEND_TO_USER_TOOL_NAME}`,
+]);
 const decodeClaudeTaskFile = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
@@ -3885,7 +3946,12 @@ export function makeClaudeAdapterV2(
         const wakeBuffers = yield* Ref.make(
           new Map<
             string,
-            { readonly messages: ReadonlyArray<SDKMessage>; readonly detail: string | null }
+            {
+              readonly messages: ReadonlyArray<SDKMessage>;
+              /** A run may still be in the server queue when Claude finishes its turn. */
+              readonly offered?: symbol;
+              readonly discarding?: "unopened" | "opened";
+            }
           >(),
         );
         // Background work that ended and has not been named by a wake offer yet,
@@ -4046,7 +4112,6 @@ export function makeClaudeAdapterV2(
               return { kind: "command", label, outcome };
           }
         });
-        const requestedContinuations = yield* Ref.make(new Set<string>());
         // ExitPlanMode plans whose permission callback fired while the tool's
         // root frames were held for a prompt echo. Each projects when its
         // tool_use frame is handled, in whichever run that frame is routed
@@ -4260,7 +4325,7 @@ export function makeClaudeAdapterV2(
         // the owning provider thread even across intervening user turns.
         const owedSubagentWakes = Effect.fnUntraced(function* (nativeThreadId: string) {
           const tasks = new Map<string, OrchestrationV2PendingBackgroundTask>();
-          if ((yield* Ref.get(requestedContinuations)).has(nativeThreadId)) {
+          if ((yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.offered !== undefined) {
             const registered = yield* Ref.get(sessionSubagentsByTaskId);
             for (const entry of (yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages ?? []) {
               if (entry.type !== "system" || entry.subtype !== "task_notification") continue;
@@ -4327,7 +4392,7 @@ export function makeClaudeAdapterV2(
           ) {
             goalCheckedTurns.add(input.context.providerTurnId);
           }
-          const next = nextClaudeGoal(current, input.message);
+          const next = nextClaudeGoal(current, input.message, yield* DateTime.now);
           if (next === undefined || providerGoalsEqual(current, next)) return;
           goalsByNativeThread.set(input.nativeThreadId, next);
           const providerThread = (yield* Ref.get(lastProviderThreadByNativeThread)).get(
@@ -4466,14 +4531,6 @@ export function makeClaudeAdapterV2(
               updated.delete(nativeThreadId);
               return updated;
             });
-            yield* Ref.update(requestedContinuations, (current) => {
-              if (!current.has(nativeThreadId)) {
-                return current;
-              }
-              const updated = new Set(current);
-              updated.delete(nativeThreadId);
-              return updated;
-            });
           });
 
         // Process-scoped level: SDK emits nothing at CLI start, so both the
@@ -4587,6 +4644,49 @@ export function makeClaudeAdapterV2(
             context.itemOrdinals.set(nativeItemId, ordinal);
             return ordinal;
           });
+
+        const emitSystemNotice = Effect.fnUntraced(function* (
+          turn: ActiveClaudeTurnContext,
+          nativeItemId: string,
+          notice: string,
+          options?: {
+            readonly level: "info" | "warning";
+            readonly sessionScoped?: boolean;
+          },
+        ) {
+          const now = yield* DateTime.now;
+          yield* emitProviderEvent({
+            type: "turn_item.updated",
+            driver: CLAUDE_PROVIDER,
+            ...(options?.sessionScoped === true ? { sessionScoped: true } : {}),
+            turnItem: {
+              id: idAllocator.derive.turnItemFromProviderItem({
+                driver: CLAUDE_PROVIDER,
+                nativeItemId,
+              }),
+              threadId: turn.input.threadId,
+              runId: turn.input.runId,
+              nodeId: turn.input.rootNodeId,
+              providerThreadId: turn.input.providerThread.id,
+              providerTurnId: turn.providerTurnId,
+              nativeItemRef: {
+                driver: CLAUDE_PROVIDER,
+                nativeId: nativeItemId,
+                strength: "weak",
+              },
+              parentItemId: null,
+              ordinal: yield* resolveItemOrdinal(turn, nativeItemId),
+              type: "system_notice",
+              ...(options === undefined ? {} : { level: options.level }),
+              status: "completed",
+              title: notice,
+              message: notice,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          });
+        });
 
         const providerTurnPayload = (input: {
           readonly context: ActiveClaudeTurnContext;
@@ -6479,6 +6579,17 @@ export function makeClaudeAdapterV2(
             });
           }
 
+          let permissionDenied = false;
+          if (input.status === "completed") {
+            for (const [notice, call] of input.context.blockedToolCalls) {
+              if (!call.stands) continue;
+              permissionDenied = true;
+              yield* emitSystemNotice(input.context, call.nativeItemId, notice, {
+                level: "warning",
+              });
+            }
+          }
+
           const threadDisposition = input.threadDisposition ?? "reusable";
           const terminalEvent: ProviderAdapter.ProviderAdapterV2Event =
             input.status === "failed"
@@ -6509,6 +6620,7 @@ export function makeClaudeAdapterV2(
                   providerTurnId: input.context.providerTurnId,
                   runOrdinal: input.context.input.runOrdinal,
                   status: input.status,
+                  ...(permissionDenied ? { permissionDenied: true as const } : {}),
                   failure: null,
                   threadDisposition,
                 };
@@ -6726,6 +6838,22 @@ export function makeClaudeAdapterV2(
           }
         });
 
+        // A lifecycle result may precede the real turn for a task notification.
+        const isEmptyWakeResult = (frame: SDKMessage) =>
+          isClaudeTaskNotificationOriginResult(frame) &&
+          frame.subtype === "success" &&
+          !frame.is_error &&
+          frame.num_turns === 0 &&
+          frame.result.length === 0 &&
+          terminalStatusFromResult(frame) === "completed";
+        const isWakeEnd = (frame: SDKMessage) =>
+          frame.type === "result" && !isEmptyWakeResult(frame);
+        const isWakeRootFrame = (frame: SDKMessage) =>
+          isClaudeTurnStartMessage(frame) ||
+          isWakeEnd(frame) ||
+          ((frame.type === "assistant" || frame.type === "user") &&
+            parentToolUseIdFromSdkMessage(frame) === null);
+
         const bufferWakeMessage = Effect.fnUntraced(function* (wakeInput: {
           readonly nativeThreadId: string;
           readonly message: SDKMessage;
@@ -6824,14 +6952,47 @@ export function makeClaudeAdapterV2(
             message.type === "assistant" ||
             message.type === "user" ||
             message.type === "result" ||
-            message.type === "rate_limit_event";
+            message.type === "rate_limit_event" ||
+            // Plugins can run /compact while the root turn is idle.
+            (message.type === "system" &&
+              (message.subtype === "compact_boundary" || message.subtype === "permission_denied"));
           if (!isWakeEvidence) {
             return;
           }
-          const notificationSummary =
-            isNotification && typeof message.summary === "string" && message.summary.length > 0
-              ? message.summary
-              : null;
+          // A new completion can arrive before the cancelled turn opens. Once
+          // it opens, keep later completions buffered until its result arrives.
+          const nativeThreadId = wakeInput.nativeThreadId;
+          const discarding = (yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.discarding;
+          if (discarding) {
+            const fresh =
+              discarding === "unopened" &&
+              (isPendingTaskNotification || isPendingSubagentNotification);
+            const root = isWakeRootFrame(message);
+            if (fresh || root || message.type === "result") {
+              yield* Ref.update(wakeBuffers, (current) => {
+                const entry = current.get(nativeThreadId);
+                if (entry?.discarding !== discarding) return current;
+                const { discarding: _, ...rest } = entry;
+                return new Map(current).set(
+                  nativeThreadId,
+                  fresh || isWakeEnd(message)
+                    ? rest
+                    : {
+                        ...rest,
+                        discarding: isEmptyWakeResult(message) ? "unopened" : "opened",
+                      },
+                );
+              });
+              if (!fresh) {
+                if (isWakeEnd(message)) yield* reofferBufferedWake(nativeThreadId);
+                return;
+              }
+            } else if (
+              message.type === "rate_limit_event" ||
+              (message.type === "system" && message.subtype === "permission_denied")
+            )
+              return;
+          }
           if (isPendingTaskNotification) {
             yield* recordWakeReport(
               wakeInput.nativeThreadId,
@@ -6861,8 +7022,8 @@ export function makeClaudeAdapterV2(
             const existing = current.get(wakeInput.nativeThreadId);
             const updated = new Map(current);
             updated.set(wakeInput.nativeThreadId, {
+              ...existing,
               messages: [...(existing?.messages ?? []), message],
-              detail: notificationSummary ?? existing?.detail ?? null,
             });
             return updated;
           });
@@ -6902,45 +7063,151 @@ export function makeClaudeAdapterV2(
           ) {
             return;
           }
-          const route = (yield* Ref.get(lastTurnRouteByNativeThread)).get(wakeInput.nativeThreadId);
-          if (route === undefined) {
-            yield* Effect.logWarning("orchestration-v2.claude-wake-turn-unroutable", {
-              providerSessionId: input.providerSessionId,
-              nativeThreadId: wakeInput.nativeThreadId,
-            });
-            return;
-          }
-          const shouldOffer = yield* Ref.modify(requestedContinuations, (current) => {
-            if (current.has(wakeInput.nativeThreadId)) {
-              return [false, current] as const;
+          yield* offerBufferedWake(wakeInput.nativeThreadId, isPendingSubagentNotification);
+        });
+
+        const offerBufferedWake = (
+          nativeThreadId: string,
+          subagent: boolean,
+        ): Effect.Effect<void> =>
+          Effect.gen(function* () {
+            const route = (yield* Ref.get(lastTurnRouteByNativeThread)).get(nativeThreadId);
+            if (route === undefined) {
+              yield* Effect.logWarning("orchestration-v2.claude-wake-turn-unroutable", {
+                providerSessionId: input.providerSessionId,
+                nativeThreadId: nativeThreadId,
+              });
+              return;
             }
-            const updated = new Set(current);
-            updated.add(wakeInput.nativeThreadId);
-            return [true, updated] as const;
+            const token = Symbol();
+            const shouldOffer = yield* Ref.modify(wakeBuffers, (current) => {
+              const entry = current.get(nativeThreadId);
+              if (!entry || entry.offered || entry.discarding) return [false, current] as const;
+              return [
+                true,
+                new Map(current).set(nativeThreadId, { ...entry, offered: token }),
+              ] as const;
+            });
+            if (subagent) yield* emitRosterUpdate(nativeThreadId, null);
+            if (!shouldOffer) {
+              return;
+            }
+            const summary = (yield* Ref.get(wakeBuffers))
+              .get(nativeThreadId)
+              ?.messages.findLast(
+                (entry) =>
+                  entry.type === "system" && entry.subtype === "task_notification" && entry.summary,
+              );
+            const detail =
+              summary?.type === "system" && summary.subtype === "task_notification"
+                ? summary.summary
+                : null;
+            const reports = yield* takeWakeReports(nativeThreadId);
+            const notification = backgroundWorkNotification(
+              [...(reports?.values() ?? [])].map((entry) => entry.report),
+            );
+            yield* Effect.logInfo("orchestration-v2.claude-wake-turn-detected", {
+              providerSessionId: input.providerSessionId,
+              threadId: route.threadId,
+              providerThreadId: route.providerThreadId,
+            });
+            const retire = () => retireOfferedWake(nativeThreadId, token);
+            yield* continuationRequests.offer({
+              clearIfCurrent: retire,
+              onRunEndedWithoutStarting: retire,
+              threadId: route.threadId,
+              providerThreadId: route.providerThreadId,
+              driver: CLAUDE_PROVIDER,
+              detail,
+              ...(notification === null ? {} : { notification }),
+            });
           });
-          if (isPendingSubagentNotification)
-            yield* emitRosterUpdate(wakeInput.nativeThreadId, null);
-          if (!shouldOffer) {
-            return;
-          }
-          const detail =
-            (yield* Ref.get(wakeBuffers)).get(wakeInput.nativeThreadId)?.detail ?? null;
-          const reports = yield* takeWakeReports(wakeInput.nativeThreadId);
-          const notification = backgroundWorkNotification(
-            [...(reports?.values() ?? [])].map((entry) => entry.report),
+
+        // Another turn or subagent completion might have arrived while the
+        // previous request still owned the queue slot.
+        const reofferBufferedWake = Effect.fnUntraced(function* (nativeThreadId: string) {
+          const messages = (yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages ?? [];
+          const reports = (yield* Ref.get(wakeReportsByNativeThread)).reports.get(nativeThreadId);
+          const subagent = messages.some(
+            (entry) =>
+              entry.type === "system" &&
+              entry.subtype === "task_notification" &&
+              reports?.get(entry.task_id)?.report.kind === "subagent",
           );
-          yield* Effect.logInfo("orchestration-v2.claude-wake-turn-detected", {
-            providerSessionId: input.providerSessionId,
-            threadId: route.threadId,
-            providerThreadId: route.providerThreadId,
+          if (
+            subagent ||
+            messages.some(isWakeEnd) ||
+            messages.slice(messages.findLastIndex(isEmptyWakeResult) + 1).some(isWakeRootFrame)
+          ) {
+            yield* offerBufferedWake(nativeThreadId, subagent);
+          }
+        });
+
+        // Stop can cancel a queued continuation without the provider ever draining it.
+        // A stale cancellation must leave a newer offer on the same session untouched.
+        const retireOfferedWake = Effect.fnUntraced(function* (
+          nativeThreadId: string,
+          token: symbol,
+        ) {
+          const removed = yield* Ref.modify(wakeBuffers, (current) => {
+            const entry = current.get(nativeThreadId);
+            if (entry?.offered !== token) return [undefined, current] as const;
+            const end = entry.messages.findIndex(isWakeEnd);
+            const retired = end < 0 ? entry.messages : entry.messages.slice(0, end + 1);
+            const later = end < 0 ? [] : entry.messages.slice(end + 1);
+            const ids = new Set(
+              retired.flatMap((frame) =>
+                frame.type === "system" && frame.subtype === "task_notification"
+                  ? [frame.task_id]
+                  : [],
+              ),
+            );
+            const messages = [
+              ...retired.filter(
+                (frame) =>
+                  frame.type === "system" &&
+                  frame.subtype === "task_started" &&
+                  !ids.has(frame.task_id),
+              ),
+              ...later,
+            ];
+            const next = new Map(current);
+            if (end >= 0 && messages.length === 0) next.delete(nativeThreadId);
+            else
+              next.set(nativeThreadId, {
+                messages,
+                ...(end < 0 && {
+                  discarding: retired
+                    .slice(retired.findLastIndex(isEmptyWakeResult) + 1)
+                    .some(isWakeRootFrame)
+                    ? ("opened" as const)
+                    : ("unopened" as const),
+                }),
+              });
+            return [{ retired, ended: end >= 0 }, next] as const;
           });
-          yield* continuationRequests.offer({
-            threadId: route.threadId,
-            providerThreadId: route.providerThreadId,
-            driver: CLAUDE_PROVIDER,
-            detail,
-            ...(notification === null ? {} : { notification }),
-          });
+          if (!removed) return;
+          for (const entry of removed.retired) {
+            if (entry.type !== "system" || entry.subtype !== "task_notification") continue;
+            yield* clearOpaqueBackgroundTaskReplayTombstone(nativeThreadId, entry.task_id);
+            const settled = settledTurnByNativeThread.get(nativeThreadId);
+            if (
+              settled &&
+              (yield* Ref.get(sessionSubagentsByTaskId)).get(entry.task_id)?.task.status ===
+                "running"
+            ) {
+              yield* updateClaudeSubagentNode({
+                context: settled,
+                taskId: entry.task_id,
+                ...(entry.tool_use_id === undefined ? {} : { toolUseId: entry.tool_use_id }),
+                workflowFrame: entry,
+                result: entry.summary,
+                status: claudeTaskOutcome(entry.status),
+              });
+            }
+          }
+          yield* emitRosterUpdate(nativeThreadId, null);
+          if (removed.ended) yield* reofferBufferedWake(nativeThreadId);
         });
 
         // Untraced like the roster message handling: it runs for every streamed roster change.
@@ -7236,37 +7503,30 @@ export function makeClaudeAdapterV2(
                   DateTime.toEpochMillis(now),
                   names,
                 );
-                yield* emitProviderEvent({
-                  type: "turn_item.updated",
-                  driver: CLAUDE_PROVIDER,
-                  turnItem: {
-                    id: idAllocator.derive.turnItemFromProviderItem({
-                      driver: CLAUDE_PROVIDER,
-                      nativeItemId,
-                    }),
-                    threadId: context.input.threadId,
-                    runId: context.input.runId,
-                    nodeId: context.input.rootNodeId,
-                    providerThreadId: context.input.providerThread.id,
-                    providerTurnId: context.providerTurnId,
-                    nativeItemRef: {
-                      driver: CLAUDE_PROVIDER,
-                      nativeId: nativeItemId,
-                      strength: "weak",
-                    },
-                    parentItemId: null,
-                    ordinal: yield* resolveItemOrdinal(context, nativeItemId),
-                    type: "system_notice",
-                    status: "completed",
-                    title: notice,
-                    message: notice,
-                    startedAt: now,
-                    completedAt: now,
-                    updatedAt: now,
-                  },
-                });
+                yield* emitSystemNotice(context, nativeItemId, notice);
               }
             }
+            return;
+          }
+          if (
+            message.type === "system" &&
+            message.subtype === "permission_denied" &&
+            message.agent_id !== undefined
+          ) {
+            const active = yield* Ref.get(activeTurn);
+            const turn = active ?? settledTurnByNativeThread.get(liveQuery.nativeThreadId);
+            if (turn === undefined) return;
+            const agent = (yield* Ref.get(sessionSubagentsByTaskId)).get(message.agent_id)?.task;
+            const notice = claudeBlockedCallNotice(
+              message,
+              agent?.title ? `subagent "${agent.title}"` : "a subagent",
+            );
+            yield* emitSystemNotice(
+              turn,
+              `permission-denied:${turn.providerTurnId}:${message.agent_id}:${NodeCrypto.hash("sha256", notice)}`,
+              notice,
+              { level: "info", sessionScoped: active === null },
+            );
             return;
           }
           const context =
@@ -7291,6 +7551,29 @@ export function makeClaudeAdapterV2(
               yield* bufferWakeMessage({ nativeThreadId: liveQuery.nativeThreadId, message });
             }
             return;
+          }
+          // A user turn can race the continuation of a buffered wake. A
+          // delayed result or rejection belongs to the call already in that buffer.
+          if (context.promptUuid !== null) {
+            const endedCalls =
+              message.type === "system" && message.subtype === "permission_denied"
+                ? [message.tool_use_id]
+                : message.type === "user" && message.parent_tool_use_id === null
+                  ? claudeToolResultBlocksFromUserMessage(message).map((block) => block.tool_use_id)
+                  : [];
+            if (endedCalls.length > 0) {
+              const buffered = (yield* Ref.get(wakeBuffers)).get(liveQuery.nativeThreadId);
+              if (
+                buffered?.messages.some((entry) =>
+                  claudeToolUseBlocksFromAssistantMessage(entry).some((call) =>
+                    endedCalls.includes(call.id),
+                  ),
+                )
+              ) {
+                yield* bufferWakeMessage({ nativeThreadId: liveQuery.nativeThreadId, message });
+                return;
+              }
+            }
           }
           yield* trackClaudeGoal({ nativeThreadId: liveQuery.nativeThreadId, context, message });
 
@@ -7523,6 +7806,20 @@ export function makeClaudeAdapterV2(
               },
             });
             context.compaction = null;
+            return;
+          }
+
+          if (message.type === "system" && message.subtype === "permission_denied") {
+            const notice = claudeBlockedCallNotice(message);
+            const nativeItemId =
+              context.blockedToolCalls.get(notice)?.nativeItemId ??
+              `permission-denied:${message.tool_use_id}`;
+            context.blockedToolCalls.set(notice, {
+              nativeItemId,
+              batch: context.unresolvedToolUseBatches.get(message.tool_use_id),
+              stands: true,
+            });
+            yield* emitSystemNotice(context, nativeItemId, notice, { level: "info" });
             return;
           }
 
@@ -7905,6 +8202,9 @@ export function makeClaudeAdapterV2(
 
           const toolPresentations = claudeToolPresentationsFromAssistantMessage(message);
           for (const toolUse of claudeToolUseBlocksFromAssistantMessage(message)) {
+            if (message.type === "assistant" && parentToolUseIdFromSdkMessage(message) === null) {
+              context.unresolvedToolUseBatches.set(toolUse.id, message.message.id);
+            }
             const nativeToolInput = claudeNativeToolInputFromUnknown(toolUse.input);
             if (toolUse.name === "Agent") {
               rememberClaudeSubagentLaunch(
@@ -7945,6 +8245,19 @@ export function makeClaudeAdapterV2(
           }
 
           for (const { toolResult, output } of claudeToolResultEntriesFromMessage(message)) {
+            const batch = context.unresolvedToolUseBatches.get(toolResult.tool_use_id);
+            if (batch !== undefined) {
+              context.unresolvedToolUseBatches.delete(toolResult.tool_use_id);
+              const toolName = findToolCall(context, toolResult.tool_use_id)?.toolName ?? "";
+              // Test Rig declines ExitPlanMode after capturing a proposed plan.
+              if (
+                (context.capturedPlanToolUseIds.delete(toolResult.tool_use_id) ||
+                  !isClaudeToolResultError(toolResult)) &&
+                !CLAUDE_BOOKKEEPING_TOOL_NAMES.has(toolName)
+              ) {
+                passClaudeBlockedCalls(context, batch);
+              }
+            }
             // Session scope: while the root is idle, this context is the turn
             // that settled last, which never saw a subagent an earlier turn
             // launched (a nested one whose Agent call returns now).
@@ -8571,6 +8884,7 @@ export function makeClaudeAdapterV2(
               });
               return;
             }
+            context.blockedToolCalls.clear();
             if (liveQuery.promptEchoMode === "early") {
               // The held turn ran before this prompt's turn, which still
               // follows on the same stream.
@@ -8746,6 +9060,7 @@ export function makeClaudeAdapterV2(
 
           if (toolName === "ExitPlanMode") {
             const markdown = claudeProposedPlan(nativeToolInput);
+            if (markdown !== null) context.capturedPlanToolUseIds.add(nativeRequestId);
             // Defer only while the tool_use frame itself is still held, so
             // the plan is published when that frame is handled; otherwise
             // publish now. Claude is told the plan was captured either way.
@@ -8962,9 +9277,24 @@ export function makeClaudeAdapterV2(
           nativeThreadId: string,
         ) {
           const queryPolicy = claudeRuntimeQueryPolicyForRuntimePolicy(turnInput.runtimePolicy);
+          // Claude defers its own goal checks for native work. A delegated task
+          // or watched PR can also wake this thread without another model turn.
+          const onStop: HookCallback = () =>
+            runPromise(
+              Effect.gen(function* () {
+                if (goalsByNativeThread.get(nativeThreadId)?.status !== "active") return {};
+                const pending = McpProviderSession.readMcpProviderSession(
+                  turnInput.threadId,
+                )?.hasPendingWake;
+                return pending !== undefined && (yield* pending) ? { continue: false } : {};
+              }),
+            );
+          const mcpSession = McpProviderSession.readMcpProviderSession(turnInput.threadId);
+          const toolScope = runtimeToolScope(mcpSession);
           const mcpOverrides = claudeMcpQueryOverrides({
             threadId: turnInput.threadId,
             readOnlySandbox:
+              queryPolicy.permissionMode === "plan" ||
               sandboxPolicyKindForClaudeRuntimePolicy(turnInput.runtimePolicy) === "readOnly",
             autoMode: queryPolicy.permissionMode === "auto",
             ...(queryPolicy.allowedTools === undefined
@@ -8975,6 +9305,8 @@ export function makeClaudeAdapterV2(
             queryPolicy,
             mcpOverrides,
             turnInput.runtimePolicy.workspace,
+            toolScope,
+            mcpSession?.skillCatalogue,
           );
           const compiledSelection = compileClaudeModelSelection(
             turnInput.modelSelection,
@@ -9041,8 +9373,8 @@ export function makeClaudeAdapterV2(
               threadId: turnInput.threadId,
               providerSessionId: input.providerSessionId,
               options: makeClaudeQueryOptions({
-                skillCatalogue: McpProviderSession.readMcpProviderSession(turnInput.threadId)
-                  ?.skillCatalogue,
+                skillCatalogue: mcpSession?.skillCatalogue,
+                toolScope,
                 modelSelection: turnInput.modelSelection,
                 modelCatalog,
                 nativeThreadId,
@@ -9078,6 +9410,7 @@ export function makeClaudeAdapterV2(
                       allowDangerouslySkipPermissions: queryPolicy.allowDangerouslySkipPermissions,
                     }),
                 canUseTool,
+                onStop,
                 onUserDialog,
                 supportedDialogKinds: ["resume_return"],
                 ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
@@ -9122,7 +9455,6 @@ export function makeClaudeAdapterV2(
             status: "active",
           });
           const closed = yield* Deferred.make<void, never>();
-          const mcpSession = McpProviderSession.readMcpProviderSession(turnInput.threadId);
           const disposeMcpRuntime = registerProviderMcpRuntime({
             identity: {
               threadId: turnInput.threadId,
@@ -9296,6 +9628,9 @@ export function makeClaudeAdapterV2(
                 blocks: new Map(),
               },
               toolCalls: new Map(),
+              unresolvedToolUseBatches: new Map(),
+              capturedPlanToolUseIds: new Set(),
+              blockedToolCalls: new Map(),
               ignoredTaskIds: new Set(),
               announcedUsageLimits: new Set(),
               compaction: null,
@@ -9362,11 +9697,6 @@ export function makeClaudeAdapterV2(
               const updated = new Map(current);
               updated.delete(nativeThreadId);
               return [entry.messages, updated] as const;
-            });
-            yield* Ref.update(requestedContinuations, (current) => {
-              const updated = new Set(current);
-              updated.delete(nativeThreadId);
-              return updated;
             });
             const subagents = yield* Ref.get(sessionSubagentsByTaskId);
             if (
@@ -9667,6 +9997,15 @@ export function makeClaudeAdapterV2(
                 }),
               ),
             );
+            // A failed steer never reached the provider and answers nothing.
+            if (
+              turnInput.message.scheduledTaskId === undefined &&
+              turnInput.message.createdBy === "user" &&
+              (turnInput.message.creationSource === "web" ||
+                turnInput.message.creationSource === "mobile")
+            ) {
+              passClaudeBlockedCalls(currentTurn);
+            }
           },
           (effect, turnInput) =>
             effect.pipe(

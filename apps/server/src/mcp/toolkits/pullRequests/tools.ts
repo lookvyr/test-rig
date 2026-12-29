@@ -4,6 +4,8 @@ import {
   ThreadId,
   OrchestratorMcpFailure,
   PullRequestState,
+  PullRequestChecksState,
+  PullRequestWatchUntil,
   ThreadPullRequestLinkSource,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
@@ -18,6 +20,7 @@ import * as ProjectService from "../../../project/ProjectService.ts";
 
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
 import { PullRequestSyncReactor } from "../../../orchestration-v2/PullRequestSyncReactor.ts";
+import { PullRequestService } from "../../../pullRequest/PullRequestService.ts";
 import { ServerSettingsService } from "../../../serverSettings.ts";
 
 const dependencies = [
@@ -126,21 +129,21 @@ export class PullRequestUnlinkFailedError extends Schema.TaggedError<PullRequest
   }
 }
 
+export class PullRequestBranchHasNoneError extends Schema.TaggedError<PullRequestBranchHasNoneError>()(
+  "PullRequestBranchHasNoneError",
+  {},
+) {
+  override get message(): string {
+    return "This thread's branch has no known PR. Pass number, or open one with pull_request_create.";
+  }
+}
+
 export class PullRequestWatchFailedError extends Schema.TaggedError<PullRequestWatchFailedError>()(
   "PullRequestWatchFailedError",
   { cause: Schema.Defect() },
 ) {
   override get message(): string {
     return "Could not change whether the pull request is watched.";
-  }
-}
-
-export class PullRequestNotOpenError extends Schema.TaggedError<PullRequestNotOpenError>()(
-  "PullRequestNotOpenError",
-  { state: Schema.String },
-) {
-  override get message(): string {
-    return `The pull request is ${this.state}, so there is nothing to watch.`;
   }
 }
 
@@ -167,13 +170,13 @@ export const PullRequestToolError = Schema.Union([
   OrchestratorMcpFailure,
   PullRequestUrlInvalidError,
   PullRequestTargetIncompleteError,
+  PullRequestBranchHasNoneError,
   PullRequestHostRequiredError,
   PullRequestThreadNotFoundError,
   PullRequestLinkFailedError,
   PullRequestUnlinkFailedError,
   PullRequestListFailedError,
   PullRequestWatchFailedError,
-  PullRequestNotOpenError,
   PullRequestWatchFromSubagentError,
 ]);
 export type PullRequestToolError = typeof PullRequestToolError.Type;
@@ -185,9 +188,17 @@ const PullRequestIdentity = {
   url: Schema.String,
 };
 
+export const CHILD_PULL_REQUEST_REPORT_NEXT =
+  "End your reply with PR <full URL>, head <SHA>, checks and reviews <state>. Your parent handles the watch.";
+export const OPENED_PULL_REQUEST_NEXT =
+  "Test Rig linked the PR. If the user wants no links, unlink it. If they want the thread open after merge, call unlink_pull_request and t3_thread_organize with action unsettle before merging.";
+export const UNLINKED_PULL_REQUEST_NEXT =
+  "Leave the PR unlinked. If the user wants this thread open after merging, call t3_thread_organize with action unsettle before merging.";
+
 export const LinkPullRequestResult = Schema.Struct({
   ...PullRequestIdentity,
   alreadyLinked: Schema.Boolean,
+  next: Schema.optional(Schema.String),
 });
 export type LinkPullRequestResult = typeof LinkPullRequestResult.Type;
 
@@ -196,6 +207,7 @@ export const UnlinkPullRequestResult = Schema.Struct({
   repository: Schema.String,
   number: Schema.Int,
   wasLinked: Schema.Boolean,
+  next: Schema.optional(Schema.String),
 });
 export type UnlinkPullRequestResult = typeof UnlinkPullRequestResult.Type;
 
@@ -203,8 +215,29 @@ export const WatchPullRequestResult = Schema.Struct({
   ...PullRequestIdentity,
   watching: Schema.Boolean,
   wasWatching: Schema.Boolean,
+  state: Schema.optional(
+    Schema.Literals(["merged", "closed"]).annotate({
+      description: "The PR already ended, so nothing was watched.",
+    }),
+  ),
+  checksState: Schema.optional(PullRequestChecksState),
+  snoozedUntil: Schema.optional(
+    Schema.String.annotate({
+      description: "The thread stays snoozed until this time, so it is not back in the inbox yet.",
+    }),
+  ),
+  next: Schema.optional(Schema.String),
 });
 export type WatchPullRequestResult = typeof WatchPullRequestResult.Type;
+
+export const alreadyEndedWatchNext = (state: "merged" | "closed") =>
+  `This PR is already ${state}, so there is nothing to watch. Report that and end your turn.`;
+
+export const snoozedUnwatchNext = (snoozedUntil: string) =>
+  `This thread stays snoozed until ${snoozedUntil}, so it is not back in the user's inbox. If you hand the work back, tell the user the thread remains snoozed.`;
+
+export const CHECKS_ALREADY_PASSED_WATCH_NEXT =
+  "Checks already pass on this head, so no wake will come for them. Act on that now. The watch still wakes you on later changes.";
 
 export const ThreadPullRequestEntry = Schema.Struct({
   ...PullRequestIdentity,
@@ -247,7 +280,7 @@ export type ListThreadPullRequestsResult = typeof ListThreadPullRequestsResult.T
 
 const LinkPullRequestTool = Tool.make("link_pull_request", {
   description:
-    "Register every PR you create or work on, including each stack layer, immediately after creating or taking it over. Links it to a thread for status. Pass url or repository plus number; repository is a path, host defaults to the project. Repeating a link refreshes its status and succeeds with alreadyLinked=true.",
+    "Link each PR you create, take over or push to, including every stack layer, unless the user wants no links or the thread kept open. Skip background references and read-only reviews. Pass the full URL or repository and number. Repeating a link refreshes it.",
   parameters: PullRequestTargetInput,
   success: LinkPullRequestResult,
   failure: PullRequestToolError,
@@ -290,6 +323,7 @@ const LinkPullRequestsTool = Tool.make("link_pull_requests", {
     alreadyLinked: Schema.Array(Schema.Struct(byRepository)),
     linkedCount: Schema.Int,
     invalidUrls: Schema.optional(Schema.Array(Schema.String)),
+    next: Schema.optional(Schema.String),
   }),
   failure: PullRequestToolError,
   dependencies,
@@ -334,13 +368,23 @@ const ListThreadPullRequestsTool = Tool.make("list_thread_pull_requests", {
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false);
 
+const WatchPullRequestInput = Schema.Struct({
+  ...PullRequestTargetInput.fields,
+  until: Schema.optional(
+    PullRequestWatchUntil.annotate({
+      description:
+        'How long to keep the thread Working. Use "checks" for handoff after checks finish and "merged" when responsible for merging or waiting for merge. Omit to keep the current setting. New watches default to "checks". Both continue monitoring until merge, close or unwatch.',
+    }),
+  ),
+});
+
 const WatchPullRequestTool = Tool.make("watch_pull_request", {
   description:
-    "Have T3 Code watch an open pull request for this thread, linking it first if needed. T3 Code checks for changes every two minutes and wakes you with a message when a check fails, the required checks pass, someone else comments or reviews, or the branch starts to conflict with its base. For GitHub, it also reports changes to the host review decision and merge readiness, including merge queue status. Changes found together arrive in one update; readiness is tied to the reported head commit. Use this to monitor or babysit a pull request instead of polling, sleeping, or running a watcher. Only comments posted or edited after this call wake you, so handle the existing ones first, then end your turn. A wake is news, not a merge decision: check readiness yourself before merging. While watching, the thread stays in Working. Call unwatch_pull_request before handing work back to the user so it returns to their inbox. Subagents must report to their parent instead of watching. Unsettle or unarchive a thread before starting a watch. Watching ends when the pull request merges or closes, when eight consecutive host reads fail (rate-limit pauses do not count), when the user stops, settles, or archives this thread, or when you call unwatch_pull_request.",
-  parameters: PullRequestTargetInput,
+    "Watch an open GitHub PR for this thread, linking it if needed. Omit the target for the thread’s branch PR. Handle existing comments first. Test Rig wakes you on new comments and reviews, check results, conflicts, approval and merge readiness changes, and when the PR ends. After registering, end your turn. Act on a returned final state or passing checks immediately. Verify the head, reviews, comments and requirements before any authorized merge. Unwatch before handoff. Delegated tasks report to the parent.",
+  parameters: WatchPullRequestInput,
   success: WatchPullRequestResult,
   failure: PullRequestToolError,
-  dependencies,
+  dependencies: [...dependencies, PullRequestService],
 })
   .annotate(Tool.Title, "Watch pull request")
   .annotate(Tool.Readonly, false)
@@ -349,11 +393,12 @@ const WatchPullRequestTool = Tool.make("watch_pull_request", {
   .annotate(Tool.OpenWorld, false);
 
 const UnwatchPullRequestTool = Tool.make("unwatch_pull_request", {
-  description: "Stop watching a PR for this thread. It stays linked.",
+  description:
+    "Stop watching a PR for this thread. Omit the target for its branch PR. It stays linked.",
   parameters: PullRequestTargetInput,
   success: WatchPullRequestResult,
   failure: PullRequestToolError,
-  dependencies,
+  dependencies: [...dependencies, PullRequestService],
 })
   .annotate(Tool.Title, "Stop watching pull request")
   .annotate(Tool.Readonly, false)
@@ -367,6 +412,9 @@ export const PullRequestsToolkit = Toolkit.make(
   UnlinkPullRequestTool,
   UnlinkPullRequestsTool,
   ListThreadPullRequestsTool,
-  WatchPullRequestTool.annotate(McpSchema.EnabledWhen, McpInvocationContext.githubEnabled),
-  UnwatchPullRequestTool,
+  WatchPullRequestTool.annotate(
+    McpSchema.EnabledWhen,
+    () => McpInvocationContext.githubEnabled() && McpInvocationContext.hiddenFromSubagents(),
+  ),
+  UnwatchPullRequestTool.annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents),
 );

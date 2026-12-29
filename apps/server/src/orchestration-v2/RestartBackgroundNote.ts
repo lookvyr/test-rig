@@ -1,11 +1,21 @@
 import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2RuntimeRequest,
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderTurn,
   OrchestrationV2RestartCancelledBackgroundWork,
   OrchestrationV2Run,
   OrchestrationV2TurnItem,
+  OrchestrationV2RunAttempt,
+  OrchestrationV2Subagent,
+  ThreadPullRequestLink,
 } from "@t3tools/contracts";
 
+import { isDeliveredProviderTurn, latestProviderTurnForAttempt } from "@t3tools/contracts";
+import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import * as DateTime from "effect/DateTime";
+
+type Attempt = Pick<OrchestrationV2RunAttempt, "id" | "runId">;
 type Work = OrchestrationV2RestartCancelledBackgroundWork;
 
 const MAX_LABEL_LENGTH = 160;
@@ -130,6 +140,179 @@ export function restartCancelledBackgroundWorkNote(work: ReadonlyArray<Work>): s
     ...(omitted > 0 ? [`- and ${omitted} more`] : []),
   ].join("\n");
 }
+
+/** The run's delegated tasks may include ones a Stop interrupted. */
+function cohortWasStopped(run: Pick<OrchestrationV2Run, "delegatedCompletion">): boolean {
+  return (
+    run.delegatedCompletion?.disposition === "stopped" ||
+    run.delegatedCompletion?.reopenedAfterStop === true
+  );
+}
+
+/** Runs on this provider thread whose Stop may have interrupted delegated tasks; a rewind erases them. */
+export function stoppedRunIdsOnProviderThread(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  providerThreadId: OrchestrationV2Run["providerThreadId"],
+): ReadonlyArray<OrchestrationV2Run["id"]> {
+  return runs
+    .filter(
+      (run) =>
+        run.providerThreadId === providerThreadId &&
+        run.status !== "rolled_back" &&
+        cohortWasStopped(run),
+    )
+    .map((run) => run.id);
+}
+
+function lastCompletedTurnRequestMs(input: {
+  readonly providerThreadId: OrchestrationV2Run["providerThreadId"];
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly providerTurns: ReadonlyArray<Pick<ProviderTurnState, "runAttemptId" | "status">>;
+  readonly attempts: ReadonlyArray<Attempt>;
+  readonly compactionMessageIds: ReadonlySet<string>;
+}): number {
+  const completedAttemptIds = new Set(
+    input.providerTurns
+      .filter((turn) => turn.status === "completed")
+      .map((turn) => turn.runAttemptId),
+  );
+  const completedRunIds = new Set<OrchestrationV2Run["id"]>();
+  for (const attempt of input.attempts) {
+    if (completedAttemptIds.has(attempt.id)) completedRunIds.add(attempt.runId);
+  }
+  let lastToldRequest = Number.NEGATIVE_INFINITY;
+  for (const run of input.runs) {
+    if (
+      run.providerThreadId === input.providerThreadId &&
+      run.status !== "rolled_back" &&
+      !input.compactionMessageIds.has(run.userMessageId) &&
+      completedRunIds.has(run.id)
+    ) {
+      lastToldRequest = Math.max(lastToldRequest, DateTime.toEpochMillis(run.requestedAt));
+    }
+  }
+  return lastToldRequest;
+}
+
+/**
+ * Delegated tasks a Stop on this provider thread interrupted, until a turn requested after they
+ * ended completes. A run's turn start reads tasks after its request, but can record startedAt
+ * later. A fresh context starts a new provider thread, so it never inherits the note.
+ */
+export function pendingStoppedDelegatedTasks(input: {
+  readonly providerThreadId: OrchestrationV2Run["providerThreadId"];
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly providerTurns: ReadonlyArray<Pick<ProviderTurnState, "runAttemptId" | "status">>;
+  readonly attempts: ReadonlyArray<Attempt>;
+  readonly subagents: ReadonlyArray<OrchestrationV2Subagent>;
+  readonly compactionMessageIds: ReadonlySet<string>;
+}): ReadonlyArray<OrchestrationV2Subagent> {
+  const stoppedRunIds = new Set(stoppedRunIdsOnProviderThread(input.runs, input.providerThreadId));
+  if (stoppedRunIds.size === 0) return [];
+  const lastToldRequest = lastCompletedTurnRequestMs(input);
+  return input.subagents.filter(
+    (task) =>
+      task.origin === "app_owned" &&
+      task.runId !== null &&
+      stoppedRunIds.has(task.runId) &&
+      task.status === "interrupted" &&
+      task.cancelledRunId === undefined &&
+      task.completionDelivery?.state === "disposed" &&
+      task.completedAt !== null &&
+      lastToldRequest <= DateTime.toEpochMillis(task.completedAt),
+  );
+}
+
+export function stoppedDelegatedTasksNote(tasks: ReadonlyArray<OrchestrationV2Subagent>): string {
+  const omitted = tasks.length - MAX_NOTE_ENTRIES;
+  return [
+    "Stop interrupted these delegated tasks. They will not report back on their own. Check them with task_status and restart only the work still requested.",
+    ...tasks
+      .slice(0, MAX_NOTE_ENTRIES)
+      .map(
+        (task) =>
+          `- ${labelWithId(
+            compactLabel(task.title) === undefined ? task.prompt : task.title,
+            "delegated task",
+            ` (task ${task.id})`,
+          )}`,
+      ),
+    ...(omitted > 0 ? [`- and ${omitted} more`] : []),
+  ].join("\n");
+}
+
+/**
+ * Pull request watches a Stop on this provider thread ended, until a turn requested after Stop
+ * completes. A fresh context starts a new provider thread, so it never inherits the note.
+ */
+export function pendingStoppedPullRequestWatches(input: {
+  readonly providerThreadId: OrchestrationV2Run["providerThreadId"];
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly providerTurns: ReadonlyArray<Pick<ProviderTurnState, "runAttemptId" | "status">>;
+  readonly attempts: ReadonlyArray<Attempt>;
+  readonly pullRequests: ReadonlyArray<ThreadPullRequestLink> | undefined;
+  readonly compactionMessageIds: ReadonlySet<string>;
+}): ReadonlyArray<ThreadPullRequestLink> {
+  const candidates = (input.pullRequests ?? []).filter(
+    (link) =>
+      link.watch === undefined &&
+      link.source !== "stack-dismissed" &&
+      link.snapshot?.state !== "merged" &&
+      link.snapshot?.state !== "closed" &&
+      link.endedWatch?.stoppedAt !== undefined,
+  );
+  if (candidates.length === 0) return [];
+  let earliestRequest = Number.POSITIVE_INFINITY;
+  for (const run of input.runs) {
+    if (run.providerThreadId === input.providerThreadId && run.status !== "rolled_back") {
+      earliestRequest = Math.min(earliestRequest, DateTime.toEpochMillis(run.requestedAt));
+    }
+  }
+  if (!Number.isFinite(earliestRequest)) return [];
+  const lastToldRequest = lastCompletedTurnRequestMs(input);
+  return candidates.filter((link) => {
+    const stoppedAtIso = link.endedWatch?.stoppedAt;
+    if (stoppedAtIso === undefined) return false;
+    const stoppedAt = Date.parse(stoppedAtIso);
+    return (
+      Number.isFinite(stoppedAt) && earliestRequest <= stoppedAt && lastToldRequest <= stoppedAt
+    );
+  });
+}
+
+export function stoppedPullRequestWatchesNote(links: ReadonlyArray<ThreadPullRequestLink>): string {
+  const omitted = links.length - MAX_NOTE_ENTRIES;
+  return [
+    "Stop ended these pull request watches. Call watch_pull_request again if the user still wants updates.",
+    ...links.slice(0, MAX_NOTE_ENTRIES).map((link) => `- #${link.number} (${link.url})`),
+    ...(omitted > 0 ? [`- and ${omitted} more`] : []),
+  ].join("\n");
+}
+
+/**
+ * Whether the run before this one on its provider thread failed and Test Rig interrupted its turn.
+ * Claude records that interrupt as the user rejecting the running tool, so the next turn corrects it.
+ */
+export function previousTurnInterruptedOnFailure(input: {
+  readonly run: Pick<OrchestrationV2Run, "id" | "providerThreadId">;
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly providerTurns: ReadonlyArray<
+    Pick<OrchestrationV2ProviderTurn, "runAttemptId" | "ordinal" | "status">
+  >;
+}): boolean {
+  const previous = latestStartedRun(
+    input.runs.filter((candidate) => candidate.id !== input.run.id),
+    input.run.providerThreadId,
+  );
+  return (
+    previous?.status === "failed" &&
+    latestProviderTurnForAttempt(input.providerTurns, previous.activeAttemptId)?.status ===
+      "interrupted"
+  );
+}
+
+export const SERVER_FAILURE_INTERRUPT_NOTE =
+  "A server error interrupted your previous turn. A tool cut short by that interruption may appear as a user rejection. Respect any separate denial or request to stop.";
 
 type ProviderTurnState = Pick<
   OrchestrationV2ProviderTurn,
@@ -259,6 +442,24 @@ export function mergeRestartCancelledBackgroundWork(
   return merged;
 }
 
+/** The last turn that actually ran on this provider thread. */
+export function latestStartedRun(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  providerThreadId: OrchestrationV2Run["providerThreadId"],
+): OrchestrationV2Run | undefined {
+  return runs.reduce<OrchestrationV2Run | undefined>(
+    (latest, run) =>
+      run.providerThreadId === providerThreadId &&
+      run.status !== "queued" &&
+      run.status !== "rolled_back" &&
+      !neverStarted(run) &&
+      (latest === undefined || runRanAfter(run, latest))
+        ? run
+        : latest,
+    undefined,
+  );
+}
+
 /** Runs cut before reaching the provider own no work, except prepared continuations. */
 export function neverStarted(
   run: Pick<OrchestrationV2Run, "startedAt" | "restartContinuationOfRunId">,
@@ -294,4 +495,67 @@ export function latestRestartContinuation(
     current = next;
   }
   return current;
+}
+
+export function restartContinuationBlockReason(
+  projection: {
+    readonly thread: Pick<
+      OrchestrationV2AppThread,
+      "archivedAt" | "deletedAt" | "settledOverride" | "snoozedUntil"
+    >;
+    readonly runtimeRequests: ReadonlyArray<
+      Pick<
+        OrchestrationV2RuntimeRequest,
+        "kind" | "responseCapability" | "status" | "providerTurnId"
+      >
+    >;
+    readonly providerTurns: ReadonlyArray<
+      Pick<
+        OrchestrationV2ProviderTurn,
+        "id" | "runAttemptId" | "ordinal" | "status" | "promptDropped"
+      >
+    >;
+    readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+  },
+  source: Pick<OrchestrationV2Run, "id" | "activeAttemptId" | "completedAt">,
+  now: DateTime.Utc,
+  settled: boolean,
+) {
+  const { thread } = projection;
+  if (thread.archivedAt !== null) return "archived";
+  if (thread.deletedAt !== null) return "deleted";
+  if (thread.settledOverride === "settled") return "settled";
+  if (thread.snoozedUntil != null && DateTime.isGreaterThan(thread.snoozedUntil, now))
+    return "snoozed";
+  const turn = latestProviderTurnForAttempt(projection.providerTurns, source.activeAttemptId);
+  if (
+    !settled &&
+    turn !== undefined &&
+    isDeliveredProviderTurn(turn) &&
+    (turn.status === "completed" || turn.status === "failed" || turn.status === "interrupted")
+  )
+    return "provider-turn-ended";
+  const waitingRequest = projection.runtimeRequests.some(
+    (request) =>
+      request.kind !== "dynamic_tool_call" &&
+      request.kind !== "auth_refresh" &&
+      request.responseCapability.type !== "message" &&
+      (request.status === "pending" ||
+        ((request.status === "expired" || request.status === "cancelled") &&
+          request.responseCapability.type === "not_resumable" &&
+          turn !== undefined &&
+          turn.id === request.providerTurnId)),
+  );
+  if (waitingRequest) return "runtime-request";
+  const waitingSecret = projection.turnItems.some(
+    (item) =>
+      item.type === "secret_request" &&
+      item.runId === source.id &&
+      (item.secretStatus === "pending" ||
+        (item.secretStatus === "cancelled" &&
+          item.completedAt !== null &&
+          source.completedAt !== null &&
+          DateTime.Equivalence(item.completedAt, source.completedAt))),
+  );
+  if (waitingSecret) return "secret-request";
 }

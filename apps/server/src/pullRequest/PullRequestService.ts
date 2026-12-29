@@ -80,8 +80,11 @@ import * as SourceControlProviderRegistry from "../sourceControl/SourceControlPr
 import * as SourceControlRateLimit from "../sourceControl/SourceControlRateLimit.ts";
 import {
   type ProviderChangeRequest,
+  type ProviderChangeRequestActivity,
+  type ProviderRemarkCursor,
   type ProviderListCursor,
   type ProviderChangeRequestWatchFingerprint,
+  type ProviderWatchFeed,
   type PullRequestProviderApi,
   PullRequestProviderError,
 } from "./PullRequestProvider.ts";
@@ -204,7 +207,7 @@ export class PullRequestService extends Context.Service<
     ) => Effect.Effect<A, E | PullRequestError, R>;
     readonly summary: (
       input: PullRequestRef,
-      options?: { readonly recoverTransientFailure?: boolean },
+      options?: { readonly recoverTransientFailure?: boolean; readonly bypassCache?: boolean },
     ) => Effect.Effect<PullRequestSummary, PullRequestError>;
     /**
      * The host-native stack the pull request belongs to, or null when it is not in one or the
@@ -221,13 +224,18 @@ export class PullRequestService extends Context.Service<
     >;
     readonly subscribeRefreshes: Stream.Stream<number>;
     readonly refreshAfterTurn: (projectId: ProjectId) => Effect.Effect<void>;
-    readonly detail: (input: PullRequestRef) => Effect.Effect<PullRequestDetail, PullRequestError>;
+    readonly detail: (
+      input: PullRequestRef,
+      options?: { readonly bypassCache?: boolean },
+    ) => Effect.Effect<PullRequestDetail, PullRequestError>;
     readonly preview: (
       input: PullRequestRef,
     ) => Effect.Effect<PullRequestPreview, PullRequestError>;
     readonly checks: (
       input: PullRequestRef,
     ) => Effect.Effect<PullRequestChecks | null, PullRequestError>;
+    /** An optional event stream under the project’s existing hosting credential. */
+    readonly watchFeed: (input: PullRequestRef) => Effect.Effect<ProviderWatchFeed | null>;
     /**
      * What a pull request watch compares between passes, so it reads detail and activity only
      * when something moved. Null when the host has no fingerprint or gave none for this one.
@@ -238,8 +246,13 @@ export class PullRequestService extends Context.Service<
     readonly activity: (
       input: PullRequestRef,
     ) => Effect.Effect<PullRequestActivity, PullRequestError>;
+    readonly watchActivity: (
+      input: PullRequestRef,
+      cursor?: ProviderRemarkCursor,
+    ) => Effect.Effect<ProviderChangeRequestActivity, PullRequestError>;
     readonly threadComments: (
       input: PullRequestThreadCommentsInput,
+      mode?: "conversation",
     ) => Effect.Effect<PullRequestThreadCommentsResult, PullRequestError>;
     readonly diff: (
       input: PullRequestDiffInput,
@@ -323,7 +336,7 @@ const ACTION_ACCESS_REFUSALS: Record<PullRequestAction, string> = {
     "You need write access on this repository to stop it being merged for you once it is ready.",
   revert: "You need write access on this repository to open a revert pull request.",
   "approve-workflows":
-    "You need write access on this repository to approve workflows from a fork pull request.",
+    "You need write access on this repository to approve workflows for this pull request.",
 };
 
 /**
@@ -596,6 +609,7 @@ function withRateLimitBackoff(
     ...(api.getChangeRequestStack === undefined
       ? {}
       : { getChangeRequestStack: wrap("getChangeRequestStack", api.getChangeRequestStack) }),
+    ...(api.watchFeed === undefined ? {} : { watchFeed: wrap("watchFeed", api.watchFeed) }),
     ...(api.getChangeRequestWatchFingerprint === undefined
       ? {}
       : {
@@ -1767,36 +1781,45 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  const activityUncached: PullRequestService["Service"]["activity"] = (input) =>
+  const readActivity = (input: PullRequestRef, mode?: "conversation" | ProviderRemarkCursor) =>
     requireProject(input).pipe(
       Effect.flatMap((project) =>
         project.api
-          .getChangeRequestActivity({
-            cwd: project.project.workspaceRoot,
-            repository: project.repository,
-            host: project.host,
-            number: input.number,
-          })
-          .pipe(
-            Effect.mapError(toPullRequestError("activity")),
-            Effect.map((activity): PullRequestActivity => ({
-              ...(activity.author === undefined ? {} : { author: activity.author }),
-              ...(activity.reviewers === undefined ? {} : { reviewers: activity.reviewers }),
-              comments: activity.comments,
-              commentCount: activity.commentCount,
-              commentsTruncated: activity.commentsTruncated,
-              ...(activity.reviewThreadsTruncated === undefined
-                ? {}
-                : { reviewThreadsTruncated: activity.reviewThreadsTruncated }),
-              reviewThreads: activity.reviewThreads,
-              commits: activity.commits,
-              ...(activity.reactions === undefined ? {} : { reactions: activity.reactions }),
-            })),
-          ),
+          .getChangeRequestActivity(
+            {
+              cwd: project.project.workspaceRoot,
+              repository: project.repository,
+              host: project.host,
+              number: input.number,
+            },
+            mode,
+          )
+          .pipe(Effect.mapError(toPullRequestError("activity"))),
       ),
     );
 
-  const threadComments: PullRequestService["Service"]["threadComments"] = (input) =>
+  const activityUncached: PullRequestService["Service"]["activity"] = (input) =>
+    readActivity(input).pipe(
+      Effect.map((activity): PullRequestActivity => ({
+        ...(activity.author === undefined ? {} : { author: activity.author }),
+        ...(activity.reviewers === undefined ? {} : { reviewers: activity.reviewers }),
+        comments: activity.comments,
+        commentCount: activity.commentCount,
+        commentsTruncated: activity.commentsTruncated,
+        ...(activity.reviewThreadsTruncated === undefined
+          ? {}
+          : { reviewThreadsTruncated: activity.reviewThreadsTruncated }),
+        reviewThreads: activity.reviewThreads,
+        commits: activity.commits,
+        ...(activity.reactions === undefined ? {} : { reactions: activity.reactions }),
+      })),
+    );
+
+  // Watch cursors and host dates are transient, outside the client activity cache and wire schema.
+  const watchActivity: PullRequestService["Service"]["watchActivity"] = (input, cursor) =>
+    readActivity(input, cursor ?? "conversation");
+
+  const threadComments: PullRequestService["Service"]["threadComments"] = (input, mode) =>
     requireProject(input).pipe(
       Effect.flatMap(
         (project): Effect.Effect<PullRequestThreadCommentsResult, PullRequestError> => {
@@ -1809,14 +1832,17 @@ export const make = Effect.gen(function* () {
               }),
             );
           }
-          return read({
-            cwd: project.project.workspaceRoot,
-            repository: project.repository,
-            host: project.host,
-            number: input.number,
-            threadId: input.threadId,
-            cursor: input.cursor,
-          }).pipe(Effect.mapError(toPullRequestError("threadComments")));
+          return read(
+            {
+              cwd: project.project.workspaceRoot,
+              repository: project.repository,
+              host: project.host,
+              number: input.number,
+              threadId: input.threadId,
+              cursor: input.cursor,
+            },
+            mode,
+          ).pipe(Effect.mapError(toPullRequestError("threadComments")));
         },
       ),
     );
@@ -2838,9 +2864,12 @@ export const make = Effect.gen(function* () {
 
   const summary: PullRequestService["Service"]["summary"] = (input, options) => {
     const key = refCacheKey(input);
-    const cached = persistedRead(input, "summary", summaryCodec, summaryUncached(input));
+    const cached = options?.bypassCache
+      ? summaryUncached(input)
+      : persistedRead(input, "summary", summaryCodec, summaryUncached(input));
     const held = lastGoodSummary.peek(key);
-    return held !== undefined &&
+    return !options?.bypassCache &&
+      held !== undefined &&
       input.allowStale !== false &&
       (options?.recoverTransientFailure !== false || held.state === "merged")
       ? Effect.succeed(held)
@@ -3046,7 +3075,8 @@ export const make = Effect.gen(function* () {
     if (next.updatedAt !== current.updatedAt) return next.updatedAt > current.updatedAt;
     return (next.observedAt ?? -Infinity) >= (current.observedAt ?? -Infinity);
   };
-  const detail: PullRequestService["Service"]["detail"] = (input) => {
+  const detail: PullRequestService["Service"]["detail"] = (input, options) => {
+    if (options?.bypassCache) return detailUncached(input);
     const key = refCacheKey(input);
     // Record the summary from a host or cache read, not the stale value
     // `serveHeld` returns immediately. Skip the write when that read is older
@@ -3373,10 +3403,24 @@ export const make = Effect.gen(function* () {
     refreshAfterTurn,
     detail: credentialCached(detail),
     checks: credentialCached((input) => Cache.get(checksCache, refCacheKey(input))),
+    watchFeed: (input) =>
+      requireProject(input).pipe(
+        Effect.flatMap(
+          (project) =>
+            project.api.watchFeed?.({
+              cwd: project.project.workspaceRoot,
+              host: project.host,
+              repository: project.repository,
+              number: input.number,
+            }) ?? Effect.succeed(null),
+        ),
+        Effect.orElseSucceed(() => null),
+      ),
     watchFingerprint: credentialCached((input) =>
       Cache.get(watchFingerprintCache, refCacheKey(input)),
     ),
     activity: credentialCached(activity),
+    watchActivity: credentialCached(watchActivity),
     preview: credentialCached(preview),
     threadComments,
     diff: credentialCached(diff),

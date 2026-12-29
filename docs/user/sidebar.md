@@ -85,6 +85,14 @@ Working threads are dimmer than ready threads, and threads waiting on background
 work use quieter titles. Hover or focus a row to brighten it. The open thread, selected threads, unread results,
 and threads needing an approval or answer stay prominent.
 
+**Needs you** appears when a task needs you to sign in or take another action.
+If Claude finishes with an action still blocked by Auto, the thread shows
+**Needs you** until you open it. The conversation explains what was blocked.
+An approval request still has its own **Approval** label.
+
+A scheduled check that has nothing to report leaves your earlier unread result
+in place. **Mark unread** applies to the last result the agent reported.
+
 New threads in a repository show their branch even if you never open **Changes**.
 Opening a thread with a missing branch label fills it from that thread's current
 checkout. Existing branch associations stay unchanged.
@@ -160,14 +168,16 @@ collapsed, and sidebar search still finds every thread in it.
 
 Threads return to the top of the main list when they finish, fail, or need an
 approval, answer, or plan review, including requests from delegated children.
-Background agents, PR watches, and background commands or monitors the agent
-says it is waiting on stay in Working while they need no attention. They show
-**Waiting** instead of **Working**, with how long they have waited. A thread
-whose agent is waiting on another conversation also shows **Waiting**. A dev server or other process an agent
-leaves running does not keep a thread there; the thread finishes as usual, and
-the open thread shows the process as **Running** with **Stop** below its last message. Pinned threads stay pinned; snoozed and
-settled threads keep their own sections. This changes only sidebar presentation
-and does not stop, snooze, or settle any work.
+A thread waiting on a background agent, another conversation, a command or a
+monitor shows **Waiting** with the elapsed time. A [PR watch](pull-requests.md#watching-a-pull-request)
+normally keeps the thread in Working while checks run. If the agent is
+responsible for merging, the thread can stay there through the merge.
+A thread can return to your inbox and still receive later PR updates.
+
+A dev server or other process left running appears as **Running** with
+**Stop** below the last message. The thread can still finish. Pinned,
+snoozed and settled threads keep their own sections. Changing the sidebar
+layout leaves the work running.
 
 The Working section is on by default. To keep busy threads in the main list,
 turn off **Working section** in **Settings → General**. The choice is saved on this

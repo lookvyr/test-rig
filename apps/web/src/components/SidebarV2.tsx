@@ -615,12 +615,10 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
 
   // Same semantics as v1 (never-visited counts as read): flipping the beta
   // flag must not light up every historical thread as unread.
-  const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
-  // A side chat asks its user directly, so its approvals and questions flag the parent's row.
-  const sideChatInput = useAtomValue(environmentThreadShells.sideChatInputAtom(threadRef));
-  const ownStatus = resolveSidebarV2Status(thread);
-  const status =
-    ownStatus === "approval" || ownStatus === "input" ? ownStatus : (sideChatInput ?? ownStatus);
+  const visitedThread = { ...thread, lastVisitedAt };
+  const isUnread = hasUnseenCompletion(visitedThread);
+  const status = resolveSidebarV2Status(visitedThread);
+  const needsAttention = status === "approval" || status === "input" || status === "action";
   // A woken thread reappears at its original position (the sort is
   // deliberately static), so the pill has to carry the weight. Snoozing is
   // an explicit act, so the pill clears only when the user re-engages:
@@ -670,9 +668,9 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
               icon: "approval" as const,
               className: "text-warning-foreground",
             }
-          : status === "input"
+          : status === "input" || status === "action"
             ? {
-                label: "Input",
+                label: status === "input" ? "Input" : "Needs you",
                 icon: "input" as const,
                 className: "text-indigo-600 dark:text-indigo-300",
               }
@@ -939,7 +937,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                 visibleCardLines.some((line) => props.rowLayout?.[line]?.includes("title:wrap"))
                 ? "line-clamp-2 break-words"
                 : "truncate",
-              isUnread || isWoke || status === "approval" || status === "input"
+              isUnread || isWoke || needsAttention
                 ? "text-foreground"
                 : shouldRecede
                   ? "text-secondary-label redesign:text-foreground/75 redesign:group-hover/v2-row:text-foreground redesign:group-focus-visible/v2-row:text-foreground"
@@ -949,7 +947,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
             )
           : cn(
               "truncate group-hover/v2-row:text-foreground",
-              props.isActive || isWoke || status === "approval" || status === "input"
+              props.isActive || isWoke || needsAttention
                 ? "text-foreground"
                 : isUnread
                   ? "text-muted-foreground"
@@ -1330,9 +1328,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
   const layout = props.rowLayout;
   const hasForm = (value: string) =>
     layout && visibleCardLines.some((line) => layout[line]?.includes(value));
-  const subagents = layout
-    ? thread.pendingBackgroundTasks.filter((task) => task.kind === "subagent").length
-    : 0;
+  const subagents = thread.runningSubagentCount ?? 0;
 
   const metaLineEmpty =
     !thread.branch &&

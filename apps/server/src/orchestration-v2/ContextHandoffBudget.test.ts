@@ -146,6 +146,39 @@ describe("handoff budget", () => {
       }),
     );
     assert.equal(historyResponseItems([command!], "Activity")[1]?.type, "message");
+    const sent = {
+      ...base,
+      type: "dynamic_tool" as const,
+      status: "completed" as const,
+      toolName: "mcp__test_rig__send_to_user",
+      input: { message: "private" },
+      output: { sentMessage: "What the user saw" },
+    };
+    assert.equal(historicalMessage(sent)?.kind, "assistant_message");
+    assert.equal(historicalMessage(sent)?.text, "What the user saw");
+    assert.isNull(historicalMessage({ ...sent, status: "failed" }));
+    assert.isNull(historicalMessage({ ...sent, output: { ...sent.output, isError: true } }));
+    assert.isNull(historicalMessage({ ...sent, toolName: "mcp__foreign__send_to_user" }));
+  });
+
+  it("keeps genuine user instructions ahead of short automated wakes and compaction prompts", () => {
+    const instruction = message("real", "user", "Preserve the release policy. " + "a".repeat(630));
+    const wake = { ...message("wake", "user", "A timer fired."), automatedPrompt: true };
+    const compact = message("compact", "user", "/compact");
+    const selected = selectHistory({
+      messages: [instruction, wake, compact],
+      coverage: "History",
+      budget: 1_550,
+    });
+    assert.deepEqual(selected.messages, [instruction]);
+    assert.deepEqual(
+      selectHistory({
+        messages: [instruction, wake, { ...compact, compactionCommand: false }],
+        coverage: "History",
+        budget: 1_550,
+      }).messages.at(-1)?.itemId,
+      "compact",
+    );
   });
 
   it("retains short conversations verbatim in role and order", () => {

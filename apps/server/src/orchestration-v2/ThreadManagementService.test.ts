@@ -8,6 +8,7 @@ const workspaceTestLayer = Layer.mergeAll(
 import { expect, it } from "@effect/vitest";
 import {
   CommandId,
+  RuntimeRequestId,
   MessageId,
   NodeId,
   type OrchestrationV2Command,
@@ -73,6 +74,24 @@ it("stamps authoritative provenance on commands that create threads or messages"
   });
   expect(stamped).toMatchObject({ createdBy: "user", creationSource: "web" });
   expect(stamped).not.toHaveProperty("reviewPullRequest");
+});
+
+it("discards client-supplied agent attribution on question answers", () => {
+  const stamped = ThreadManagementService.withCreationProvenance(
+    {
+      type: "runtime-request.respond",
+      commandId: CommandId.make("command:respond"),
+      requestId: RuntimeRequestId.make("request:question"),
+      threadId: ThreadId.make("thread:child"),
+      createdBy: "agent",
+      creationSource: "mcp",
+      answeredBy: { threadId: ThreadId.make("thread:parent") },
+      answers: { color: "Green" },
+    },
+    { createdBy: "user", creationSource: "web" },
+  );
+  expect(stamped).toMatchObject({ createdBy: "user", creationSource: "web" });
+  expect(stamped).not.toHaveProperty("answeredBy");
 });
 
 it("leaves commands that do not create durable authored content unchanged", () => {

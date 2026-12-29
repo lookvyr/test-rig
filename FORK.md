@@ -17,10 +17,12 @@ work backlog. Linear owns actionable work and current status.
 Test Rig began from T3 Code release tag `v0.0.32`, commit
 `239ef1c54df2f657912ccb5b8e25193d49d90417`, with its full history preserved.
 
-Test Rig is upstream-aware, not upstream-compatible at all costs. It stays
-close to T3 Code in the local core and may diverge confidently at product
-edges. Stable release tags are the preferred intake points; daily merges from
-upstream's main branch and isolated UI cherry-picks are not the default.
+For local agent development, match upstream behavior and implementation unless
+a documented fork boundary or explicit product decision calls for a difference.
+Include nearby prerequisites, tests and relevant refactors. Flag a possible
+boundary conflict before crossing it, and call out proposed dependency upgrades.
+Stable releases remain the usual intake points. Feature preparation may target
+a specific upstream base commit before the feature merges.
 
 For each cohesive upstream change, Test Rig may choose one of three paths:
 
@@ -156,7 +158,12 @@ permission checks.
 New work defaults to Auto. Spawned threads, delegates and scheduled work use
 Auto or Full access only. Manual modes may not spawn work. Provider restrictions
 and review still apply. In particular, Claude in Auto pre-approves read-only
-Test Rig tools and reviews writes through its classifier.
+Test Rig tools and reviews writes through its classifier. Reading a delegated
+result with `task_status` or `t3_thread_read` can acknowledge its notification.
+Both calls stay pre-approved as reads. Children inherit the
+parent's mode by default. An Auto denial or interrupted turn does not silently
+promote a child to Full access. Keep the separate one-time confirmations for
+built-in GitHub and Jira writes, including in Full access.
 
 ## Stop behavior
 
@@ -166,12 +173,23 @@ watches, and suppresses pending delegated-result wakeups. A child can also be
 stopped directly from the Agents list; this stops its descendants without
 stopping its parent or siblings. Independent historical forks remain independent.
 This replaces the earlier nonrecursive Stop decision recorded in the V2 audits.
-Explicit run-targeted requests still reject stale Stops rather than interrupting
-a newer parent run. As of October 13, PR watches follow upstream lifecycle rules:
-settling or archiving ends them, and restoring the conversation does not restart
-them. Parent conversations own watches; subagents report back instead. Active
-watches keep a conversation in Working between updates. Test Rig retains its
-additional approval-decision and merge-readiness notifications.
+The server resolves current work for a conversation Stop, even when the
+parent is idle. A Stop targeting a specific run must reject a stale run ID.
+
+## Pull request watches
+
+New delegated tasks report PRs to their parent, which owns the watches.
+Temporarily managing an existing user thread must preserve its ability to
+start, keep and stop its own watches. Returning it must preserve those watches
+too. Settling or archiving ends watches. Restoring a conversation leaves them off.
+
+New watches default to `checks`. They can leave Working once checks finish
+and still wake on later news. Use `merged` when responsible for merging or
+waiting for a merge. Existing watches retain that behavior on upgrade.
+Preserve approval-decision and merge-readiness notifications. Neither setting
+authorizes a merge. GitHub.com watch subscriptions can use the project's
+existing GitHub credentials directly with GitHub while hosting is enabled.
+Keep polling available and do not add a relay or another sign-in.
 
 ## Independent identity and state
 

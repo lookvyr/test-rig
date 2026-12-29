@@ -126,6 +126,9 @@ it.effect.each(["sqlite", "memory"] as const)(
       assert.isFalse(yield* store.canStartQueuedRun(threadId));
       yield* putRun(run);
       const blocker = { ...run, id: RunId.make("blocker"), ordinal: 2 };
+      // A new answer skips a paused message while leaving that earlier message on hold.
+      yield* putRun({ ...blocker, queueHeld: true });
+      assert.isTrue(yield* store.canStartQueuedRun(threadId));
       for (const status of ["preparing", "starting", "running", "waiting"] as const) {
         yield* putRun({ ...blocker, status });
         assert.isFalse(yield* store.canStartQueuedRun(threadId));

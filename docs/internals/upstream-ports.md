@@ -1,5 +1,11 @@
 # Selected upstream ports
 
+## Captain prerequisites
+
+[Captain preparation and port checklist](captain-mode-preparation.md) records
+the upstream revisions, delegation and watch changes, local decisions and
+the work that still belongs with [#67294](https://github.com/pingdotgg/t3code/pull/67294).
+
 ## Native fork recovery
 
 Adapted [#27729](https://github.com/pingdotgg/t3code/commit/c3e5bfc027176c17c7d16e0d758eed120656e7b9).

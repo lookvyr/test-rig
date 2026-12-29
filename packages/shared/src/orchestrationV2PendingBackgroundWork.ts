@@ -3,6 +3,7 @@ import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2Run,
   OrchestrationV2TurnItem,
+  OrchestrationV2ThreadShell,
   ThreadId,
   ThreadPullRequestLink,
 } from "@t3tools/contracts";
@@ -164,7 +165,9 @@ type PendingBackgroundWorkRun = Pick<OrchestrationV2Run, "id" | "ordinal" | "sta
 type PendingBackgroundWorkPullRequest = Pick<
   ThreadPullRequestLink,
   "host" | "repository" | "number" | "url" | "source" | "watch"
->;
+> & {
+  readonly snapshot?: Pick<NonNullable<ThreadPullRequestLink["snapshot"]>, "state"> | null;
+};
 
 type PendingBackgroundWorkProviderThread = Pick<
   OrchestrationV2ProviderThread,
@@ -298,8 +301,8 @@ export function pendingBackgroundTurnItems<Item extends PendingBackgroundWorkTur
  * Sources:
  * - Provider-thread roster (Claude SDK background tasks)
  * - Active command_execution / dynamic_tool / subagent turn items
- * - Pull request watches, as monitors: a watch wakes the agent, so the thread
- *   stays working between wakes instead of returning to the inbox. Callers
+ * - Pull request watches remain monitors after their checks finish. Only
+ *   pending checks or an outstanding merge hold completion. Callers
  *   that pick a run to interrupt leave `pullRequests` out; Stop ends watches
  *   on its own.
  *
@@ -385,6 +388,62 @@ export function derivePendingBackgroundWork(input: {
   });
 }
 
+/** Count active subagents during a foreground run as well as after it settles. */
+export function deriveRunningSubagentCount(input: {
+  readonly latestRun?: PendingBackgroundWorkRun | null | undefined;
+  readonly providerThreads: ReadonlyArray<PendingBackgroundWorkProviderThread>;
+  readonly turnItems: ReadonlyArray<PendingBackgroundWorkTurnItem>;
+  readonly activeProviderThreadId?: string | null;
+  readonly runs?: ReadonlyArray<PendingBackgroundWorkRun>;
+}): number {
+  if (input.latestRun?.status === "rolled_back") return 0;
+
+  // A roster entry can precede the turn item that identifies its child thread.
+  // Reconcile native task IDs before collapsing multiple tasks for one child.
+  const byTaskId = new Map<string, ThreadId | null>();
+  function add(taskId: string, childThreadId?: ThreadId | null) {
+    if (taskId && byTaskId.get(taskId) == null) byTaskId.set(taskId, childThreadId ?? null);
+  }
+  for (const thread of input.providerThreads) {
+    if (input.activeProviderThreadId != null && thread.id !== input.activeProviderThreadId)
+      continue;
+    for (const task of thread.pendingBackgroundTasks ?? []) {
+      if (task.kind === "subagent") add(task.taskId, task.childThreadId);
+    }
+  }
+  for (const item of pendingBackgroundTurnItems(input)) {
+    if (item.type === "subagent") add(nativeTaskIdFromTurnItem(item), item.childThreadId);
+  }
+
+  const children = new Set<ThreadId>();
+  let nativeCount = 0;
+  for (const child of byTaskId.values()) {
+    if (child === null) nativeCount++;
+    else children.add(child);
+  }
+  return nativeCount + children.size;
+}
+
+const PULL_REQUEST_WATCH_TASK_ID = "pull-request-watch:";
+
+export const isPullRequestWatchTask = (task: Pick<PendingBackgroundWorkTask, "taskId">) =>
+  task.taskId.startsWith(PULL_REQUEST_WATCH_TASK_ID);
+
+/**
+ * A monitor wakes the agent once per line, so a progress wake run's completion waits for the
+ * monitor to end. A pull request watch wakes only on news and holds while its checks run.
+ */
+export function monitorHoldsWakeCompletion(
+  thread: Pick<OrchestrationV2ThreadShell, "latestRunBackgroundWake" | "pendingBackgroundTasks">,
+): boolean {
+  return (
+    thread.latestRunBackgroundWake === true &&
+    (thread.pendingBackgroundTasks ?? []).some(
+      (task) => task.kind === "monitor" && !isPullRequestWatchTask(task),
+    )
+  );
+}
+
 function pullRequestWatchTasks(
   pullRequests: ReadonlyArray<PendingBackgroundWorkPullRequest> | undefined,
 ): Array<PendingBackgroundWorkTask> {
@@ -393,10 +452,15 @@ function pullRequestWatchTasks(
       ? []
       : [
           {
-            taskId: `pull-request-watch:${threadPullRequestKeyOf(link)}`,
+            taskId: `${PULL_REQUEST_WATCH_TASK_ID}${threadPullRequestKeyOf(link)}`,
             description: `Watching pull request #${link.number}`,
             kind: "monitor" as const,
-            awaited: true as const,
+            // Leave a merged PR waiting until its final read has delivered the news.
+            ...(link.watch.checksPending === false &&
+            link.watch.until !== "merged" &&
+            link.snapshot?.state !== "merged"
+              ? {}
+              : { awaited: true as const }),
           },
         ],
   );

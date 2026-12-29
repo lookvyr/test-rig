@@ -19,10 +19,12 @@ const credential = {
 };
 
 it.effect(
-  "reuses unchanged checks and catches reruns, later pages, fork approvals, pushes and account changes",
+  "reuses unchanged checks and catches reruns, later pages, approvals, pushes and account changes",
   () =>
     Effect.gen(function* () {
       let sha = "a".repeat(40);
+      let headRepo = 2;
+      let testingMerge = false;
       let changed = "";
       let reads = 0;
       const requests: string[] = [];
@@ -49,11 +51,19 @@ it.effect(
                   body: !modified
                     ? ""
                     : head
-                      ? encodeJson({ head: { sha, repo: { id: 2 } }, base: { repo: { id: 1 } } })
+                      ? encodeJson({
+                          head: { sha, repo: { id: headRepo } },
+                          base: { repo: { id: 1 } },
+                        })
                       : runs
                         ? encodeJson({
                             workflow_runs: [
-                              { id: 9, status: "completed", conclusion: "action_required" },
+                              {
+                                id: 9,
+                                status: "completed",
+                                conclusion: "action_required",
+                                ...(headRepo === 1 && { pull_requests: [{ number: 1 }] }),
+                              },
                             ],
                           })
                         : "{}",
@@ -74,6 +84,7 @@ it.effect(
           ] satisfies PullRequestCheck[],
           headSha: sha,
           workflowApprovalsRequired: 0,
+          ...(testingMerge && { checksMergeSha: "test-merge" }),
         };
       });
       const poll = (identity = credential) =>
@@ -104,10 +115,23 @@ it.effect(
       }
       expect(reads).toBe(5);
       sha = "b".repeat(40);
+      headRepo = 1;
       changed = "/pulls/1";
       requests.length = 0;
       yield* poll();
       expect(reads).toBe(6);
+      // Same-repository approvals require an explicit PR association, even on a cached read.
+      expect(known.at(-1)).toEqual({
+        headSha: sha,
+        runs: [
+          {
+            id: 9,
+            status: "completed",
+            conclusion: "action_required",
+            pull_requests: [{ number: 1 }],
+          },
+        ],
+      });
       expect(
         requests
           .filter((endpoint) => endpoint.includes("/commits/"))
@@ -117,8 +141,12 @@ it.effect(
       yield* poll({ ...credential, credentialFingerprint: "two" });
       expect(reads).toBe(7);
       yield* TestClock.adjust("5 minutes");
+      testingMerge = true;
       yield* poll();
       expect(reads).toBe(8);
+      // All the REST validators belong to the head. The merge's checks must still be refreshed.
+      yield* poll();
+      expect(reads).toBe(9);
     }),
 );
 

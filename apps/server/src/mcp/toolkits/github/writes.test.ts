@@ -45,6 +45,7 @@ it.effect("publishes only the reviewed object and asks separately before opening
       labels: ["test"],
     });
     expect(output).toMatchObject({ number: 9, created: true, headBranch: "feature" });
+    expect(output.next).toContain("Test Rig linked");
     expect(h.approvals).toHaveLength(2);
     expect(h.approvals[0]).toContain("Publish");
     expect(h.approvals[1]).toContain("A useful change");

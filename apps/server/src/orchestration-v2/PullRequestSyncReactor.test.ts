@@ -458,7 +458,19 @@ describe("PullRequestSyncReactor", () => {
             const reactor = yield* startAndSweep(fixture);
             yield* linksFrom(fixture, reactor, [
               commandRan(MERGING_THREAD, 'echo "git push origin"', undefined, "quoted"),
-              commandRan(MERGING_THREAD, "git push origin feature", undefined, "push"),
+              commandRan(MERGING_THREAD, "cafe stack submit", undefined, "other-host"),
+              commandRan(
+                MERGING_THREAD,
+                "cat <<EOF\n git push origin feature\nEOF",
+                undefined,
+                "docs",
+              ),
+              commandRan(
+                MERGING_THREAD,
+                "cat <<EOF > /tmp/file && env -u GH_TOKEN git push origin feature\ndocs\nEOF",
+                undefined,
+                "push",
+              ),
             ]);
             const pushed = yield* Ref.get(fixture.reopens);
             assert.equal(pushed.length, 2);
@@ -1358,6 +1370,63 @@ describe("PullRequestSyncReactor", () => {
       input: "cat > /tmp/notes.md <<'EOF'\nEOF\ngh pr create --fill",
       output: "https://github.com/owner/repository/pull/124",
       linked: [124],
+    },
+    {
+      name: "a create that unsets a token for the command",
+      input: "env -u GITHUB_TOKEN gh pr create --fill",
+      output: "https://github.com/owner/repository/pull/124",
+      linked: [124],
+    },
+    {
+      name: "a create whose quoted heredoc body has a lone quote and mentions a listing command",
+      input:
+        'gh pr create --title "x" --body "$(cat <<\'EOF\'\nA 5" margin; see gh pr status\nuses gh api\nEOF\n)"',
+      output: "https://github.com/owner/repository/pull/42",
+      linked: [42],
+    },
+    {
+      name: "the new alias through env with several unset options",
+      input: "env -uGITHUB_TOKEN --unset GH_TOKEN --unset=GH_HOST gh pr new --fill",
+      output: "https://github.com/owner/repository/pull/124",
+      linked: [124],
+    },
+    {
+      name: "a create following a here-string",
+      input: "grep ready <<<ready && gh pr create --fill",
+      output: "https://github.com/owner/repository/pull/124",
+      linked: [124],
+    },
+    {
+      name: "a create after a heredoc opener on the same line",
+      input:
+        "cat <<EOF > /tmp/msg && gh pr create --body-file /tmp/msg\nThe body says gh pr list.\nEOF",
+      output: "https://github.com/owner/repository/pull/124",
+      linked: [124],
+    },
+    {
+      name: "a create following a quoted heredoc marker",
+      input: "printf '<<EOF' && gh pr create --fill",
+      output: "https://github.com/owner/repository/pull/124",
+      linked: [124],
+    },
+    {
+      name: "two different repositories with the same PR number",
+      input: "gh pr create --fill -R owner/a && gh pr new --fill -R owner/b",
+      output: "https://github.com/owner/a/pull/124\nhttps://github.com/owner/b/pull/124",
+      linked: [124, 124],
+    },
+    {
+      name: "the alias quoted in a command argument",
+      input: "printf $'the example is: \\'gh pr new --fill\\''; gh pr view 124 --json url",
+      output: "https://github.com/owner/repository/pull/124",
+      linked: [],
+    },
+    {
+      name: "an existing PR printed by a heredoc beside a create",
+      input:
+        "cat <<EOF; gh pr create --fill >/dev/null\nhttps://github.com/owner/repository/pull/124\nEOF",
+      output: "https://github.com/owner/repository/pull/124",
+      linked: [],
     },
     {
       name: "a read with no create",

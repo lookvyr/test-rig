@@ -11,11 +11,13 @@ const state = vi.hoisted(() => ({
   respond: vi.fn(),
   canRespond: true,
   approvalsAtom: null as unknown,
+  childrenAtom: null as unknown,
 }));
 vi.mock("../../state/session", () => ({ useEnvironmentScope: () => state.canRespond }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => state.respond }));
 vi.mock("../../state/threads", () => ({
   childThreadApprovalsAtom: () => state.approvalsAtom,
+  environmentThreadShells: { childThreadInputsAtom: () => state.childrenAtom },
   threadEnvironment: { respondToApproval: {} },
 }));
 vi.mock("./ComposerPendingApprovalActions", () => ({
@@ -59,6 +61,8 @@ it("routes child decisions to their environment and permits retry after failure"
       },
     },
   ]);
+  state.childrenAtom = Atom.make([]);
+  const open = vi.fn();
   state.canRespond = true;
   state.respond.mockReset();
   state.respond
@@ -70,7 +74,7 @@ it("routes child decisions to their environment and permits retry after failure"
     await act(async () => {
       renderer = create(
         <RegistryContext.Provider value={registry}>
-          <ChildThreadApprovals threadRef={parent} />
+          <ChildThreadApprovals threadRef={parent} onOpenThread={open} />
         </RegistryContext.Provider>,
       );
     });
@@ -90,11 +94,24 @@ it("routes child decisions to their environment and permits retry after failure"
     await act(async () => {
       renderer!.update(
         <RegistryContext.Provider value={registry}>
-          <ChildThreadApprovals threadRef={parent} />
+          <ChildThreadApprovals threadRef={parent} onOpenThread={open} />
         </RegistryContext.Provider>,
       );
     });
     expect(renderer!.root.findByType("button").props.disabled).toBe(true);
+    state.approvalsAtom = Atom.make([]);
+    state.childrenAtom = Atom.make([
+      { id: child.threadId, title: "Compile task", hasPendingUserInput: true },
+    ]);
+    await act(async () => {
+      renderer!.update(
+        <RegistryContext.Provider value={registry}>
+          <ChildThreadApprovals threadRef={parent} onOpenThread={open} />
+        </RegistryContext.Provider>,
+      );
+    });
+    await act(async () => renderer!.root.findByType("button").props.onClick());
+    expect(open).toHaveBeenCalledWith(child.threadId);
   } finally {
     await act(async () => renderer?.unmount());
     registry.dispose();

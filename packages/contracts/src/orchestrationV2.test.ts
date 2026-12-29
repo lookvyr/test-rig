@@ -372,6 +372,19 @@ describe("orchestration V2 contracts", () => {
     expect(checkpoint.parentCheckpointId).toBe(CheckpointId.make("checkpoint-root-1"));
   });
 
+  it("accepts current-work Stop without exposing the server's cancellation controls", () => {
+    const stop = { type: "thread.stop", commandId: "stop", threadId: "parent" };
+    expect(
+      decodeOrchestrationV2Command({
+        ...stop,
+        stopDelegatedTasks: false,
+        expectedParentThreadId: "other",
+        ancestorStopCommandId: "original-stop",
+        cancelTask: { parentThreadId: "other", taskId: "task" },
+      }),
+    ).toEqual(stop);
+  });
+
   it("only accepts switches for app-owned servers and stable library IDs", () => {
     const command = {
       type: "thread.tool-overrides.set",
@@ -438,6 +451,13 @@ describe("orchestration V2 contracts", () => {
       throw new Error(`Expected run.created, received ${event.type}.`);
     }
     expect(event.payload.id).toBe(RunId.make("run-1"));
+    expect(event.payload.permissionDenied).toBeUndefined();
+    const blocked = decodeOrchestrationV2DomainEvent({
+      ...event,
+      type: "run.updated",
+      payload: { ...event.payload, status: "completed", completedAt: now, permissionDenied: true },
+    });
+    expect(blocked.type === "run.updated" && blocked.payload.permissionDenied).toBe(true);
   });
 
   it("decodes app-owned delegated task commands", () => {
@@ -1055,7 +1075,39 @@ describe("orchestration V2 contracts", () => {
     });
 
     expect(shell.pendingBackgroundTasks).toEqual([]);
+    expect(shell.latestRunPermissionDenied).toBeUndefined();
+    expect(
+      decodeOrchestrationV2ThreadShell({ ...shell, latestRunPermissionDenied: true })
+        .latestRunPermissionDenied,
+    ).toBe(true);
   });
+});
+
+it("retains blocked-call notice levels in stored and wire events", () => {
+  for (const level of ["info", "warning", undefined]) {
+    const notice = decodeOrchestrationV2TurnItem({
+      id: "tool-blocked",
+      threadId: "thread",
+      runId: "run-1",
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      type: "system_notice",
+      message: "Claude Code blocked Bash",
+      ...(level === undefined ? {} : { level }),
+      status: "completed",
+      title: null,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    });
+    const wire = encodeOrchestrationV2TurnItemJson(notice);
+    expect(wire.type === "system_notice" && wire.level).toBe(level);
+    expect(decodeOrchestrationV2TurnItemJson(wire)).toEqual(notice);
+  }
 });
 
 it("preserves tool cancellation and denial metadata through persisted and wire schemas", () => {

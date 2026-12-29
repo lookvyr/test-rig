@@ -188,7 +188,7 @@ describe("Codex MCP elicitation approvals", () => {
     });
   });
 
-  it("declines required form fields that an approval prompt cannot collect", () => {
+  it("cancels required form fields that an approval prompt cannot collect", () => {
     const inputRequest = {
       ...request,
       requestedSchema: {
@@ -201,7 +201,7 @@ describe("Codex MCP elicitation approvals", () => {
     } satisfies EffectCodexSchema.McpServerElicitationRequestParams;
 
     NodeAssert.deepStrictEqual(toMcpElicitationResponse(inputRequest, "accept"), {
-      action: "decline",
+      action: "cancel",
     });
   });
 
@@ -217,7 +217,7 @@ describe("Codex MCP elicitation approvals", () => {
     } satisfies EffectCodexSchema.McpServerElicitationRequestParams;
 
     NodeAssert.deepStrictEqual(toMcpElicitationResponse(urlRequest, "accept"), {
-      action: "decline",
+      action: "cancel",
     });
   });
 

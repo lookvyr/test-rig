@@ -216,7 +216,20 @@ function normalizeReplayFrame(value: unknown): unknown {
     normalized.params !== null
   ) {
     const params = { ...(normalized.params as Record<string, unknown>) };
-    if (params.approvalPolicy === "never") {
+    // Older full-access recordings used "never" before MCP access prompts were enabled.
+    if (
+      params.approvalPolicy === "never" ||
+      stableStringify(params.approvalPolicy) ===
+        stableStringify({
+          granular: {
+            mcp_elicitations: true,
+            request_permissions: false,
+            rules: false,
+            sandbox_approval: false,
+            skill_approval: false,
+          },
+        })
+    ) {
       delete params.approvalPolicy;
     }
     if (
@@ -274,6 +287,9 @@ function normalizeThreadRequest(frame: unknown, ignoredConfigKeys: ReadonlySet<s
   const { cwd: _cwd, model: _model, config, ...params } = record.params as Record<string, unknown>;
   if (typeof config !== "object" || config === null) return { ...record, params };
   const { mcp_servers: _mcpServers, ...owned } = config as Record<string, unknown>;
+  for (const key of Object.keys(owned)) {
+    if (key === "mcp_servers.test_rig" || key.startsWith("mcp_servers.tru-")) delete owned[key];
+  }
   for (const key of ignoredConfigKeys) delete owned[key];
   return { ...record, params: { ...params, config: owned } };
 }

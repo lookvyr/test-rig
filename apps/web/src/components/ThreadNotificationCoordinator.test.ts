@@ -318,6 +318,26 @@ describe("live thread notifications", () => {
       expect(client.show).not.toHaveBeenCalled();
     },
   );
+  it("asks for input once after a blocked completion, even while another job is running", () => {
+    client.inApp = true;
+    client.mode = "sound";
+    const { emit } = harness();
+    emit([row()]);
+    const blocked = {
+      ...done,
+      latestRunPermissionDenied: true,
+      pendingBackgroundTasks: [{ kind: "subagent", taskId: "build" }],
+    };
+    emit([row(blocked)]);
+    expect(client.show).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Input needed", type: "warning" }),
+    );
+    expect(client.play).toHaveBeenCalledWith("input", expect.any(Function));
+    emit([row({ ...blocked, lastVisitedAt: at })]);
+    emit([row({ ...blocked, lastVisitedAt: at, pendingBackgroundTasks: [] })]);
+    expect(client.show).toHaveBeenCalledOnce();
+    expect(client.play).toHaveBeenCalledOnce();
+  });
   it("keeps a pull request watch quiet while the thread is still working", () => {
     client.inApp = true;
     const { emit } = harness();
@@ -385,6 +405,30 @@ describe("live thread notifications", () => {
     emit([row({ ...done, latestRunRequestedAt: at }), child]);
     expect(client.show).toHaveBeenCalledWith(expect.objectContaining({ title: "Input needed" }));
   });
+  it("immediately surfaces a delegated secret and a later asynchronous question", () => {
+    client.inApp = true;
+    const { emit } = harness();
+    const parent = row();
+    const child = row({
+      id: "child",
+      lineage: { relationshipToParent: "subagent", parentThreadId: threadId },
+      pendingRuntimeRequest: { ...requests, kind: "user_input", userOnly: true, blocking: true },
+    });
+    emit([parent]);
+    emit([parent, child]);
+    expect(client.show).toHaveBeenCalledOnce();
+    expect(client.show).toHaveBeenCalledWith(expect.objectContaining({ title: "Input needed" }));
+    const asyncQuestion = row({
+      ...child,
+      ...done,
+      pendingRuntimeRequest: { ...requests, id: "question", kind: "user_input", blocking: false },
+    });
+    emit([parent, asyncQuestion]);
+    expect(client.show).toHaveBeenCalledOnce();
+    emit([row({ ...done, latestRunRequestedAt: at }), asyncQuestion]);
+    expect(client.show).toHaveBeenCalledTimes(2);
+  });
+
   it("routes a nested child approval to the visible fork even while it works", () => {
     client.inApp = true;
     const { emit } = harness();

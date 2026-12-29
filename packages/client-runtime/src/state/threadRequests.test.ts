@@ -6,6 +6,7 @@ import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import { createChildThreadApprovalsAtom, type PendingThreadRequests } from "./threadRequests.ts";
 import {
   NodeId,
+  ProviderInstanceId,
   ProviderSessionId,
   RuntimeRequestId,
   TurnItemId,
@@ -21,7 +22,11 @@ import {
 } from "./threadRequests.ts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { v2Now, v2Projection } from "./orchestrationV2TestFixtures.ts";
-import { createQuestionHistoryProjector, derivePendingThreadRequests } from "./threadRequests.ts";
+import {
+  createQuestionHistoryProjector,
+  derivePendingThreadRequests,
+  questionAnswerModel,
+} from "./threadRequests.ts";
 
 const requestId = RuntimeRequestId.make("async-question");
 const nodeId = NodeId.make("async-question-node");
@@ -304,4 +309,14 @@ it("loads only child approvals and retains their destination across environments
   expect(readDetails).not.toHaveBeenCalled();
   unmount();
   registry.dispose();
+});
+
+it("only forwards a provider change for an asynchronous question", () => {
+  const saved = v2ThreadShell.modelSelection;
+  const other = { instanceId: ProviderInstanceId.make("claude"), model: "sonnet" };
+  expect(questionAnswerModel({ responseCapability: "live" }, saved, other)).toEqual({});
+  expect(questionAnswerModel({ responseCapability: "message" }, saved, saved)).toEqual({});
+  expect(questionAnswerModel({ responseCapability: "message" }, saved, other)).toEqual({
+    modelSelection: other,
+  });
 });

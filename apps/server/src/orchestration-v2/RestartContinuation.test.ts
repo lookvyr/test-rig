@@ -24,6 +24,7 @@ import * as IdAllocator from "./IdAllocator.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 
+const restartAt = DateTime.makeUnsafe("2026-11-20T10:00:00Z");
 const threadId = ThreadId.make("thread:restart");
 const runId = RunId.make("run:restart");
 const instanceId = ProviderInstanceId.make("codex");
@@ -38,6 +39,7 @@ function makeProjection() {
       id: threadId,
       projectId: ProjectId.make("restart-project"),
       providerInstanceId: instanceId,
+      lineage: { rootThreadId: threadId, relationshipToParent: null, parentThreadId: null },
       archivedAt: null,
       deletedAt: null,
     },
@@ -84,9 +86,129 @@ function makeProjection() {
   } as unknown as OrchestrationV2ThreadProjection;
 }
 
+it("keeps human decisions, paused threads and ended provider turns out of automatic recovery", () => {
+  const base = makeProjection();
+  const request = {
+    kind: "command",
+    providerTurnId: base.providerTurns[0]!.id,
+    status: "pending",
+    responseCapability: { type: "live", providerSessionId: sessionId },
+  };
+  const cancelled = {
+    ...request,
+    status: "cancelled",
+    responseCapability: { type: "not_resumable", reason: "server stopped" },
+  };
+  for (const changes of [
+    { thread: { ...base.thread, settledOverride: "settled" } },
+    { thread: { ...base.thread, snoozedUntil: DateTime.add(restartAt, { minutes: 1 }) } },
+    { runtimeRequests: [request] },
+    { runtimeRequests: [{ ...request, kind: "user_input" }] },
+    { runtimeRequests: [cancelled] },
+    { runtimeRequests: [{ ...cancelled, status: "expired" }] },
+    { turnItems: [{ type: "secret_request", runId, secretStatus: "pending" }] },
+    {
+      providerTurns: [
+        { ...base.providerTurns[0]!, ordinal: 1 },
+        { ...base.providerTurns[0]!, ordinal: 2, status: "interrupted" },
+      ],
+    },
+  ]) {
+    assert.isUndefined(
+      restartContinuationRun({ ...base, ...changes } as OrchestrationV2ThreadProjection, restartAt),
+    );
+  }
+  for (const changes of [
+    { thread: { ...base.thread, snoozedUntil: restartAt } },
+    { runtimeRequests: [{ ...cancelled, providerTurnId: ProviderTurnId.make("older") }] },
+    {
+      runtimeRequests: [
+        { ...request, kind: "user_input", responseCapability: { type: "message" } },
+      ],
+    },
+    { runtimeRequests: [{ ...request, kind: "dynamic_tool_call" }] },
+    { runtimeRequests: [{ ...request, kind: "auth_refresh" }] },
+  ]) {
+    assert.equal(
+      restartContinuationRun({ ...base, ...changes } as OrchestrationV2ThreadProjection, restartAt)
+        ?.id,
+      runId,
+    );
+  }
+});
+
+it.effect(
+  "rechecks expired approvals, interrupted secret requests and repeated crashes at dispatch",
+  () =>
+    Effect.gen(function* () {
+      const base = makeProjection();
+      const interrupted = {
+        ...base.runs[0]!,
+        status: "cancelled" as const,
+        startedAt: restartAt,
+        requestedAt: restartAt,
+        completedAt: restartAt,
+      };
+      const stopped = {
+        ...base,
+        runs: [interrupted],
+        providerTurns: [{ ...base.providerTurns[0]!, status: "cancelled" as const }],
+      };
+      const chain = Array.from({ length: 4 }, (_, i) => ({
+        ...interrupted,
+        id: i === 3 ? runId : RunId.make(`run:earlier-${i}`),
+        ordinal: i + 1,
+        ...(i === 0 ? {} : { restartContinuationOfRunId: RunId.make(`run:earlier-${i - 1}`) }),
+      }));
+      let projection: OrchestrationV2ThreadProjection = stopped;
+      let dispatches = 0;
+      const layer = Layer.merge(
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          recoverDelegatedTask: () => Effect.void,
+          getThreadRecords: () => Effect.succeed(projection),
+          dispatch: () => {
+            dispatches++;
+            return Effect.succeed({} as never);
+          },
+        }),
+        ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
+      );
+      for (const changes of [
+        {
+          runtimeRequests: [
+            {
+              kind: "command",
+              status: "expired",
+              providerTurnId: base.providerTurns[0]!.id,
+              responseCapability: { type: "not_resumable", reason: "expired" },
+            },
+          ],
+        },
+        {
+          turnItems: [
+            { type: "secret_request", runId, secretStatus: "cancelled", completedAt: restartAt },
+          ],
+        },
+        { runs: chain },
+      ]) {
+        projection = { ...stopped, ...changes } as OrchestrationV2ThreadProjection;
+        yield* continueRestartedRun({ threadId, sourceRunId: runId }).pipe(Effect.provide(layer));
+        assert.equal(dispatches, 0);
+      }
+      projection = {
+        ...stopped,
+        runs: chain.map((run, i) =>
+          i === 1 ? { ...run, requestedAt: DateTime.subtract(restartAt, { minutes: 6 }) } : run,
+        ),
+      };
+      yield* continueRestartedRun({ threadId, sourceRunId: runId }).pipe(Effect.provide(layer));
+      assert.equal(dispatches, 1);
+    }),
+);
+
 it("requires matching saved native state for an unfinished root run", () => {
   const projection = makeProjection();
-  assert.equal(restartContinuationRun(projection)?.id, runId);
+  assert.equal(restartContinuationRun(projection, restartAt)?.id, runId);
   for (const invalid of [
     { ...projection, thread: { ...projection.thread, archivedAt: {} } },
     { ...projection, thread: { ...projection.thread, deletedAt: {} } },
@@ -119,7 +241,9 @@ it("requires matching saved native state for an unfinished root run", () => {
       "interrupted",
     ].map((status) => ({ ...projection, runs: [{ ...projection.runs[0]!, status }] })),
   ])
-    assert.isUndefined(restartContinuationRun(invalid as OrchestrationV2ThreadProjection));
+    assert.isUndefined(
+      restartContinuationRun(invalid as OrchestrationV2ThreadProjection, restartAt),
+    );
 });
 
 it("continues a live turn whose session the adapter never marked running", () => {
@@ -131,9 +255,9 @@ it("continues a live turn whose session the adapter never marked running", () =>
       providerSessions: [{ ...projection.providerSessions[0]!, status }],
     }) as OrchestrationV2ThreadProjection;
   for (const status of ["starting", "ready", "running", "waiting"])
-    assert.equal(restartContinuationRun(withSessionStatus(status))?.id, runId, status);
+    assert.equal(restartContinuationRun(withSessionStatus(status), restartAt)?.id, runId, status);
   for (const status of ["stopped", "error"])
-    assert.isUndefined(restartContinuationRun(withSessionStatus(status)), status);
+    assert.isUndefined(restartContinuationRun(withSessionStatus(status), restartAt), status);
 });
 
 it("recovers an admitted continuation after another crash before provider start", () => {
@@ -151,7 +275,7 @@ it("recovers an admitted continuation after another crash before provider start"
     providerSessions: [{ ...projection.providerSessions[0]!, status: "stopped" as const }],
     providerTurns: [],
   };
-  assert.equal(restartContinuationRun(starting)?.id, runId);
+  assert.equal(restartContinuationRun(starting, restartAt)?.id, runId);
 });
 
 it("continues a settled root run only when the restart cancelled its background work", () => {
@@ -164,12 +288,16 @@ it("continues a settled root run only when the restart cancelled its background 
     providerTurns: [],
   };
   const lostWork = new Set([providerThreadId]);
-  assert.isUndefined(restartContinuationRun(settled));
-  assert.equal(restartContinuationRun(settled, lostWork)?.id, runId);
+  assert.isUndefined(restartContinuationRun(settled, restartAt));
+  assert.equal(restartContinuationRun(settled, restartAt, lostWork)?.id, runId);
   // Work an older provider thread launched (before a provider switch) is not
   // this run's: its provider was never told about it and cannot continue it.
   assert.isUndefined(
-    restartContinuationRun(settled, new Set([ProviderThreadId.make("provider-thread:claude")])),
+    restartContinuationRun(
+      settled,
+      restartAt,
+      new Set([ProviderThreadId.make("provider-thread:claude")]),
+    ),
   );
   for (const invalid of [
     { ...settled, thread: { ...settled.thread, archivedAt: {} } },
@@ -181,7 +309,7 @@ it("continues a settled root run only when the restart cancelled its background 
     },
   ])
     assert.isUndefined(
-      restartContinuationRun(invalid as OrchestrationV2ThreadProjection, lostWork),
+      restartContinuationRun(invalid as OrchestrationV2ThreadProjection, restartAt, lostWork),
     );
 });
 
@@ -320,6 +448,44 @@ it.effect.each([
           sourceRunId: runId,
         });
     }),
+);
+
+it.effect("skips dispatch when a parent Stop committed before the child's recovery", () =>
+  Effect.gen(function* () {
+    const base = makeProjection();
+    const now = yield* DateTime.now;
+    const parentThreadId = ThreadId.make("parent");
+    const projection = {
+      ...base,
+      thread: {
+        ...base.thread,
+        lineage: {
+          rootThreadId: parentThreadId,
+          parentThreadId,
+          relationshipToParent: "subagent" as const,
+        },
+      },
+      runs: [{ ...base.runs[0]!, status: "cancelled" as const, requestedAt: now }],
+    };
+    let checkedOwner = false;
+    yield* continueRestartedRun({ threadId, sourceRunId: runId }).pipe(
+      Effect.provide(
+        Layer.merge(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: () => Effect.succeed(projection),
+            wasStoppedByParent: (thread, since) => {
+              checkedOwner = thread.lineage.parentThreadId === parentThreadId && since === now;
+              return Effect.succeed(true);
+            },
+            dispatch: () => Effect.die("Stopped children must not restart"),
+            recoverDelegatedTask: () => Effect.void,
+          }),
+          ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
+        ),
+      ),
+    );
+    assert.isTrue(checkedOwner);
+  }),
 );
 
 it.effect("does not duplicate delivery and yields to newer user work or opt-out", () =>
@@ -541,14 +707,17 @@ it("ignores a restart-cut wake but honors a newer interrupted run", () => {
     status: "starting" as const,
   };
   assert.equal(
-    restartContinuationRun({ ...projection, runs: [...projection.runs, wake] })?.id,
+    restartContinuationRun({ ...projection, runs: [...projection.runs, wake] }, restartAt)?.id,
     runId,
   );
   assert.isUndefined(
-    restartContinuationRun({
-      ...projection,
-      runs: [...projection.runs, { ...wake, status: "interrupted" }],
-    }),
+    restartContinuationRun(
+      {
+        ...projection,
+        runs: [...projection.runs, { ...wake, status: "interrupted" }],
+      },
+      restartAt,
+    ),
   );
 });
 
@@ -563,6 +732,7 @@ it.each(["stopped", "error"] as const)(
           runs: [{ ...projection.runs[0]!, status: "completed" }],
           providerSessions: [{ ...projection.providerSessions[0]!, status }],
         },
+        restartAt,
         new Set([providerThreadId]),
       ),
     );

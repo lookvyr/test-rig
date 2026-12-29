@@ -1,6 +1,7 @@
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
+  isProviderNativeSubagentThread,
   type OrchestrationV2DomainEvent,
   type ProviderThreadId,
   type OrchestrationV2RestartCancelledBackgroundWork,
@@ -20,11 +21,11 @@ import * as IdAllocator from "./IdAllocator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { restartContinuationRun } from "./RestartContinuation.ts";
-import { isBufferedProviderNotification } from "./NotificationMailbox.ts";
+import { isBufferedProviderNotification, isDelegatedResultItem } from "./NotificationMailbox.ts";
 import {
   awaitingProviderThreadId,
   isAwaitedWork,
-  neverStarted,
+  latestStartedRun,
   cancelledRosterTaskWork,
   cancelledTurnItemWork,
   mergeRestartCancelledBackgroundWork,
@@ -178,28 +179,6 @@ function providerThreadsWithOpenBackgroundWork(
   return ids;
 }
 
-/**
- * A provider thread's latest started run: the last turn that provider saw.
- * Restart recovery records the thread's cancelled background work on it, and
- * the next run on the same provider thread delivers it with its input.
- */
-function latestStartedRun(
-  projection: ProjectionStore.ProjectionRuntimeRecoveryState,
-  providerThreadId: ProviderThreadId,
-) {
-  return projection.runs.reduce<OrchestrationV2ThreadProjection["runs"][number] | undefined>(
-    (latest, run) =>
-      run.providerThreadId === providerThreadId &&
-      run.status !== "queued" &&
-      run.status !== "rolled_back" &&
-      !neverStarted(run) &&
-      (latest === undefined || run.ordinal > latest.ordinal)
-        ? run
-        : latest,
-    undefined,
-  );
-}
-
 const cancelledItem = (
   item: OrchestrationV2ThreadProjection["turnItems"][number],
   now: DateTime.Utc,
@@ -268,17 +247,46 @@ export const make = Effect.gen(function* () {
         }
         runs.push(run);
       }
-      const messageRequestNodeIds = new Set(
-        projection.runtimeRequests
-          .filter(
-            (request) =>
-              request.status === "pending" && request.responseCapability.type === "message",
-          )
-          .map((request) => request.nodeId),
+      const pendingRequests = projection.runtimeRequests.filter(
+        (request) => request.status === "pending",
       );
-      const requests = projection.runtimeRequests.filter(
-        (request) => request.status === "pending" && request.responseCapability.type !== "message",
+      const questionItems = new Map(
+        (projection.turnItems ?? []).flatMap((item) =>
+          item.type === "user_input_request" ? [[item.requestId, item] as const] : [],
+        ),
       );
+      // A lost callback can only fall back to chat if none of its fields is secret.
+      // This includes mixed and legacy questions already marked as message-mode.
+      const canReplyInChat = (request: (typeof pendingRequests)[number]) => {
+        const item = questionItems.get(request.id);
+        return (
+          item?.nodeId === request.nodeId && !item.questions.some((question) => question.isSecret)
+        );
+      };
+      const questions = pendingRequests.filter((request) => {
+        const item = questionItems.get(request.id);
+        return (
+          request.kind === "user_input" &&
+          request.responseCapability.type === "live" &&
+          canReplyInChat(request) &&
+          item !== undefined &&
+          item.questions.length > 0 &&
+          item.questions.every((question) => question.question.trim().length > 0) &&
+          !isProviderNativeSubagentThread(projection.thread)
+        );
+      });
+      const recoveredRequestIds = new Set(questions.map((request) => request.id));
+      // An orphaned message-mode question has no card to answer or dismiss.
+      const messageRequests = pendingRequests.filter(
+        (request) =>
+          recoveredRequestIds.has(request.id) ||
+          (request.responseCapability.type === "message" &&
+            (request.kind !== "user_input" || canReplyInChat(request))),
+      );
+      const messageRequestIds = new Set(messageRequests.map((request) => request.id));
+      const messageRequestNodeIds = new Set(messageRequests.map((request) => request.nodeId));
+      const requests = pendingRequests.filter((request) => !messageRequestIds.has(request.id));
+      // Delegated task rows, items and nodes stay open: the child settles them.
       const delegatedTaskNodeIds = new Set([
         ...(projection.subagents ?? []).filter(isAppOwnedDelegation).map((task) => task.id),
         ...(projection.turnItems ?? []).flatMap((item) =>
@@ -437,6 +445,17 @@ export const make = Effect.gen(function* () {
           },
         });
       }
+      for (const question of questions) {
+        events.push({
+          id: yield* allocateEventId(),
+          type: "runtime-request.updated",
+          threadId: projection.thread.id,
+          nodeId: question.nodeId,
+          occurredAt: now,
+          payload: { ...question, responseCapability: { type: "message" } },
+        });
+      }
+      const cutRunIds = new Set(runs.map((run) => run.id));
       for (const request of requests) {
         events.push({
           id: yield* allocateEventId(),
@@ -454,6 +473,39 @@ export const make = Effect.gen(function* () {
             resolvedAt: now,
           },
         });
+        // A run this pass cuts ends its own cards below. A background subagent's belong to no run.
+        const node = projection.nodes.find((candidate) => candidate.id === request.nodeId);
+        if (
+          node !== undefined &&
+          !messageRequestNodeIds.has(node.id) &&
+          (node.runId === null || !cutRunIds.has(node.runId))
+        ) {
+          events.push({
+            id: yield* allocateEventId(),
+            type: "node.updated",
+            threadId: projection.thread.id,
+            ...(node.runId === null ? {} : { runId: node.runId }),
+            nodeId: node.id,
+            occurredAt: now,
+            payload: { ...node, status: "cancelled", completedAt: now },
+          });
+        }
+        const card = projection.turnItems?.find(
+          (item) =>
+            (item.type === "approval_request" || item.type === "user_input_request") &&
+            item.requestId === request.id,
+        );
+        if (card !== undefined && (card.runId === null || !cutRunIds.has(card.runId))) {
+          events.push({
+            id: yield* allocateEventId(),
+            type: "turn-item.updated",
+            threadId: projection.thread.id,
+            ...(card.runId === null ? {} : { runId: card.runId }),
+            ...(card.nodeId === null ? {} : { nodeId: card.nodeId }),
+            occurredAt: now,
+            payload: cancelledItem(card, now),
+          });
+        }
       }
       for (const run of runs) {
         events.push({
@@ -560,6 +612,8 @@ export const make = Effect.gen(function* () {
             !unsentResumePromptIds.has(candidate.id) &&
             (candidate.nodeId === null || !messageRequestNodeIds.has(candidate.nodeId)) &&
             !isAppOwnedDelegationItem(candidate) &&
+            // A pending result is the sole receipt that its parent still needs it.
+            !(candidate.status === "pending" && isDelegatedResultItem(candidate)) &&
             (candidate.status === "pending" ||
               candidate.status === "running" ||
               candidate.status === "waiting"),
@@ -816,7 +870,7 @@ export const make = Effect.gen(function* () {
         });
       }
       for (const [providerThreadId, work] of cancelledBackgroundWork) {
-        const noteRun = latestStartedRun(projection, providerThreadId);
+        const noteRun = latestStartedRun(projection.runs, providerThreadId);
         if (noteRun === undefined) continue;
         // Its own event: a run snapshot read before this commit could regress
         // a lifecycle change (e.g. a checkpoint completing the run) made since.
@@ -840,6 +894,7 @@ export const make = Effect.gen(function* () {
         continueAfterRestart && trigger === "startup"
           ? restartContinuationRun(
               { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
+              now,
               new Set(
                 [...cancelledBackgroundWork]
                   .filter(([, work]) => work.some(isAwaitedWork))
@@ -990,6 +1045,7 @@ export const make = Effect.gen(function* () {
       // settled thread's continuation must be captured while it is still open.
       const run = restartContinuationRun(
         projection,
+        yield* DateTime.now,
         providerThreadsWithOpenBackgroundWork(projection),
       );
       if (!run) continue;

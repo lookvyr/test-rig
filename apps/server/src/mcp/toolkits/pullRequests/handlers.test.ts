@@ -3,13 +3,23 @@ import {
   ProjectId,
   RunId,
   ProviderInstanceId,
+  ProviderDriverKind,
+  ProviderThreadId,
   ThreadId,
   type OrchestrationV2ServerCommand as OrchestrationCommand,
   type OrchestrationProjectShell,
+  type PullRequestSummary,
+  PullRequestOperationError,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Crypto from "effect/Crypto";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
+import * as ProviderContinuationRequests from "../../../orchestration-v2/ProviderContinuationRequests.ts";
+import { PullRequestService } from "../../../pullRequest/PullRequestService.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -17,6 +27,8 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import type { Tool } from "effect/unstable/ai";
 
+import { detail as githubDetail } from "../github/testkit.ts";
+import { checkDispatchModeLimit } from "../../../orchestration-v2/DispatchModeLimit.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import {
   type PullRequestTestThread,
@@ -127,9 +139,38 @@ function makeLink(
   };
 }
 
+const summary: PullRequestSummary = {
+  provider: "github",
+  projectId: PROJECT_ID,
+  repository: "t3tools/t3code",
+  number: 9,
+  url: "https://github.com/t3tools/t3code/pull/9",
+  title: "A fix",
+  state: "open",
+  headBranch: "feature",
+  baseBranch: "main",
+  updatedAt: "2026-08-20T00:00:00.000Z",
+};
+
+const passing = { name: "test", status: "success" as const, url: null, description: null };
+const passingDetail = {
+  ...githubDetail,
+  projectId: PROJECT_ID,
+  number: summary.number,
+  repository: summary.repository,
+  url: summary.url,
+  checks: [passing],
+};
+
 interface HarnessOptions {
+  readonly detail?: PullRequestService["Service"]["detail"];
+  readonly target?: PullRequestTestThread;
+  readonly summary?: PullRequestService["Service"]["summary"];
+  readonly snoozedUntil?: DateTime.Utc;
   readonly disabled?: boolean;
   readonly inactive?: boolean;
+  readonly callerRead?: Deferred.Deferred<void>;
+  readonly provider?: ProviderInstanceId;
   readonly thread?: PullRequestTestThread | null;
   readonly project?: OrchestrationProjectShell | null;
   /** A rejection the orchestrator reports as the dispatch error's cause. */
@@ -142,8 +183,33 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
   const commands = yield* Ref.make<ReadonlyArray<OrchestrationCommand>>([]);
   const thread = options.thread === undefined ? makeThread([]) : options.thread;
   const project = options.project === undefined ? makeProject() : options.project;
+  const activeRun = yield* Ref.make(options.inactive ? null : RunId.make("run:caller"));
+  const provider = yield* Ref.make(options.provider ?? ProviderInstanceId.make("codex"));
+  const getShell = (id: ThreadId) =>
+    Effect.gen(function* () {
+      const activeRunId = yield* Ref.get(activeRun);
+      const providerInstanceId = yield* Ref.get(provider);
+      if (options.callerRead && id === THREAD_ID)
+        yield* Deferred.succeed(options.callerRead, undefined);
+      const source = id === THREAD_ID ? thread : (options.target ?? thread);
+      return source
+        ? { ...v2PullRequestThread(source), id, activeRunId, providerInstanceId }
+        : null;
+    });
   const dispatch: Orchestrator.OrchestratorV2Shape["dispatch"] = (command) =>
     Effect.gen(function* () {
+      if ("threadId" in command) {
+        yield* checkDispatchModeLimit(command, command.threadId, getShell).pipe(
+          Effect.mapError(
+            (cause) =>
+              new Orchestrator.OrchestratorCommandRejectedError({
+                commandId: command.commandId,
+                commandType: command.type,
+                cause,
+              }),
+          ),
+        );
+      }
       const rejection = options.reject?.(command) ?? null;
       if (rejection !== null)
         return yield* new Orchestrator.OrchestratorDispatchError({
@@ -155,16 +221,16 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       return { sequence: 1, storedEvents: [] };
     });
   const syncs: number[] = [];
-  const shell = thread && {
-    ...v2PullRequestThread(thread),
-    activeRunId: options.inactive ? null : RunId.make("run:caller"),
-  };
   const dependencies = Layer.mergeAll(
     ServerSettings.layerTest({ sourceControlProviders: { github: !options.disabled } }),
     Layer.mock(ThreadManagementService)({
-      getThreadShell: (id) => Effect.succeed(shell ? { ...shell, id } : null),
+      getThreadShell: getShell,
       getProjectThreadRecords: ({ threadId }) =>
-        Effect.succeed({ thread: { ...shell, id: threadId } } as never),
+        getShell(threadId).pipe(Effect.map((shell) => ({ thread: shell }) as never)),
+    }),
+    Layer.mock(PullRequestService)({
+      summary: options.summary ?? (() => Effect.succeed(summary)),
+      ...(options.detail && { detail: options.detail }),
     }),
     Layer.mock(PullRequestSyncReactor)({
       requestSync: ({ number }) =>
@@ -177,14 +243,19 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     }),
     Layer.mock(Orchestrator.OrchestratorV2)({
       getThreadShell: (id) =>
-        Effect.succeed(id === THREAD_ID && thread ? v2PullRequestThread(thread) : null),
+        Effect.succeed(
+          id === THREAD_ID && thread
+            ? { ...v2PullRequestThread(thread), snoozedUntil: options.snoozedUntil ?? null }
+            : null,
+        ),
       dispatch,
     }),
     Layer.succeed(Crypto.Crypto, testCrypto),
   );
-  const toolkit = yield* PullRequestsToolkit.pipe(
-    Effect.provide(PullRequestsToolkitHandlersLive.pipe(Layer.provide(dependencies))),
+  const handlers = yield* Layer.build(
+    PullRequestsToolkitHandlersLive.pipe(Layer.provide(dependencies)),
   );
+  const toolkit = yield* Effect.provideContext(PullRequestsToolkit, handlers);
   const call = <Name extends keyof typeof PullRequestsToolkit.tools>(
     name: Name,
     params: Parameters<typeof toolkit.handle<Name>>[1],
@@ -200,10 +271,13 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       Effect.map(
         (chunk) => chunk.at(-1)!.result as Tool.Success<(typeof PullRequestsToolkit.tools)[Name]>,
       ),
-      Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities)),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        ...invocation(capabilities),
+        ...(options.provider && { providerInstanceId: options.provider }),
+      }),
       Effect.provide(dependencies),
     );
-  return { commands, call, syncs };
+  return { commands, call, syncs, activeRun, provider };
 });
 
 describe("pull request toolkit handlers", () => {
@@ -344,6 +418,327 @@ describe("pull request toolkit handlers", () => {
     }),
   );
 
+  it.effect.each(["pending", "passing", "failing"] as const)(
+    "takes a fresh %s rollup and dispatches only its evidence",
+    (checksState) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeHarness({
+          detail: (ref, options) => {
+            expect(checksState).toBe("passing");
+            expect(ref.allowStale).toBe(false);
+            expect(options?.bypassCache).toBe(true);
+            return Effect.succeed(passingDetail);
+          },
+          summary: (ref, options) => {
+            expect(ref).toMatchObject({
+              allowStale: false,
+              projectId: PROJECT_ID,
+              host: "github.com",
+              repository: summary.repository,
+            });
+            expect(options).toEqual({ recoverTransientFailure: false, bypassCache: true });
+            return Effect.succeed({ ...summary, checksState });
+          },
+        });
+        const result = yield* fixture.call("watch_pull_request", {
+          url: summary.url,
+          until: "merged",
+        });
+        expect(result.checksState).toBe(checksState);
+        if (checksState === "passing") expect(result.next).toContain("already pass");
+        expect(yield* Ref.get(fixture.commands)).toMatchObject([
+          {
+            until: "merged",
+            checksPending: checksState === "pending",
+            expectedEndedWatch: null,
+          },
+        ]);
+      }),
+  );
+
+  it.effect("defaults only an omitted target to the branch PR, including a new unsynced PR", () =>
+    Effect.gen(function* () {
+      const branch = {
+        ...makeThread([makeLink(2)]),
+        branch: "feature",
+        branchPullRequest: summary,
+      };
+      const fixture = yield* makeHarness({ thread: branch });
+      expect(yield* fixture.call("watch_pull_request", {})).toMatchObject({ number: 9 });
+      expect(yield* fixture.call("unwatch_pull_request", {})).toMatchObject({
+        number: 9,
+        watching: false,
+      });
+      expect(
+        yield* fixture
+          .call("watch_pull_request", { repository: summary.repository })
+          .pipe(Effect.flip),
+      ).toMatchObject({ _tag: "PullRequestTargetIncompleteError" });
+      expect(yield* Ref.get(fixture.commands)).toMatchObject([
+        { number: 9, watching: true },
+        { number: 9, watching: false },
+      ]);
+
+      const opened = makeLink(9, { source: "created" });
+      const fresh = yield* makeHarness({ thread: { ...makeThread([opened]), branch: "feature" } });
+      expect(yield* fresh.call("watch_pull_request", {})).toMatchObject({ number: 9 });
+      for (const link of [
+        makeLink(2),
+        opened,
+        makeLink(9, { source: "created", headBranch: "feature" }),
+      ]) {
+        const other = yield* makeHarness({ thread: { ...makeThread([link]), branch: "other" } });
+        expect(yield* other.call("watch_pull_request", {}).pipe(Effect.flip)).toMatchObject({
+          _tag: "PullRequestBranchHasNoneError",
+        });
+        expect(yield* Ref.get(other.commands)).toEqual([]);
+      }
+    }),
+  );
+
+  it.effect.each([
+    "started",
+    "target",
+    "cancelled",
+    "changed-provider",
+    "revoked",
+    "timeout",
+    "unrelated",
+  ] as const)("checks a Claude continuation before the first link (%s)", (mode) =>
+    Effect.gen(function* () {
+      const callerRead = yield* Deferred.make<void>();
+      const fixture = yield* makeHarness({
+        inactive: true,
+        callerRead,
+        provider: ProviderInstanceId.make("claude"),
+      });
+      const wakes = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+      yield* wakes.offer({
+        threadId: mode === "unrelated" ? ThreadId.make("other") : THREAD_ID,
+        driver: ProviderDriverKind.make("claude"),
+        providerThreadId: ProviderThreadId.make("provider:claude"),
+        detail: null,
+      });
+      const operation = yield* fixture
+        .call("link_pull_request", {
+          url: summary.url,
+          ...(mode === "target" && { threadId: ThreadId.make("target") }),
+        })
+        .pipe(
+          Effect.provideService(
+            McpInvocationContext.credentialIsCurrent,
+            Effect.succeed(mode !== "revoked"),
+          ),
+          Effect.result,
+          Effect.forkChild,
+        );
+      yield* Deferred.await(callerRead);
+      yield* TestClock.adjust("1 millis");
+      if (mode !== "unrelated") {
+        expect(operation.pollUnsafe()).toBeUndefined();
+        if (mode === "timeout") yield* TestClock.adjust("60 seconds");
+        else {
+          const offered = yield* wakes.take;
+          const started = wakes.track!(THREAD_ID);
+          offered.settle();
+          yield* TestClock.adjust("1 millis");
+          expect(operation.pollUnsafe()).toBeUndefined();
+          if (mode === "changed-provider")
+            yield* Ref.set(fixture.provider, ProviderInstanceId.make("codex"));
+          if (mode !== "cancelled") yield* Ref.set(fixture.activeRun, RunId.make("run:native"));
+          started();
+        }
+      }
+      const result = yield* Fiber.join(operation);
+      if (mode === "started" || mode === "target") {
+        expect(result._tag).toBe("Success");
+        expect(yield* Ref.get(fixture.commands)).toHaveLength(1);
+      } else {
+        expect(result).toMatchObject({ _tag: "Failure", failure: { code: "parent_not_active" } });
+        expect(yield* Ref.get(fixture.commands)).toEqual([]);
+      }
+    }).pipe(Effect.provide(ProviderContinuationRequests.layer)),
+  );
+
+  it.effect.each([undefined, ThreadId.make("target")])(
+    "rejects an old watch after Stop and a new turn even on the same provider (%s)",
+    (threadId) =>
+      Effect.gen(function* () {
+        const reading = yield* Deferred.make<void>();
+        const resume = yield* Deferred.make<void>();
+        const fixture = yield* makeHarness({
+          summary: () =>
+            Deferred.succeed(reading, undefined).pipe(
+              Effect.andThen(Deferred.await(resume)),
+              Effect.as(summary),
+            ),
+        });
+        const watch = yield* fixture
+          .call("watch_pull_request", { url: summary.url, threadId })
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* Deferred.await(reading);
+        yield* Ref.set(fixture.activeRun, null);
+        yield* Ref.set(fixture.activeRun, RunId.make("run:replacement"));
+        yield* Deferred.succeed(resume, undefined);
+        expect(yield* Fiber.join(watch)).toMatchObject({ _tag: "PullRequestWatchFailedError" });
+        expect(yield* Ref.get(fixture.commands)).toEqual([]);
+        yield* fixture.call("watch_pull_request", { url: summary.url, threadId });
+        expect(yield* Ref.get(fixture.commands)).toHaveLength(1);
+      }),
+  );
+
+  it.effect.each([
+    "held",
+    "unavailable",
+    "truncated",
+    "unreported",
+    "approval",
+    "running",
+    "failing",
+    "closed",
+  ] as const)("checks an optimistic rollup against fresh workflow evidence (%s)", (kind) =>
+    Effect.gen(function* () {
+      const fixture = yield* makeHarness({
+        summary: () => Effect.succeed({ ...summary, checksState: "passing" }),
+        detail: () => {
+          if (kind === "unavailable")
+            return Effect.fail(
+              new PullRequestOperationError({ operation: "detail", detail: "offline" }),
+            );
+          if (kind === "closed") return Effect.succeed({ ...passingDetail, state: "closed" });
+          if (kind === "unreported") return Effect.succeed({ ...passingDetail, checks: [] });
+          if (kind === "approval")
+            return Effect.succeed({ ...passingDetail, workflowApprovalsRequired: 1 });
+          return Effect.succeed({
+            ...passingDetail,
+            checks: [
+              passing,
+              {
+                ...passing,
+                name: "release",
+                status:
+                  kind === "held"
+                    ? "action-required"
+                    : kind === "running"
+                      ? "pending"
+                      : kind === "failing"
+                        ? "failure"
+                        : "success",
+                placeholder: kind === "truncated",
+              },
+            ],
+          });
+        },
+      });
+      const result = yield* fixture.call("watch_pull_request", { url: summary.url });
+      if (kind === "closed") {
+        expect(result).toMatchObject({ watching: false, state: "closed" });
+        expect(yield* Ref.get(fixture.commands)).toEqual([]);
+        return;
+      }
+      expect(result.next).toBeUndefined();
+      expect(result.checksState).toBe(
+        kind === "failing"
+          ? "failing"
+          : kind === "unavailable" || kind === "unreported"
+            ? undefined
+            : "pending",
+      );
+      const [command] = yield* Ref.get(fixture.commands);
+      expect(command).toMatchObject({ watching: true });
+      if (kind === "unavailable" || kind === "unreported")
+        expect(command).not.toHaveProperty("checksPending");
+      else expect(command).toMatchObject({ checksPending: kind !== "failing" });
+    }),
+  );
+
+  it.effect.each([true, false])(
+    "uses the caller's lineage when linking across threads (child caller %s)",
+    (childCaller) =>
+      Effect.gen(function* () {
+        const targetId = ThreadId.make("target");
+        const parentId = childCaller ? targetId : THREAD_ID;
+        const child = {
+          ...makeThread([]),
+          lineage: {
+            rootThreadId: parentId,
+            parentThreadId: parentId,
+            relationshipToParent: "subagent" as const,
+          },
+        };
+        const fixture = yield* makeHarness(
+          childCaller ? { thread: child, target: makeThread([]) } : { target: child },
+        );
+        const link = yield* fixture.call("link_pull_request", {
+          threadId: targetId,
+          url: summary.url,
+        });
+        if (childCaller) expect(link.next).toContain("PR <full URL>");
+        else expect(link.next).toBeUndefined();
+        const bulk = yield* fixture.call("link_pull_requests", {
+          threadId: targetId,
+          urls: [summary.url],
+        });
+        expect(bulk.next).toBe(link.next);
+      }),
+  );
+
+  it.effect("a later unwatch wins even if the first summary is still in flight", () =>
+    Effect.gen(function* () {
+      const reading = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const fixture = yield* makeHarness({
+        summary: () =>
+          Deferred.succeed(reading, undefined).pipe(
+            Effect.andThen(Deferred.await(resume)),
+            Effect.as(summary),
+          ),
+      });
+      const start = yield* fixture
+        .call("watch_pull_request", { url: summary.url })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(reading);
+      yield* fixture.call("unwatch_pull_request", { url: summary.url });
+      yield* Deferred.succeed(resume, undefined);
+      expect((yield* Fiber.join(start)).watching).toBe(false);
+      expect(yield* Ref.get(fixture.commands)).toMatchObject([{ watching: false }]);
+    }),
+  );
+
+  it.effect(
+    "closed PRs return immediately, transient errors leave the first check to the reactor",
+    () =>
+      Effect.gen(function* () {
+        const closed = yield* makeHarness({
+          summary: () => Effect.succeed({ ...summary, state: "closed" }),
+        });
+        expect(yield* closed.call("watch_pull_request", { url: summary.url })).toMatchObject({
+          state: "closed",
+          watching: false,
+        });
+        expect(yield* Ref.get(closed.commands)).toHaveLength(0);
+        const retry = yield* makeHarness({
+          summary: () =>
+            Effect.fail(new PullRequestOperationError({ operation: "summary", detail: "offline" })),
+        });
+        yield* retry.call("watch_pull_request", { url: summary.url });
+        const [command] = yield* Ref.get(retry.commands);
+        expect(command).toMatchObject({ watching: true });
+        expect(command).not.toHaveProperty("checksPending");
+      }),
+  );
+
+  it.effect("explains that stopping a watch leaves the thread snoozed", () =>
+    Effect.gen(function* () {
+      const snoozedUntil = "2099-11-12T13:14:15.000Z";
+      const fixture = yield* makeHarness({ snoozedUntil: DateTime.makeUnsafe(snoozedUntil) });
+      expect(yield* fixture.call("unwatch_pull_request", { url: summary.url })).toMatchObject({
+        snoozedUntil,
+        next: expect.stringContaining(snoozedUntil),
+      });
+    }),
+  );
+
   it.effect("watching an unlinked pull request links it first", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();
@@ -383,10 +778,15 @@ describe("pull request toolkit handlers", () => {
           makeLink(3, { headBranch: "watched", watch }),
         ]),
       });
-      const error = yield* harness
-        .call("watch_pull_request", { repository: "t3tools/t3code", number: 1 })
-        .pipe(Effect.flip);
-      expect(error).toMatchObject({ _tag: "PullRequestNotOpenError", state: "merged" });
+      const ended = yield* harness.call("watch_pull_request", {
+        repository: "t3tools/t3code",
+        number: 1,
+      });
+      expect(ended).toMatchObject({
+        watching: false,
+        state: "merged",
+        next: expect.stringContaining("already merged"),
+      });
       expect(
         yield* harness.call("unwatch_pull_request", { repository: "t3tools/t3code", number: 3 }),
       ).toMatchObject({ wasWatching: true });
@@ -515,7 +915,8 @@ describe("pull request toolkit handlers", () => {
         repository: "t3tools/t3code",
         number: 5,
       });
-      expect(linked).toEqual({
+      expect(linked).toMatchObject({
+        next: expect.stringContaining("unsettle"),
         host: "github.com",
         repository: "t3tools/t3code",
         number: 5,
@@ -659,5 +1060,9 @@ it.effect("subagents report to their parent instead of starting a watch", () =>
     expect(error).toMatchObject({ _tag: "PullRequestWatchFromSubagentError" });
     expect(yield* Ref.get(fixture.commands)).toEqual([]);
     yield* fixture.call("unwatch_pull_request", { repository: "t3tools/t3code", number: 7 });
+    const link = yield* fixture.call("link_pull_request", { url: summary.url });
+    expect(link.next).toContain("PR <full URL>, head <SHA>");
+    const links = yield* fixture.call("link_pull_requests", { urls: [summary.url] });
+    expect(links.next).toBe(link.next);
   }),
 );

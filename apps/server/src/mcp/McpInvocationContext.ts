@@ -15,6 +15,7 @@ const ALL_MCP_CAPABILITIES = [
   "worktree",
   "device",
   "pull-requests",
+  "background-wait",
 ] as const;
 export type McpCapability = (typeof ALL_MCP_CAPABILITIES)[number];
 
@@ -24,6 +25,7 @@ export interface McpInvocationScope {
   readonly providerSessionId: string;
   readonly providerInstanceId: ProviderInstanceId;
   readonly capabilities: ReadonlySet<McpCapability>;
+  readonly subagent?: boolean;
   readonly issuedAt: number;
   /** Sampled for each request, including discovery, so a live credential follows Labs. */
   readonly threadGroups?: boolean;
@@ -36,12 +38,35 @@ export class McpInvocationContext extends Context.Service<
   McpInvocationScope
 >()("t3/mcp/McpInvocationContext") {}
 
+/** A native turn may start while an MCP call waits. Revalidate its credential before acting. */
+export const credentialIsCurrent = Context.Reference<Effect.Effect<boolean>>(
+  "t3/mcp/credentialIsCurrent",
+  { defaultValue: () => Effect.succeed(true) },
+);
+
 /** Only advertise operations that need GitHub when the hosting integration is enabled.
  * Handlers still check the current setting before making a request. */
 export const githubEnabled = (): boolean => {
   const fiber = Fiber.getCurrent();
   return (
     !!fiber && Context.getOrUndefined(fiber.context, McpInvocationContext)?.githubEnabled === true
+  );
+};
+
+/** Delegated children report PR state to their parent. A parent can always clear a local watch. */
+export const hiddenFromSubagents = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return !!scope && scope.subagent !== true;
+};
+
+export const backgroundWaitEnabled = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  return (
+    !!fiber &&
+    Context.getOrUndefined(fiber.context, McpInvocationContext)?.capabilities.has(
+      "background-wait",
+    ) === true
   );
 };
 

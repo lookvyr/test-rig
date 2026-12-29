@@ -6,6 +6,7 @@ import type { SourceControlProviderKind } from "@t3tools/contracts";
 import * as GitHubCli from "../sourceControl/GitHubCli.ts";
 import * as GitHubGraphQlBudget from "../sourceControl/githubGraphQlBudget.ts";
 import * as GitHubPullRequestCli from "./GitHubPullRequestCli.ts";
+import * as GitHubPullRequestEvents from "./gitHubPullRequestEvents.ts";
 import * as GitHubPullRequestProvider from "./GitHubPullRequestProvider.ts";
 import { PullRequestProviderError, type PullRequestProviderApi } from "./PullRequestProvider.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -131,6 +132,12 @@ export function gateProvider(
           ) => guard("getChangeRequestStack", () => provider.getChangeRequestStack!(...args)),
         }
       : {}),
+    ...(provider.watchFeed
+      ? {
+          watchFeed: (input: Parameters<NonNullable<PullRequestProviderApi["watchFeed"]>>[0]) =>
+            guard("watchFeed", () => provider.watchFeed!(input)),
+        }
+      : {}),
     ...(provider.getChangeRequestWatchFingerprint
       ? {
           getChangeRequestWatchFingerprint: (
@@ -233,14 +240,12 @@ export function gateProvider(
 export const make = Effect.gen(function* () {
   const settings = yield* ServerSettingsService;
   const github = yield* GitHubPullRequestProvider.make;
-  return fromProviders([gateProvider(github, settings)]);
+  const watchFeed = yield* GitHubPullRequestEvents.make;
+  return fromProviders([gateProvider({ ...github, watchFeed }, settings)]);
 });
 
 export const layer = Layer.effect(PullRequestProviderRegistry, make).pipe(
-  Layer.provide(
-    GitHubPullRequestCli.layer.pipe(
-      Layer.provide(GitHubCli.layer),
-      Layer.provide(GitHubGraphQlBudget.layer),
-    ),
-  ),
+  Layer.provide(GitHubPullRequestCli.layer),
+  Layer.provide(GitHubCli.layer),
+  Layer.provide(GitHubGraphQlBudget.layer),
 );

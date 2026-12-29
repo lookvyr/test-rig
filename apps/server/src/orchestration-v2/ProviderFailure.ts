@@ -10,6 +10,7 @@ import type {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import { ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Cause from "effect/Cause";
 
@@ -22,7 +23,10 @@ export const MAX_PROVIDER_FAILURE_CODE_LENGTH = 128;
 const DEFAULT_PROVIDER_FAILURE_MESSAGE = "Provider turn failed.";
 
 /** Translate known categories without exposing arbitrary provider defect text. */
-function causeMessage(cause: unknown): string | undefined {
+function causeDetails(cause: unknown): {
+  readonly message: string | undefined;
+  readonly code?: string;
+} {
   const seen = new Set<unknown>();
   let message: string | undefined;
   for (let depth = 0; depth < 16 && cause != null && !seen.has(cause); depth++) {
@@ -35,11 +39,17 @@ function causeMessage(cause: unknown): string | undefined {
       if (typeof cause !== "object") break;
       switch ((cause as Record<string, unknown>)._tag) {
         case "ContextHandoffBudgetError":
-          return new ContextHandoffBudgetError().message;
+          return { message: new ContextHandoffBudgetError().message };
         case "ClaudeBackgroundWorkBlocksQueryReplacementError":
-          return stringField(cause, "message");
+          return {
+            message: stringField(cause, "message"),
+            code: ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
+          };
         case "ContextHandoffDeliveryUncertainError":
-          return "T3 could not confirm whether conversation history reached the provider. Retry the turn to recover the session.";
+          return {
+            message:
+              "T3 could not confirm whether conversation history reached the provider. Retry the turn to recover the session.",
+          };
         case "ProviderAdapterTurnStartError":
           message =
             "The provider could not start this turn. Retry the turn; if it keeps failing, check the provider setup and server logs.";
@@ -62,7 +72,7 @@ function causeMessage(cause: unknown): string | undefined {
       break;
     }
   }
-  return message;
+  return { message };
 }
 
 function stringField(value: unknown, key: "message" | "code"): string | undefined {
@@ -142,9 +152,10 @@ export function makeProviderFailure(input: {
   readonly retryable?: boolean | null;
   readonly resetAt?: string | null;
 }): OrchestrationV2ProviderFailure {
-  const rawMessage = input.message ?? causeMessage(input.cause) ?? DEFAULT_PROVIDER_FAILURE_MESSAGE;
+  const details = causeDetails(input.cause);
+  const rawMessage = input.message ?? details.message ?? DEFAULT_PROVIDER_FAILURE_MESSAGE;
   const message = boundedText(rawMessage, MAX_PROVIDER_FAILURE_MESSAGE_LENGTH);
-  const rawCode = input.code ?? stringField(input.cause, "code") ?? null;
+  const rawCode = input.code ?? details.code ?? stringField(input.cause, "code") ?? null;
   const code =
     rawCode === null ? null : boundedText(rawCode, MAX_PROVIDER_FAILURE_CODE_LENGTH) || null;
 

@@ -62,7 +62,8 @@ export function usePendingUserInput(input: {
             index: 0,
             answers: Object.fromEntries(
               request.questions.flatMap((question) =>
-                question.options[0]
+                question.options[0] &&
+                (question.initialAnswer === undefined || question.allowCustomAnswer === false)
                   ? [
                       [
                         question.id,

@@ -44,6 +44,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -436,7 +437,15 @@ describe("CodexAdapterV2 runtime policy", () => {
       assert.equal(auto.approvalPolicy, "on-request");
       assert.equal(auto.approvalsReviewer, "auto_review");
       assert.equal(auto.sandboxPolicy?.type, "workspaceWrite");
-      assert.equal(fullAccess.approvalPolicy, "never");
+      assert.deepEqual(fullAccess.approvalPolicy, {
+        granular: {
+          mcp_elicitations: true,
+          request_permissions: false,
+          rules: false,
+          sandbox_approval: false,
+          skill_approval: false,
+        },
+      });
       assert.equal(fullAccess.approvalsReviewer, "user");
       assert.equal(fullAccess.sandboxPolicy?.type, "dangerFullAccess");
     }),
@@ -529,6 +538,29 @@ describe("CodexAdapterV2 runtime policy", () => {
       assert.include(instructions, "Use `delegate_task`");
       assert.include(instructions, "structured object, never as JSON text");
     }),
+  );
+
+  it.effect.each([true, false])(
+    "scopes Codex watch instructions to the worker role (%s)",
+    (subagent) =>
+      Effect.gen(function* () {
+        const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId: "native-worker-instructions",
+          codexInput: [{ type: "text", text: "Update the PR" }],
+          runtimePolicy: { runtimeMode: "auto", interactionMode: "default", cwd: null },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          hasT3Mcp: true,
+          tools: { githubEnabled: true, subagent },
+          browserToolsAvailable: false,
+        });
+        const context = Object.values(params.additionalContext ?? {})
+          .map((entry) => entry.value)
+          .join("\n");
+        assert.equal(context.includes("PR <full URL>"), subagent);
+        assert.equal(context.includes("watch_pull_request"), !subagent);
+        assert.notInclude(context, "preview_status");
+        assert.notInclude(context, "t3_background_wait");
+      }),
   );
 
   it.effect("omits default-mode collaboration settings without the T3 MCP server", () =>
@@ -679,13 +711,11 @@ describe("CodexAdapterV2 process spawning", () => {
           config: {
             "tools.update_plan.enabled": true,
             mcp_optional_startup_grace_ms: 10_000,
-            mcp_servers: {
-              test_rig: {
-                url: "http://127.0.0.1:43123/mcp",
-                tool_timeout_sec: 3_900,
-                http_headers: {
-                  Authorization: "Bearer secret-codex-token",
-                },
+            "mcp_servers.test_rig": {
+              url: "http://127.0.0.1:43123/mcp",
+              tool_timeout_sec: 3_900,
+              http_headers: {
+                Authorization: "Bearer secret-codex-token",
               },
             },
           },
@@ -1549,6 +1579,7 @@ function makeCodexTestAppThread(input: {
 }
 
 function makeCodexTestTurnInput(input: {
+  readonly autoReview?: boolean;
   readonly threadId: ThreadId;
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly now: DateTime.Utc;
@@ -1572,7 +1603,9 @@ function makeCodexTestTurnInput(input: {
       attachments: [],
     },
     modelSelection: CODEX_TEST_MODEL_SELECTION,
-    runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+    runtimePolicy: input.autoReview
+      ? { ...CODEX_TEST_RUNTIME_POLICY, runtimeMode: "auto" }
+      : CODEX_TEST_RUNTIME_POLICY,
   };
 }
 
@@ -1595,6 +1628,9 @@ function makeCodexReplayTurn(input: {
 }
 
 function codexReplayPreamble(input: {
+  readonly autoReview?: boolean;
+  readonly version?: string;
+  readonly mcpToolRefresh?: boolean;
   readonly nativeThreadId: string;
   readonly nativeTurnId: string;
   readonly prompt: string;
@@ -1623,7 +1659,7 @@ function codexReplayPreamble(input: {
       frame: {
         id: 1,
         result: {
-          userAgent: "T3 Code/0.156.1",
+          userAgent: `T3 Code/${input.version ?? "0.156.1"}`,
           codexHome: "/tmp/codex-home",
           platformFamily: "unix",
           platformOs: "macos",
@@ -1637,7 +1673,14 @@ function codexReplayPreamble(input: {
       frame: {
         id: 2,
         method: "thread/start",
-        params: { config: CodexAdapterV2.CODEX_THREAD_CONFIG },
+        params: {
+          config: {
+            ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+            ...(input.mcpToolRefresh
+              ? { "features.mcp_tool_list_changed": true, suppress_unstable_features_warning: true }
+              : {}),
+          },
+        },
       },
     },
     {
@@ -1690,9 +1733,9 @@ function codexReplayPreamble(input: {
           input: [{ type: "text", text: input.sentPrompt ?? input.prompt }],
           cwd: "/workspace",
           model: "gpt-5.4",
-          approvalPolicy: "never",
-          approvalsReviewer: "user",
-          sandboxPolicy: { type: "dangerFullAccess" },
+          approvalPolicy: input.autoReview ? "on-request" : "never",
+          approvalsReviewer: input.autoReview ? "auto_review" : "user",
+          sandboxPolicy: { type: input.autoReview ? "workspaceWrite" : "dangerFullAccess" },
           serviceTier: "default",
           summary: "detailed",
         },
@@ -2118,6 +2161,95 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect.each([null, "Existing provider output."])(
+    "reports an Auto-review denial on the matching command without replacing provider output (%s)",
+    (aggregatedOutput) =>
+      Effect.gen(function* () {
+        const scenario = "codex-auto-review-denied";
+        const threadId = `native-${scenario}`;
+        const turnId = `turn-${scenario}`;
+        const prompt = "Run the cleanup.";
+        const command = "npm run clean";
+        const id = "command-denied";
+        const startedAtMs = 1_782_622_445_001;
+        const completedAtMs = startedAtMs + 1;
+        const item = {
+          type: "commandExecution",
+          id,
+          command,
+          cwd: "/workspace",
+          source: "unifiedExecStartup",
+          commandActions: [{ type: "unknown", command }],
+        };
+        const inbound = (
+          method: string,
+          params: Record<string, unknown>,
+        ): CodexReplay.CodexAppServerReplayEntry => ({
+          type: "emit_inbound",
+          label: method,
+          frame: { method, params: { threadId, ...params } },
+        });
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...codexReplayPreamble({ nativeThreadId: threadId, nativeTurnId: turnId, prompt }),
+              inbound("item/started", {
+                turnId,
+                startedAtMs,
+                item: { ...item, status: "inProgress" },
+              }),
+              inbound("item/autoApprovalReview/completed", {
+                turnId,
+                reviewId: "review-1",
+                targetItemId: id,
+                startedAtMs,
+                completedAtMs,
+                decisionSource: "agent",
+                action: { type: "command", source: "unifiedExec", command, cwd: "/workspace" },
+                review: {
+                  status: "denied",
+                  riskLevel: "high",
+                  userAuthorization: "low",
+                  rationale: "Unknown cleanup scope.",
+                },
+              }),
+              inbound("item/completed", {
+                turnId,
+                completedAtMs,
+                item: { ...item, status: "declined", aggregatedOutput },
+              }),
+              inbound("turn/completed", {
+                turn: makeCodexReplayTurn({ id: turnId, status: "completed" }),
+              }),
+            ],
+          }),
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-auto-review"),
+            text: prompt,
+          }),
+        );
+        yield* harness.firstTerminal;
+        const commandEvent = harness.events.findLast(
+          (event) =>
+            event.type === "turn_item.updated" && event.turnItem.type === "command_execution",
+        );
+        assert.deepInclude(
+          commandEvent?.type === "turn_item.updated" ? commandEvent.turnItem : {},
+          {
+            status: "cancelled",
+            toolNonExecutionKind: "declined",
+            output: aggregatedOutput ?? "Auto-review denied this command: Unknown cleanup scope.",
+          },
+        );
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
+  );
+
   it.effect("delivers command output directly while the durable event consumer is blocked", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -2499,6 +2631,107 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       yield* harness.runtime.unloadThread!({ providerThread: harness.providerThread });
       assert.deepEqual(requests, ["initialize", "thread/start", "thread/unsubscribe"]);
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
+  );
+
+  it.effect.each(["unchanged", "removed", "rotated", "detaching"] as const)(
+    "reopens Codex with the current Test Rig MCP tools (%s)",
+    (change) =>
+      Effect.gen(function* () {
+        const scenario = `mcp-reopen-${change}`;
+        const threadId = ThreadId.make(`thread-${scenario}`);
+        const nativeThreadId = `native-${scenario}`;
+        const session: McpProviderSession.McpProviderSessionConfig = {
+          environmentId: EnvironmentId.make("codex-test"),
+          threadId,
+          providerSessionId: "mcp-session-codex",
+          providerInstanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer test-only",
+          browserToolsAvailable: false,
+          appMcpServers: [
+            { name: "local", transport: { type: "stdio", command: "local", args: [], env: [] } },
+          ],
+        };
+        McpProviderSession.setMcpProviderSession(session);
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => McpProviderSession.clearMcpProviderSession(threadId)),
+        );
+        const params = { threadId: nativeThreadId };
+        const resume = (id: number) => ({
+          type: "expect_outbound" as const,
+          label: "thread/resume",
+          frame: {
+            id,
+            method: "thread/resume",
+            params: { ...params, excludeTurns: true, config: CodexAdapterV2.CODEX_THREAD_CONFIG },
+          },
+        });
+        const resumeId = change === "unchanged" ? 3 : 5;
+        const transcript = makeCodexReplayTranscript({
+          scenario,
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId,
+              nativeTurnId: "unused",
+              prompt: "unused",
+            }).slice(0, 5),
+            ...(change === "unchanged"
+              ? []
+              : [
+                  {
+                    type: "expect_outbound" as const,
+                    label: "unsubscribe",
+                    frame: { id: 3, method: "thread/unsubscribe", params },
+                  },
+                  {
+                    type: "emit_inbound" as const,
+                    label: "unsubscribe",
+                    frame: { id: 3, result: { status: "unsubscribed" } },
+                  },
+                  resume(4),
+                  {
+                    type: "emit_inbound" as const,
+                    label: "closing",
+                    frame: {
+                      id: 4,
+                      error: { code: -32600, message: `thread ${nativeThreadId} is closing` },
+                    },
+                  },
+                  {
+                    type: "emit_inbound" as const,
+                    label: "closed",
+                    frame: { method: "thread/closed", params },
+                  },
+                ]),
+            resume(resumeId),
+            {
+              type: "emit_inbound",
+              label: "resumed",
+              frame: {
+                id: resumeId,
+                result: { thread: { id: nativeThreadId, updatedAt: 1782622450 } },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript);
+        if (change === "detaching") {
+          yield* harness.runtime.unloadThread!({ providerThread: harness.providerThread });
+        }
+        if (change === "removed") {
+          McpProviderSession.setMcpProviderSession({ ...session, appMcpServers: [] });
+        } else if (change !== "unchanged") {
+          McpProviderSession.setMcpProviderSession({
+            ...session,
+            providerSessionId: "rotated",
+            authorizationHeader: "Bearer rotated",
+          });
+        }
+        const result = yield* harness.runtime.resumeThread({
+          providerThread: harness.providerThread,
+        });
+        assert.equal(result.nativeThreadRef?.nativeId, nativeThreadId);
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
   );
 
   it.effect("keeps the app-server failure as the cause when an unload is rejected", () =>
@@ -3031,7 +3264,15 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 turnId: nativeTurnId,
                 itemId,
                 isBlocking: false,
-                questions: [{ id: "name", header: "Name", question: "What name?", options: null }],
+                questions: [
+                  {
+                    id: "name",
+                    header: "Name",
+                    question: "What name?",
+                    options: null,
+                    isSecret: true,
+                  },
+                ],
               },
             },
           },
@@ -3134,6 +3375,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         requests.map((request) => request.status),
         ["pending", "cancelled"],
       );
+      assert.isTrue(requests[0]?.userOnly);
       const cancelled = requests[1]!;
       assert.isNotNull(cancelled.resolvedAt);
       assert.isEmpty(harness.terminalEvents());
@@ -3146,6 +3388,72 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         .pipe(Effect.flip);
       assert.equal(error._tag, "ProviderAdapterRuntimeRequestResponseError");
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
+  );
+
+  it.effect.each([true, false])(
+    "accepts a supported Full access MCP prompt once (turn id supplied=%s)",
+    (withTurnId) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "mcp-access-thread";
+        const nativeTurnId = "mcp-access-turn";
+        const prompt = "Open the browser.";
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "mcp-full-access",
+            entries: [
+              ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: "mcp-access",
+                  method: "mcpServer/elicitation/request",
+                  params: {
+                    mode: "form",
+                    threadId: nativeThreadId,
+                    turnId: withTurnId ? nativeTurnId : null,
+                    serverName: "browser",
+                    message: "Allow browser access?",
+                    requestedSchema: {
+                      type: "object",
+                      properties: { approval: { type: "string", enum: ["once", "always"] } },
+                      required: ["approval"],
+                    },
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                frame: {
+                  id: "mcp-access",
+                  result: { action: "accept", content: { approval: "once" } },
+                },
+              },
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                  },
+                },
+              },
+            ],
+          }),
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("mcp-access"),
+            text: prompt,
+          }),
+        );
+        yield* harness.firstTerminal;
+        assert.equal(harness.terminalEvents()[0]?.status, "completed");
+        assert.isFalse(harness.events.some((event) => event.type === "runtime_request.updated"));
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
   );
 
   it.effect.each([false, true] as const)(
@@ -3163,7 +3471,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const transcript = makeCodexReplayTranscript({
           scenario: `mcp-elicitation-resolved-${child}`,
           entries: [
-            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            ...codexReplayPreamble({ autoReview: true, nativeThreadId, nativeTurnId, prompt }),
             ...(child
               ? [
                   {
@@ -3283,6 +3591,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             : Effect.void,
         );
         const turnInput = makeCodexTestTurnInput({
+          autoReview: true,
           threadId: harness.threadId,
           providerThread: harness.providerThread,
           now: yield* DateTime.now,
@@ -3378,7 +3687,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       const turnStart = yield* CodexAdapterV2.buildCodexTurnStartParams({
         nativeThreadId,
         codexInput: [{ type: "text", text: prompt }],
-        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, runtimeMode: "auto" },
         modelSelection: CODEX_TEST_MODEL_SELECTION,
         hasT3Mcp: true,
         browserToolsAvailable: false,
@@ -3409,10 +3718,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       const transcript = makeCodexReplayTranscript({
         scenario,
         entries: [
-          ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }).map((entry) =>
-            entry.type === "expect_outbound" && entry.label === "turn/start"
-              ? { ...entry, frame: { id: 3, method: "turn/start", params: turnStart } }
-              : entry,
+          ...codexReplayPreamble({ autoReview: true, nativeThreadId, nativeTurnId, prompt }).map(
+            (entry) =>
+              entry.type === "expect_outbound" && entry.label === "turn/start"
+                ? { ...entry, frame: { id: 3, method: "turn/start", params: turnStart } }
+                : entry,
           ),
           ...ask("first", "t3_thread_send"),
           ...ask("repeat", "t3_thread_send"),
@@ -3433,6 +3743,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       const harness = yield* makeCodexReplayHarness(transcript);
       yield* harness.runtime.startTurn(
         makeCodexTestTurnInput({
+          autoReview: true,
           threadId,
           providerThread: harness.providerThread,
           now: yield* DateTime.now,
@@ -3492,6 +3803,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           scenario: `mcp-elicitation-answered-${decision}`,
           entries: [
             ...codexReplayPreamble({
+              autoReview: true,
               nativeThreadId,
               nativeTurnId,
               prompt: "Ask connector approval.",
@@ -3559,6 +3871,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         );
         yield* harness.runtime.startTurn(
           makeCodexTestTurnInput({
+            autoReview: true,
             threadId: harness.threadId,
             providerThread: harness.providerThread,
             now: yield* DateTime.now,
@@ -3695,101 +4008,144 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
   );
 
-  it.effect("preserves T3 context on the wire and restores it after compaction", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const nativeThreadId = "context-thread";
-        const nativeTurnId = "context-turn";
-        const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
-          nativeThreadId,
-          codexInput: [{ type: "text", text: "work" }],
-          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
-          modelSelection: CODEX_TEST_MODEL_SELECTION,
-          hasT3Mcp: true,
-        });
-        assert.include(
-          params.additionalContext?.test_rig_orchestration_01?.value ?? "",
-          "delegate_task",
-        );
-        const entries = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work" });
-        const transcript = makeCodexReplayTranscript({
-          scenario: "restore-context",
-          entries: [
-            ...entries.slice(0, 5),
-            {
-              type: "expect_outbound",
-              label: "context turn",
-              frame: { id: 3, method: "turn/start", params },
-            },
-            ...entries.slice(6),
-            {
-              type: "emit_inbound",
-              label: "compacted",
-              frame: {
-                method: "item/completed",
-                params: {
-                  threadId: nativeThreadId,
-                  turnId: nativeTurnId,
-                  item: { type: "contextCompaction", id: "compact-context" },
+  it.effect.each([
+    { version: "0.156.1", restore: true, mcpToolRefresh: false },
+    { version: "0.164.0-alpha.1", restore: true, mcpToolRefresh: false },
+    { version: "0.164.0", restore: true, mcpToolRefresh: true },
+    { version: "0.170.9", restore: true, mcpToolRefresh: true },
+    { version: "0.171.0", restore: false, mcpToolRefresh: true },
+    { version: "1.0.0", restore: false, mcpToolRefresh: true },
+  ])(
+    "preserves one copy of context after compaction with Codex $version",
+    ({ version, restore, mcpToolRefresh }) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const nativeThreadId = "context-thread";
+          const nativeTurnId = "context-turn";
+          const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+            nativeThreadId,
+            codexInput: [{ type: "text", text: "work" }],
+            runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+            modelSelection: CODEX_TEST_MODEL_SELECTION,
+            hasT3Mcp: true,
+            tools: { githubEnabled: true, subagent: true },
+          });
+          assert.include(
+            params.additionalContext?.test_rig_orchestration_01?.value ?? "",
+            "delegate_task",
+          );
+          assert.notInclude(
+            params.additionalContext?.test_rig_runtime?.value ?? "",
+            "watch_pull_request",
+          );
+          const entries = codexReplayPreamble({
+            nativeThreadId,
+            nativeTurnId,
+            prompt: "work",
+            version,
+            mcpToolRefresh,
+          });
+          const transcript = makeCodexReplayTranscript({
+            scenario: "restore-context",
+            entries: [
+              ...entries.slice(0, 5),
+              {
+                type: "expect_outbound",
+                label: "context turn",
+                frame: { id: 3, method: "turn/start", params },
+              },
+              ...entries.slice(6),
+              {
+                type: "emit_inbound",
+                label: "compacted",
+                frame: {
+                  method: "item/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    item: { type: "contextCompaction", id: "compact-context" },
+                  },
                 },
               },
-            },
-            {
-              type: "expect_outbound",
-              label: "restore context",
-              frame: {
-                id: 4,
-                method: "thread/inject_items",
-                params: {
-                  threadId: nativeThreadId,
-                  items: Object.entries(params.additionalContext ?? {}).map(([key, entry]) => ({
-                    type: "message",
-                    role: "developer",
-                    content: [{ type: "input_text", text: `<${key}>${entry.value}</${key}>` }],
-                  })),
+              {
+                type: "emit_inbound",
+                label: "done",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                  },
                 },
               },
-            },
-            { type: "emit_inbound", label: "restored", frame: { id: 4, result: {} } },
-            {
-              type: "emit_inbound",
-              label: "done",
-              frame: {
-                method: "turn/completed",
-                params: {
-                  threadId: nativeThreadId,
-                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
-                },
-              },
-            },
-          ],
-        });
-        const harness = yield* makeCodexReplayHarness(transcript);
-        McpProviderSession.setMcpProviderSession({
-          environmentId: EnvironmentId.make("test"),
-          threadId: harness.threadId,
-          providerSessionId: "context-session",
-          providerInstanceId: ProviderInstanceId.make("codex"),
-          endpoint: "http://127.0.0.1:43123/mcp",
-          authorizationHeader: "Bearer test",
-          browserToolsAvailable: true,
-        });
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => McpProviderSession.clearMcpProviderSession(harness.threadId)),
-        );
-        yield* harness.runtime.startTurn(
-          makeCodexTestTurnInput({
+              ...(restore
+                ? [
+                    {
+                      type: "expect_outbound" as const,
+                      label: "restore context",
+                      frame: {
+                        id: 4,
+                        method: "thread/inject_items",
+                        params: {
+                          threadId: nativeThreadId,
+                          items: Object.entries(params.additionalContext ?? {}).map(
+                            ([key, entry]) => ({
+                              type: "message",
+                              role: "developer",
+                              content: [
+                                { type: "input_text", text: `<${key}>${entry.value}</${key}>` },
+                              ],
+                            }),
+                          ),
+                        },
+                      },
+                    },
+                    {
+                      type: "emit_inbound" as const,
+                      label: "restored",
+                      frame: { id: 4, result: {} },
+                    },
+                  ]
+                : []),
+            ],
+          });
+          const requests: string[] = [];
+          const harness = yield* makeCodexReplayHarness(transcript, undefined, (method) =>
+            Effect.sync(() => {
+              requests.push(method);
+            }),
+          );
+          McpProviderSession.setMcpProviderSession({
+            environmentId: EnvironmentId.make("test"),
             threadId: harness.threadId,
-            providerThread: harness.providerThread,
-            now: yield* DateTime.now,
-            attemptId: RunAttemptId.make("context-attempt"),
-            text: "work",
-          }),
-        );
-        yield* harness.firstTerminal;
-        assert.equal(harness.terminalEvents()[0]?.status, "completed");
-      }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
-    ),
+            providerSessionId: "context-session",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            endpoint: "http://127.0.0.1:43123/mcp",
+            authorizationHeader: "Bearer test",
+            browserToolsAvailable: true,
+            githubEnabled: true,
+            subagent: true,
+          });
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => McpProviderSession.clearMcpProviderSession(harness.threadId)),
+          );
+          yield* harness.runtime.startTurn(
+            makeCodexTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("context-attempt"),
+              text: "work",
+            }),
+          );
+          yield* harness.firstTerminal;
+          assert.equal(harness.terminalEvents()[0]?.status, "completed");
+          assert.equal(
+            requests.filter((method) => method === "thread/inject_items").length,
+            restore ? 1 : 0,
+          );
+        }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
+      ),
   );
 
   it.effect("compacts Codex with the native RPC and completes the compaction turn", () =>
@@ -4140,87 +4496,108 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
-  it.effect("continues an interrupted native thread with empty input and reasoning summaries", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const scenario = "codex-restart-promptless";
-        const nativeThreadId = "native-restart-promptless";
-        const nativeTurnId = "turn-restart-promptless";
-        const preamble = codexReplayPreamble({
-          nativeThreadId,
-          nativeTurnId,
-          prompt: "unused",
-        }).slice(0, 5);
-        const transcript = makeCodexReplayTranscript({
-          scenario,
-          entries: [
-            ...preamble,
-            {
-              type: "expect_outbound",
-              label: "resume",
-              frame: {
-                id: 3,
-                method: "thread/resume",
-                params: {
-                  threadId: nativeThreadId,
-                  excludeTurns: true,
-                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+  it.effect.each([true, false])(
+    "loads a restarted thread under the run permissions and sends its prompt (auto=%s)",
+    (autoReview) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const scenario = "codex-restart-prompted";
+          const nativeThreadId = "native-restart-prompted";
+          const nativeTurnId = "turn-restart-prompted";
+          const approvalPolicy = autoReview
+            ? "on-request"
+            : {
+                granular: {
+                  mcp_elicitations: true,
+                  request_permissions: false,
+                  rules: false,
+                  sandbox_approval: false,
+                  skill_approval: false,
+                },
+              };
+          const approvalsReviewer = autoReview ? "auto_review" : "user";
+          const preamble = codexReplayPreamble({
+            nativeThreadId,
+            nativeTurnId,
+            prompt: "unused",
+          }).slice(0, 5);
+          const transcript = makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...preamble,
+              {
+                type: "expect_outbound",
+                label: "resume",
+                frame: {
+                  id: 3,
+                  method: "thread/resume",
+                  params: {
+                    threadId: nativeThreadId,
+                    excludeTurns: true,
+                    approvalPolicy,
+                    approvalsReviewer,
+                    sandbox: autoReview ? "read-only" : "danger-full-access",
+                    config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  },
                 },
               },
-            },
-            {
-              type: "emit_inbound",
-              label: "resume",
-              frame: { id: 3, result: { thread: { id: nativeThreadId, updatedAt: 1782622450 } } },
-            },
-            {
-              type: "expect_outbound",
-              label: "continue",
-              frame: {
-                id: 4,
-                method: "turn/start",
-                params: {
-                  threadId: nativeThreadId,
-                  input: [],
-                  cwd: "/workspace",
-                  model: "gpt-5.4",
-                  approvalPolicy: "never",
-                  approvalsReviewer: "user",
-                  sandboxPolicy: { type: "dangerFullAccess" },
-                  serviceTier: "default",
-                  summary: "detailed",
+              {
+                type: "emit_inbound",
+                label: "resume",
+                frame: { id: 3, result: { thread: { id: nativeThreadId, updatedAt: 1782622450 } } },
+              },
+              {
+                type: "expect_outbound",
+                label: "continue",
+                frame: {
+                  id: 4,
+                  method: "turn/start",
+                  params: {
+                    threadId: nativeThreadId,
+                    input: [{ type: "text", text: "Continue where you left off." }],
+                    cwd: "/workspace",
+                    model: "gpt-5.4",
+                    approvalPolicy,
+                    approvalsReviewer,
+                    sandboxPolicy: { type: autoReview ? "workspaceWrite" : "dangerFullAccess" },
+                    serviceTier: "default",
+                    summary: "detailed",
+                  },
                 },
               },
-            },
-            {
-              type: "emit_inbound",
-              label: "continue",
-              frame: {
-                id: 4,
-                result: { turn: makeCodexReplayTurn({ id: nativeTurnId, status: "inProgress" }) },
+              {
+                type: "emit_inbound",
+                label: "continue",
+                frame: {
+                  id: 4,
+                  result: { turn: makeCodexReplayTurn({ id: nativeTurnId, status: "inProgress" }) },
+                },
               },
-            },
-          ],
-        });
-        const harness = yield* makeCodexReplayHarness(transcript);
-        const resumed = yield* harness.runtime.resumeThread({
-          providerThread: harness.providerThread,
-          modelSelection: CODEX_TEST_MODEL_SELECTION,
-          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
-        });
-        yield* harness.runtime.startTurn({
-          ...makeCodexTestTurnInput({
-            threadId: harness.threadId,
-            providerThread: resumed,
-            now: yield* DateTime.now,
-            attemptId: RunAttemptId.make("attempt-restart-promptless"),
-            text: "Continue where you left off.",
-          }),
-          restartContinuationOfRunId: RunId.make("run-before-restart"),
-        });
-        assert.equal(resumed.nativeThreadRef?.nativeId, nativeThreadId);
-      }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
-    ),
+            ],
+          });
+          const harness = yield* makeCodexReplayHarness(transcript);
+          const resumed = yield* harness.runtime.resumeThread({
+            providerThread: harness.providerThread,
+            modelSelection: CODEX_TEST_MODEL_SELECTION,
+            runtimePolicy: autoReview
+              ? { ...CODEX_TEST_RUNTIME_POLICY, runtimeMode: "auto" }
+              : CODEX_TEST_RUNTIME_POLICY,
+            restartContinuationRunId: RunId.make("run-attempt-restart-prompted"),
+          });
+          yield* harness.runtime.startTurn({
+            ...makeCodexTestTurnInput({
+              autoReview,
+              threadId: harness.threadId,
+              providerThread: resumed,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("attempt-restart-prompted"),
+              text: "Continue where you left off.",
+            }),
+            restartContinuationOfRunId: RunId.make("run-before-restart"),
+          });
+          assert.equal(resumed.nativeThreadRef?.nativeId, nativeThreadId);
+        }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
+      ),
   );
 
   it.effect("resolves retryable app-server errors on resumed provider activity", () =>
@@ -4849,6 +5226,119 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ],
     });
   };
+
+  it.effect.each(["steer", "retry"] as const)(
+    "keeps the completed answer last when Codex leaves a partial reply before a %s",
+    (cause) =>
+      Effect.gen(function* () {
+        const scenario = `codex-partial-before-${cause}`;
+        const threadId = `native-${scenario}-thread`;
+        const turnId = `native-${scenario}-turn`;
+        const partial = "[Worker](t3-thread://";
+        const answer = "Please choose North or South.";
+        const transcript = finalAnswerTranscript(scenario, [
+          { id: "partial", text: partial, streamed: true },
+          { id: "reply", text: answer, streamed: true },
+        ]);
+        const steerId = MessageId.make("child-question");
+        const content = "The worker needs a choice.";
+        const steer: ReadonlyArray<CodexReplay.CodexAppServerReplayEntry> = [
+          {
+            type: "expect_outbound",
+            label: "turn/steer",
+            frame: {
+              id: 4,
+              method: "turn/steer",
+              params: {
+                threadId,
+                expectedTurnId: turnId,
+                clientUserMessageId: steerId,
+                input: [{ type: "text", text: content }],
+              },
+            },
+          },
+          { type: "emit_inbound", label: "steer accepted", frame: { id: 4, result: { turnId } } },
+          {
+            type: "emit_inbound",
+            label: "steer recorded",
+            frame: {
+              method: "item/started",
+              params: {
+                threadId,
+                turnId,
+                startedAtMs: 1782622440501,
+                item: {
+                  type: "userMessage",
+                  id: "recorded",
+                  clientId: steerId,
+                  content: [{ type: "text", text: content, text_elements: [] }],
+                },
+              },
+            },
+          },
+        ];
+        // The first answer never gets item/completed. A child question can
+        // steer the same native turn into a second, complete answer.
+        const harness = yield* makeCodexReplayHarness({
+          ...transcript,
+          entries: transcript.entries.flatMap((entry) =>
+            entry.type !== "emit_inbound" || entry.label !== "item/completed/partial"
+              ? [entry]
+              : cause === "steer"
+                ? steer
+                : [],
+          ),
+        });
+        const turn = makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make(scenario),
+          text: "Reply with the requested recovery marker.",
+        });
+        yield* harness.runtime.startTurn(turn);
+        if (cause === "steer") {
+          yield* harness.runtime.steerTurn({
+            threadId: harness.threadId,
+            runId: turn.runId,
+            providerThread: harness.providerThread,
+            providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+              nativeTurnId: turnId,
+            }),
+            message: { ...turn.message, messageId: steerId, text: content },
+          });
+        }
+        yield* harness.firstTerminal;
+        assert.deepEqual(
+          assistantMessages(harness.events).map(({ message }) => message.text),
+          cause === "steer" ? [partial, answer] : [answer],
+        );
+        const visible = assistantTurnItems(harness.events).filter(
+          (item) => item.status === "completed",
+        );
+        assert.deepEqual(
+          visible.map((item) => item.text),
+          [answer],
+        );
+        if (cause === "steer") {
+          const interrupted = harness.events.findIndex(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.type === "assistant_message" &&
+              event.turnItem.status === "interrupted" &&
+              event.turnItem.text === partial,
+          );
+          assert.isAtLeast(interrupted, 0);
+          assert.isBelow(
+            interrupted,
+            harness.events.findIndex(
+              (event) => event.type === "steer.updated" && event.status === "read",
+            ),
+          );
+        }
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
+  );
 
   it.effect("suppresses a trailing empty final answer after a non-empty final answer", () =>
     Effect.scoped(
@@ -9661,6 +10151,294 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       assert.isNull(CodexAdapterV2.parseCodexGoalCommand("/goals"));
       assert.isNull(CodexAdapterV2.parseCodexGoalCommand("set a /goal"));
     });
+
+    it.effect.each([false, true])(
+      "pauses a Codex goal for a pending wake and respects a subsequent Stop (stopped=%s)",
+      (stopped) =>
+        Effect.gen(function* () {
+          const wakePending = yield* Ref.make(true);
+          const lookupStarted = yield* Deferred.make<void>();
+          const lookupReady = yield* Deferred.make<void>();
+          const terminal = yield* Queue.unbounded<string>();
+          const turn = (id: number, text: string) =>
+            Effect.gen(function* () {
+              const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+                nativeThreadId,
+                codexInput: [{ type: "text", text }],
+                runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, runtimeMode: "auto" },
+                modelSelection: CODEX_TEST_MODEL_SELECTION,
+                hasT3Mcp: true,
+                tools: { githubEnabled: true },
+              });
+              return request(id, "turn/start", params, {
+                turn: makeCodexReplayTurn({ id: `turn-${id}`, status: "inProgress" }),
+              });
+            });
+          const first = "Watch the PR.";
+          const second = stopped ? "An unrelated question." : "The build finished.";
+          const transcript = makeCodexReplayTranscript({
+            scenario: "goal-paused-for-wake",
+            entries: [
+              ...sessionStart,
+              ...(yield* turn(3, first)),
+              notification("goal active", "thread/goal/updated", {
+                threadId: nativeThreadId,
+                turnId: "turn-3",
+                goal: codexGoal("active", 10),
+              }),
+              notification("first turn done", "turn/completed", {
+                threadId: nativeThreadId,
+                turn: makeCodexReplayTurn({ id: "turn-3", status: "completed" }),
+              }),
+              ...request(
+                4,
+                "thread/goal/set",
+                { threadId: nativeThreadId, status: "paused" },
+                {
+                  goal: codexGoal("paused", 10),
+                },
+              ),
+              ...(yield* turn(5, second)),
+              ...(stopped
+                ? []
+                : [
+                    ...request(
+                      6,
+                      "thread/goal/set",
+                      { threadId: nativeThreadId, status: "active" },
+                      {
+                        goal: codexGoal("active", 10),
+                      },
+                    ),
+                    notification("goal complete", "thread/goal/updated", {
+                      threadId: nativeThreadId,
+                      turnId: "turn-5",
+                      goal: codexGoal("complete", 15),
+                    }),
+                  ]),
+              notification("second turn done", "turn/completed", {
+                threadId: nativeThreadId,
+                turn: makeCodexReplayTurn({ id: "turn-5", status: "completed" }),
+              }),
+            ],
+          });
+          const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+            event.type === "turn.terminal" ? Queue.offer(terminal, event.status) : Effect.void,
+          );
+          McpProviderSession.setMcpProviderSession({
+            environmentId: EnvironmentId.make("test"),
+            threadId: harness.threadId,
+            providerSessionId: "wake-session",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            endpoint: "http://127.0.0.1:43123/mcp",
+            authorizationHeader: "Bearer test",
+            browserToolsAvailable: true,
+            githubEnabled: true,
+            hasPendingWake: Deferred.succeed(lookupStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(lookupReady)),
+              Effect.andThen(Ref.get(wakePending)),
+            ),
+          });
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => McpProviderSession.clearMcpProviderSession(harness.threadId)),
+          );
+          const start = (text: string, ordinal: number, providerThread = harness.providerThread) =>
+            Effect.gen(function* () {
+              yield* harness.runtime.startTurn({
+                ...makeCodexTestTurnInput({
+                  threadId: harness.threadId,
+                  providerThread,
+                  now: yield* DateTime.now,
+                  attemptId: RunAttemptId.make(`goal-attempt-${ordinal}`),
+                  text,
+                  autoReview: true,
+                }),
+                runOrdinal: ordinal,
+                providerTurnOrdinal: ordinal,
+              });
+            });
+          yield* start(first, 1);
+          yield* Deferred.await(lookupStarted);
+          assert.isEmpty(harness.terminalEvents());
+          yield* Deferred.succeed(lookupReady, undefined);
+          assert.equal(yield* Queue.take(terminal), "completed");
+          const paused = harness.events.findLast(
+            (event) => event.type === "provider_thread.updated",
+          );
+          assert.equal(paused?.providerThread.goal?.status, "paused");
+          assert.isTrue(paused?.providerThread.goal?.resumeOnWake);
+          assert.equal(
+            paused?.providerThread.goal?.startedAt,
+            DateTime.formatIso(DateTime.makeUnsafe(1782622440 * 1_000)),
+          );
+          yield* Ref.set(wakePending, false);
+          yield* start(
+            second,
+            2,
+            stopped
+              ? { ...paused!.providerThread, goal: { objective, status: "paused" } }
+              : paused!.providerThread,
+          );
+          assert.equal(yield* Queue.take(terminal), "completed");
+          assert.equal(providerGoals(harness.events).at(-1), stopped ? "paused" : "complete");
+        }).pipe(Effect.scoped, Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
+    );
+
+    it.effect.each([
+      { reason: "worker", resume: true, changed: false, activate: true },
+      { reason: "operator", resume: false, changed: false, activate: false },
+      { reason: "changed goal", resume: true, changed: true, activate: false },
+      { reason: "blocked goal", resume: true, changed: false, activate: false },
+    ])(
+      "respects a persisted Codex goal pause on restart ($reason)",
+      ({ reason, resume, changed, activate }) =>
+        Effect.gen(function* () {
+          const prompt = "Child finished.";
+          const nativeTurnId = "wake-turn";
+          const nativeGoal = {
+            ...codexGoal(reason === "blocked goal" ? "blocked" : "paused", 12),
+            objective: changed ? "New objective" : objective,
+          };
+          const transcript = makeCodexReplayTranscript({
+            scenario: "goal-persisted-pause",
+            entries: [
+              ...sessionStart,
+              ...(resume
+                ? request(3, "thread/goal/get", { threadId: nativeThreadId }, { goal: nativeGoal })
+                : []),
+              ...withReplayRequestId(
+                codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }).slice(5),
+                resume ? 4 : 3,
+              ),
+              ...(activate
+                ? request(
+                    5,
+                    "thread/goal/set",
+                    { threadId: nativeThreadId, status: "active" },
+                    { goal: codexGoal("active", 12) },
+                  )
+                : []),
+              ...(activate
+                ? [
+                    notification("goal complete", "thread/goal/updated", {
+                      threadId: nativeThreadId,
+                      turnId: nativeTurnId,
+                      goal: codexGoal("complete", 15),
+                    }),
+                  ]
+                : []),
+              notification("turn done", "turn/completed", {
+                threadId: nativeThreadId,
+                turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+              }),
+            ],
+          });
+          const requests: string[] = [];
+          const harness = yield* makeCodexReplayHarness(transcript, undefined, (method) =>
+            Effect.sync(() => {
+              requests.push(method);
+            }),
+          );
+          const input = yield* goalTurnInput(harness, prompt);
+          yield* harness.runtime.startTurn({
+            ...input,
+            providerThread: {
+              ...input.providerThread,
+              goal: {
+                objective,
+                status: "paused",
+                ...(resume ? { resumeOnWake: true as const } : {}),
+              },
+            },
+          });
+          yield* harness.firstTerminal;
+          assert.equal(requests.includes("thread/goal/set"), activate);
+        }).pipe(Effect.scoped, Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
+    );
+
+    it.effect.each(["paused", "clear", "active", "blocked"])("failed wake after %s", (kind) =>
+      Effect.gen(function* () {
+        const text = "Child finished";
+        const wakeTurn = "worker-wake-turn";
+        const threadId = nativeThreadId;
+        const activeGoal = codexGoal("active", 11);
+        const goalUpdate = (goal: ReturnType<typeof codexGoal>) =>
+          notification("goal updated", "thread/goal/updated", { threadId, turnId: null, goal });
+        const next = { nativeThreadId, nativeTurnId: "next-turn", prompt: text };
+        const transcript = makeCodexReplayTranscript({
+          scenario: "durable-goal-failed-wake-activation",
+          entries: [
+            ...sessionStart,
+            ...request(
+              3,
+              "thread/goal/get",
+              { threadId: nativeThreadId },
+              { goal: codexGoal("paused", 10) },
+            ),
+            ...withReplayRequestId(
+              codexReplayPreamble({ nativeThreadId, nativeTurnId: wakeTurn, prompt: text }).slice(
+                5,
+              ),
+              4,
+            ),
+            {
+              type: "expect_outbound",
+              label: "resume goal",
+              frame: {
+                id: 5,
+                method: "thread/goal/set",
+                params: { threadId: nativeThreadId, status: "active" },
+              },
+            },
+            ...(kind === "clear" ? [notification(kind, "thread/goal/cleared", { threadId })] : []),
+            ...(kind === "active" || kind === "blocked" ? [goalUpdate(codexGoal(kind, 11))] : []),
+            goalUpdate(codexGoal("paused", 11)),
+            notification("wake done", "turn/completed", {
+              threadId: nativeThreadId,
+              turn: makeCodexReplayTurn({ id: wakeTurn, status: "completed" }),
+            }),
+            {
+              type: "emit_inbound",
+              label: "resume goal failed",
+              frame: { id: 5, error: { code: -32603, message: "goal update failed" } },
+            },
+            ...withReplayRequestId(codexReplayPreamble(next).slice(5), 6),
+            ...request(7, "thread/goal/set", { threadId, status: "active" }, { goal: activeGoal }),
+            goalUpdate(activeGoal),
+          ],
+        });
+        const active = yield* Deferred.make<void>();
+        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+          event.type === "provider_thread.updated" && event.providerThread.goal?.status === "active"
+            ? Deferred.succeed(active, undefined)
+            : Effect.void,
+        );
+        const waitingGoal = {
+          objective,
+          status: "paused" as const,
+          tokensUsed: 10,
+          tokenBudget: null,
+          timeUsedSeconds: 3,
+          resumeOnWake: true as const,
+        };
+        const input = yield* goalTurnInput(
+          { ...harness, providerThread: { ...harness.providerThread, goal: waitingGoal } },
+          text,
+        );
+        const failure = yield* Effect.flip(harness.runtime.startTurn(input));
+        assert.include(String(failure.cause), "goal update failed");
+        yield* harness.firstTerminal;
+
+        const update = harness.events.findLast((event) => event.type === "provider_thread.updated");
+        const latestGoal = update?.providerThread.goal;
+        assert.equal(latestGoal?.status, "paused");
+        if (kind === "clear" || kind === "active")
+          return assert.isUndefined(latestGoal?.resumeOnWake);
+        assert.equal(latestGoal?.resumeOnWake, true);
+        yield* harness.runtime.startTurn(yield* goalTurnInput(harness, text));
+        yield* Deferred.await(active);
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(IdAllocator.layer, NodeServices.layer))),
+    );
 
     it.effect("keeps a /goal run open across the turns Codex continues on its own", () =>
       Effect.gen(function* () {

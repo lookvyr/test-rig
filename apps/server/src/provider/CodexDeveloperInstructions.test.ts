@@ -25,7 +25,11 @@ describe("buildCodexAdditionalContext", () => {
     ] as const)(
       "keeps every entry within Codex's per-entry cap (tools %j, side chat %j)",
       (availability, sideChat) => {
-        const context = buildCodexAdditionalContext(runtime, availability, sideChat);
+        const context = buildCodexAdditionalContext(
+          { ...runtime, tools: { githubEnabled: true, jiraEnabled: true, subagent: sideChat } },
+          availability,
+          sideChat,
+        );
 
         for (const [key, entry] of Object.entries(context)) {
           // Codex counts ceil(UTF-8 bytes / 4) tokens, excluding keys and wrappers.

@@ -98,23 +98,30 @@ describe("environmentToken", () => {
 });
 
 describe("GitHubApi", () => {
-  it.effect("sends GraphQL with the token and records the reported budget", () => {
+  it.effect("sends GraphQL with the token and reports the host response time and budget", () => {
+    const hostDate = "Mon, 05 Oct 2026 12:05:00 GMT";
     const { layer, requests } = harness(() =>
-      json({
-        data: {
-          viewer: { login: "julius" },
-          rateLimit: { cost: 1, limit: 5000, remaining: 4999, resetAt: "2026-10-05T13:00:00Z" },
+      json(
+        {
+          data: {
+            viewer: { login: "julius" },
+            rateLimit: { cost: 1, limit: 5000, remaining: 4999, resetAt: "2026-10-05T13:00:00Z" },
+          },
         },
-      }),
+        { headers: { date: hostDate } },
+      ),
     );
     return Effect.gen(function* () {
       yield* TestClock.setTime(NOW);
       const api = yield* GitHubApi.GitHubApi;
+      const dates: number[] = [];
       const body = yield* api.graphql({
         host: "github.com",
         operation: "viewer",
         query: "query { viewer { login } }",
+        onResponseDate: (time) => dates.push(time),
       });
+      expect(dates).toEqual([Date.parse(hostDate)]);
       expect(body).toContain('"login":"julius"');
       expect(requests[0]!.url).toBe("https://api.github.com/graphql");
       expect(requests[0]!.headers.authorization).toBe("Bearer first");
@@ -204,6 +211,7 @@ describe("GitHubApi", () => {
       );
       expect(error._tag).toBe("GitHubApiResponseError");
       expect(error.message).toContain("Resource not accessible");
+      expect(error).toMatchObject({ githubErrorTypes: ["FORBIDDEN"] });
     }).pipe(Effect.provide(layer));
   });
 

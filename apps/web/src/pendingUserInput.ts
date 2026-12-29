@@ -40,19 +40,28 @@ export function resolvePendingUserInputAnswer(
   question: UserInputQuestion,
   draft: PendingUserInputDraftAnswer | undefined,
 ): string | string[] | null {
-  const customAnswer = normalizeDraftAnswer(draft?.customAnswer);
-  if (customAnswer) {
-    return customAnswer;
-  }
+  const selectionsRequired =
+    question.multiSelect && question.required === true && question.minSelections !== undefined;
+  const customAnswer =
+    question.allowCustomAnswer === false
+      ? null
+      : question.initialAnswer !== undefined
+        ? (draft?.customAnswer ?? question.initialAnswer)
+        : normalizeDraftAnswer(draft?.customAnswer);
+  if (customAnswer && !selectionsRequired) return customAnswer;
+  if (question.required === false && question.options.length === 0) return "";
 
   const selectedOptionValues = normalizeSelectedOptionValues(draft?.selectedOptionValues).filter(
     (value) => question.options.some((option) => (option.value ?? option.label) === value),
   );
   if (question.multiSelect) {
-    return selectedOptionValues.length > 0 ? selectedOptionValues : null;
+    if (!selectedOptionValues.length && question.required === false) return [];
+    return selectedOptionValues.length >= (question.minSelections ?? 1)
+      ? selectedOptionValues
+      : null;
   }
 
-  return selectedOptionValues[0] ?? null;
+  return selectedOptionValues[0] ?? customAnswer;
 }
 
 export function setPendingUserInputCustomAnswer(
@@ -99,17 +108,17 @@ export function buildPendingUserInputAnswers(
   questions: ReadonlyArray<UserInputQuestion>,
   draftAnswers: Record<string, PendingUserInputDraftAnswer>,
 ): Record<string, string | string[]> | null {
-  const answers: Record<string, string | string[]> = {};
+  const answers: Array<[string, string | string[]]> = [];
 
   for (const question of questions) {
     const answer = resolvePendingUserInputAnswer(question, draftAnswers[question.id]);
     if (answer === null) {
       return null;
     }
-    answers[question.id] = answer;
+    answers.push([question.id, answer]);
   }
 
-  return answers;
+  return Object.fromEntries(answers);
 }
 
 export function countAnsweredPendingUserInputQuestions(
@@ -146,7 +155,9 @@ export function derivePendingUserInputProgress(
   const resolvedAnswer = activeQuestion
     ? resolvePendingUserInputAnswer(activeQuestion, activeDraft)
     : null;
-  const customAnswer = activeDraft?.customAnswer ?? "";
+  const customAnswer =
+    activeDraft?.customAnswer ??
+    (activeQuestion?.allowCustomAnswer === false ? "" : (activeQuestion?.initialAnswer ?? ""));
   const answeredQuestionCount = countAnsweredPendingUserInputQuestions(questions, draftAnswers);
   const isLastQuestion =
     questions.length === 0 ? true : normalizedQuestionIndex >= questions.length - 1;

@@ -102,10 +102,18 @@ export type ThreadPullRequestKey = typeof ThreadPullRequestKey.Type;
  */
 export const ThreadPullRequestWatch = Schema.Struct({
   startedAt: IsoDateTime,
+  /** When the agent last renewed this watch without resetting its history. */
+  requestedAt: Schema.optionalKey(IsoDateTime),
+  /** By default only pending checks hold the thread in Working. */
+  until: Schema.optionalKey(Schema.Literal("merged")),
+  /** Recorded by an explicit Stop, so the next turn can explain why monitoring ended. */
+  stoppedAt: Schema.optionalKey(IsoDateTime),
   /** Head commit at the last pass; null where the host does not report one. */
   headSha: Schema.NullOr(TrimmedNonEmptyString),
   /** Failed checks on that commit the agent was told about; a rerun that fails again is news. */
   failedChecks: Schema.Array(TrimmedNonEmptyString),
+  /** In failedChecks order. The same job can fail again between two reads. */
+  failedAttemptIds: Schema.optionalKey(Schema.Array(Schema.NullOr(TrimmedNonEmptyString))),
   /** Last known running checks. A push or a CI retry clears this until the host answers. */
   checksPending: Schema.optionalKey(Schema.Boolean),
   /** Wait briefly for the host to catch up after a push before reporting on the old head. */
@@ -121,15 +129,23 @@ export const ThreadPullRequestWatch = Schema.Struct({
   /** Last observed host verdicts; absent on historical watches and unsupported hosts. */
   approvalDecision: Schema.optionalKey(Schema.NullOr(PullRequestReviewDecision)),
   mergeReadiness: Schema.optionalKey(PullRequestMergeReadiness),
-  /** Checks pending when required checks passed, owed one completion notice. */
+  /** One completion notice is owed after an early pass or a failure while other jobs run. */
   owedChecks: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   /** Remarks from others created or edited up to this host time were reported. */
   remarksThrough: IsoDateTime,
   /** Remarks active exactly at `remarksThrough` that were reported, so a late one still counts. */
   remarkIds: Schema.Array(TrimmedNonEmptyString),
+  /** Failures can recur verbatim in edits to the same CodeRabbit walkthrough. */
+  reportedPreMergeFailures: Schema.optionalKey(
+    Schema.Struct({ remarkId: TrimmedNonEmptyString, digest: TrimmedNonEmptyString }),
+  ),
   conflicting: Schema.Boolean,
   /** Comment-only wakes in a row. Watching stops at a limit, so bots cannot loop it. */
   wakes: NonNegativeInt,
+  /** Seed a fresh watch from the first reliable read, retrying incomplete check data. */
+  awaitingBaseline: Schema.optionalKey(Schema.Literals(["all", "checks"])),
+  /** Checks were running before a push and have not yet appeared on its new head. */
+  checksExpected: Schema.optionalKey(Schema.Boolean),
   /**
    * When the head was first read without any check, until a check shows up or the agent is told
    * none did. Null once either happened; absent on watches saved before it existed.
@@ -137,6 +153,9 @@ export const ThreadPullRequestWatch = Schema.Struct({
   checksAwaitedSince: Schema.optional(Schema.NullOr(IsoDateTime)),
 });
 export type ThreadPullRequestWatch = typeof ThreadPullRequestWatch.Type;
+
+export const PullRequestWatchUntil = Schema.Literals(["checks", "merged"]);
+export type PullRequestWatchUntil = typeof PullRequestWatchUntil.Type;
 
 export const ThreadPullRequestLink = Schema.Struct({
   ...ThreadPullRequestKey.fields,

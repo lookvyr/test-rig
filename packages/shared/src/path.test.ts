@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  foldSearchText,
   isExplicitRelativePath,
   isUncPath,
   isWindowsAbsolutePath,
@@ -7,6 +8,14 @@ import {
 } from "./path.ts";
 
 describe("path helpers", () => {
+  it("matches Latin accents, expansions and final sigma while retaining marks in other scripts", () => {
+    expect(foldSearchText("ŁóDŹ Straße Œuf")).toBe("lodz strasse oeuf");
+    expect(foldSearchText("Cafe\u0301")).toBe("cafe");
+    expect(foldSearchText("ΟΣ")).toBe(foldSearchText("οσ"));
+    expect(foldSearchText("किताब")).toBe("किताब");
+    expect(foldSearchText("パ")).not.toBe(foldSearchText("ハ"));
+  });
+
   it("detects windows drive paths", () => {
     expect(isWindowsDrivePath("C:\\repo")).toBe(true);
     expect(isWindowsDrivePath("D:/repo")).toBe(true);

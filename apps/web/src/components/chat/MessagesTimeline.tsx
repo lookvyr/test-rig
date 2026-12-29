@@ -217,6 +217,7 @@ import {
   resolveTimelineMinimapNavigationInteractive,
   resolveTimelineMinimapTopPercent,
   resolveWorkGroupScrollIndex,
+  searchableTimelineMessageId,
   shouldFollowWorkGroupAppend,
   shouldPreserveAssistantLineBreaks,
   toolGroupAction,
@@ -1052,14 +1053,19 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   useEffect(() => {
     if (
       searchMessageId === null ||
-      rows.some((row) => row.kind === "message" && row.message.id === searchMessageId)
+      rows.some((row) => searchableTimelineMessageId(row) === searchMessageId)
     )
       return;
     const entry = timelineEntries.find(
-      (entry) => entry.kind === "message" && entry.message.id === searchMessageId,
+      (entry) => searchableTimelineMessageId(entry) === searchMessageId,
     );
-    if (entry?.kind !== "message" || !entry.message.runId) return;
-    const runId = entry.message.runId;
+    const runId =
+      entry?.kind === "message"
+        ? entry.message.runId
+        : entry?.kind === "sent-message"
+          ? entry.runId
+          : null;
+    if (!runId) return;
     setExpandedRunIds((previous) =>
       previous.has(runId) ? previous : new Set([...previous, runId]),
     );
@@ -2027,9 +2033,15 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       data-timeline-row-id={row.id}
       data-timeline-row-kind={row.kind}
       data-message-id={
-        row.kind === "message" || row.kind === "assistant-meta" ? row.message.id : undefined
+        row.kind === "assistant-meta" ? row.message.id : searchableTimelineMessageId(row)
       }
-      data-message-role={row.kind === "message" ? row.message.role : undefined}
+      data-message-role={
+        row.kind === "message"
+          ? row.message.role
+          : row.kind === "sent-message"
+            ? "assistant"
+            : undefined
+      }
     >
       {isWorkLogRow ? (
         <WorkLogBlock
@@ -5415,6 +5427,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const { workEntry, workspaceRoot, displayLabel } = props;
   const ctx = use(TimelineRowCtx);
   const { threadRef, onImageExpand, timestampFormat } = ctx;
+  const answeredBy =
+    workEntry.projectedItem?.item.type === "user_input_request"
+      ? workEntry.projectedItem.item.answeredBy
+      : undefined;
   const createdThread =
     workEntry.projectedItem?.item.type === "thread_created"
       ? workEntry.projectedItem.item
@@ -5671,6 +5687,21 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       }
       trailing={
         <>
+          {answeredBy &&
+          (!answeredBy.environmentId ||
+            answeredBy.environmentId === ctx.activeThreadEnvironmentId) ? (
+            <InlineButton
+              className="max-w-48 truncate"
+              aria-label={`Open answering thread ${answeredBy.title ?? answeredBy.threadId}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                ctx.onOpenThread(answeredBy.threadId);
+              }}
+              onKeyDown={stopRowToggle}
+            >
+              Answered by {answeredBy.title ?? "another thread"}
+            </InlineButton>
+          ) : null}
           {createdThread ? (
             <button
               type="button"

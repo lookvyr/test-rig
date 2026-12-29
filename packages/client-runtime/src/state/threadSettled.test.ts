@@ -3,7 +3,12 @@ import { presentThreadShell, type EnvironmentThreadShell } from "./models.ts";
 import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { canSettle, hasQueuedTurnStart } from "./threadSettled.ts";
+import {
+  canSettle,
+  canSnooze,
+  threadRaisedHandWhileSnoozed,
+  hasQueuedTurnStart,
+} from "./threadSettled.ts";
 
 const NOW = "2026-04-10T00:00:00.000Z";
 const FRESH = "2026-04-09T00:00:00.000Z";
@@ -109,4 +114,14 @@ describe("canSettle", () => {
     });
     expect(canSettle(blocked, { now: NOW })).toBe(false);
   });
+});
+
+it("keeps the owner reachable for an actionable question on a child", () => {
+  const shell = {
+    ...makeShell({ activityAt: FRESH }),
+    pendingSubagentRequest: "user_input" as const,
+  };
+  expect(canSettle(shell, { now: NOW })).toBe(false);
+  expect(canSnooze(shell, { now: NOW })).toBe(false);
+  expect(threadRaisedHandWhileSnoozed(shell)).toBe(true);
 });

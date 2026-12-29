@@ -237,6 +237,37 @@ it.effect("reuses only unexpired detail for previews", () =>
   }),
 );
 
+it.effect("a new watch can confirm checks without reusing cached detail", () =>
+  Effect.gen(function* () {
+    let held = 0;
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/w", repository: "acme/web" })],
+      providers: [
+        fakeProvider("github", {
+          getChangeRequest: () =>
+            Effect.succeed({
+              ...hostedChangeRequest("Description"),
+              workflowApprovalsRequired: held,
+            }),
+        }),
+      ],
+    });
+    const ref = {
+      projectId: "p1" as ProjectId,
+      repository: "acme/web",
+      number: 1,
+      allowStale: false,
+    };
+    assert.strictEqual((yield* service.detail(ref)).workflowApprovalsRequired, 0);
+    held = 1;
+    assert.strictEqual((yield* service.detail(ref)).workflowApprovalsRequired, 0);
+    assert.strictEqual(
+      (yield* service.detail(ref, { bypassCache: true })).workflowApprovalsRequired,
+      1,
+    );
+  }),
+);
+
 it.effect("re-reads an open pull request after a turn, but not a merged one", () =>
   Effect.gen(function* () {
     const reads: Array<string> = [];
@@ -4145,6 +4176,53 @@ it.effect("keeps the rows when the line counts cannot be read", () =>
     });
 
     assert.deepStrictEqual(result.stats, []);
+  }),
+);
+
+it.effect("keeps watch cursors and host dates out of cached client activity", () =>
+  Effect.gen(function* () {
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const cursor = { commentsAfter: "c10", reviewsAfter: null };
+    const modes: unknown[] = [];
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakeProvider("github", {
+          getChangeRequestActivity: (_input, mode) => {
+            modes.push(mode);
+            return Effect.succeed({
+              comments: [],
+              commentCount: 0,
+              commentsTruncated: mode === "conversation",
+              reviewThreads: [],
+              reviewThreadsTruncated: false,
+              commits: [],
+              // Even if a provider includes watch metadata, it does not belong in a client result.
+              ...(mode !== cursor && { nextRemarks: cursor, remarksReadAt: 123 }),
+            });
+          },
+          getReviewThreadComments: (_input, mode) => {
+            modes.push(mode);
+            return Effect.succeed({ comments: [], hiddenCount: 2, nextCursor: null });
+          },
+        }),
+      ],
+    });
+    const client = yield* service.activity(reference);
+    assert.isFalse("nextRemarks" in client);
+    assert.isFalse("remarksReadAt" in client);
+    const first = yield* service.watchActivity(reference);
+    assert.deepStrictEqual(first.nextRemarks, cursor);
+    assert.strictEqual(first.remarksReadAt, 123);
+    const rest = yield* service.watchActivity(reference, first.nextRemarks);
+    assert.strictEqual(rest.commentsTruncated, false);
+    const replies = yield* service.threadComments(
+      { ...reference, threadId: "inline", cursor: "c2" },
+      "conversation",
+    );
+    assert.strictEqual(replies.hiddenCount, 2);
+    assert.deepStrictEqual(yield* service.activity(reference), client);
+    assert.deepStrictEqual(modes, [undefined, "conversation", cursor, "conversation"]);
   }),
 );
 

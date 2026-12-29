@@ -142,6 +142,8 @@ export const ProviderAdapterV2Event = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("turn_item.updated"),
+    /** A background agent can be blocked after its root turn settled. */
+    sessionScoped: Schema.optional(Schema.Literal(true)),
     driver: ProviderDriverKind,
     turnItem: OrchestrationV2TurnItem,
   }),
@@ -166,6 +168,8 @@ export const ProviderAdapterV2Event = Schema.Union([
     status: Schema.Literals(["completed", "interrupted", "cancelled"]),
     reason: Schema.optional(Schema.String),
     childTurnsContinue: Schema.optional(Schema.Literal(true)),
+    /** The turn ended on calls blocked by the provider without asking the user. */
+    permissionDenied: Schema.optional(Schema.Literal(true)),
     failure: Schema.Null,
     threadDisposition: Schema.Literals(["reusable", "broken"]),
   }),
@@ -592,6 +596,8 @@ export interface ProviderAdapterV2SessionRuntime {
     readonly threadId?: ThreadId;
     readonly modelSelection?: ModelSelection;
     readonly runtimePolicy?: ProviderAdapterV2RuntimePolicy;
+    /** Apply this run's permissions before a native goal can resume on load. */
+    readonly restartContinuationRunId?: RunId;
   }) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterV2Error>;
   /** False means the native protocol explicitly does not support history injection. */
   readonly injectHistory?: (

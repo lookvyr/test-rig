@@ -1,4 +1,4 @@
-import { type PullRequestActivity, type PullRequestCheck, PositiveInt } from "@t3tools/contracts";
+import { type PullRequestCheck, PositiveInt } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -16,6 +16,7 @@ import {
   readPull,
   type Repository,
 } from "./client.ts";
+import { readConversation } from "./readConversation.ts";
 import type { ListPullsInput, ReadPullInput } from "./tools.ts";
 
 export const listPulls = Effect.fn("GitHubTools.listPulls")(function* (
@@ -166,54 +167,58 @@ const readArtifacts = Effect.fn("GitHubTools.readArtifacts")(function* (
   };
 });
 
+/** The check runs an agent may have to act on or wait for; `checks` counts the others. */
+const isOpenCheck = (check: PullRequestCheck) =>
+  check.placeholder === true ||
+  (check.status !== "success" && check.status !== "skipped" && check.status !== "neutral");
+
 function checkSummary(checks: ReadonlyArray<PullRequestCheck>) {
-  const real = checks.filter((check) => !check.placeholder);
+  let passed = 0;
+  let skipped = 0;
+  let neutral = 0;
+  let pending = 0;
+  let incomplete = false;
+  const failed: Array<string> = [];
+  const awaitingApproval: string[] = [];
+  for (const check of checks) {
+    if (check.placeholder === true) incomplete = true;
+    else if (check.status === "failure" || check.status === "cancelled") failed.push(check.name);
+    else if (check.status === "pending" || check.status === "action-required") {
+      pending += 1;
+      if (check.status === "action-required") awaitingApproval.push(check.name);
+    } else if (check.status === "skipped") skipped += 1;
+    else if (check.status === "neutral") neutral += 1;
+    else if (check.status === "success") passed += 1;
+  }
   return {
-    passed: real.filter((check) => check.status === "success").length,
-    pending: real.filter((check) => check.status === "pending").length,
-    failed: real
-      .filter((check) => check.status === "failure" || check.status === "cancelled")
-      .map((check) => check.name),
-    awaitingApproval: real
-      .filter((check) => check.status === "action-required")
-      .map((check) => check.name),
-    incomplete: checks.length !== real.length,
+    passed,
+    pending,
+    failed,
+    ...(skipped > 0 ? { skipped } : {}),
+    ...(neutral > 0 ? { neutral } : {}),
+    incomplete,
+    awaitingApproval,
   };
 }
-
-const conversation = (activity: PullRequestActivity, input: typeof ReadPullInput.Type) =>
-  Effect.gen(function* () {
-    const include = input.include ?? [];
-    const offset =
-      input.cursor === undefined ? 0 : Number(/^conversation:(\d{1,8})$/u.exec(input.cursor)?.[1]);
-    if (!Number.isSafeInteger(offset)) return yield* invalid("Invalid conversation cursor.");
-    const allThreads = include.includes("threads")
-      ? activity.reviewThreads.filter((thread) => input.includeResolved || !thread.isResolved)
-      : [];
-    const allComments = include.includes("comments") ? activity.comments : [];
-    const end = offset + 20;
-    const more = Math.max(allThreads.length, allComments.length) > end;
-    return {
-      ...(include.includes("threads") ? { reviewThreads: allThreads.slice(offset, end) } : {}),
-      ...(include.includes("comments") ? { comments: allComments.slice(offset, end) } : {}),
-      truncated: more || activity.commentsTruncated || !!activity.reviewThreadsTruncated,
-      nextCursor: more ? `conversation:${end}` : null,
-    };
-  });
 
 export const readPullRequest = Effect.fn("GitHubTools.readPullRequest")(function* (
   input: typeof ReadPullInput.Type,
 ) {
   const ctx = yield* gitHubContext(false, input);
   const include = input.include ?? [];
-  const discussion = include.includes("threads") || include.includes("comments");
+  const allChecks = input.cursor === "checks:all";
+  const discussion =
+    include.includes("threads") ||
+    include.includes("comments") ||
+    input.cursor?.startsWith("conversation:") === true ||
+    input.cursor?.startsWith("comment:") === true;
   const wantsArtifacts =
     include.includes("artifacts") ||
     input.artifact !== undefined ||
     input.cursor?.startsWith("artifacts:") === true;
   if (
     input.cursor &&
-    [discussion, wantsArtifacts, include.includes("diff")].filter(Boolean).length !== 1
+    [discussion, wantsArtifacts, include.includes("diff"), allChecks].filter(Boolean).length !== 1
   )
     return yield* invalid("Pass only one paged section with a cursor.");
   const { service, detail, ref, pr } = yield* readPull(ctx, input);
@@ -223,7 +228,14 @@ export const readPullRequest = Effect.fn("GitHubTools.readPullRequest")(function
     .pipe(Effect.mapError(() => failed("GitHub could not read PR comments and review threads.")));
   const summary = checkSummary(detail.checks);
   const unresolved = activity.reviewThreads.filter((thread) => !thread.isResolved);
-  const conversationPage = discussion ? yield* conversation(activity, input) : undefined;
+  const checkRuns = allChecks
+    ? detail.checks
+    : include.includes("checks")
+      ? detail.checks.filter(isOpenCheck)
+      : undefined;
+  const conversationPage = discussion
+    ? yield* readConversation(service, ref, activity, input)
+    : undefined;
   const diff = include.includes("diff")
     ? yield* service
         .diff({ ...ref, ...(input.cursor ? { cursor: input.cursor } : {}) })
@@ -255,7 +267,9 @@ export const readPullRequest = Effect.fn("GitHubTools.readPullRequest")(function
     unresolvedThreads: unresolved.length,
     unresolvedThreadsTruncated: activity.reviewThreadsTruncated ?? activity.commentsTruncated,
     ...(include.includes("body") ? { body: detail.body } : {}),
-    ...(include.includes("checks") ? { checkRuns: detail.checks } : {}),
+    ...(checkRuns && { checkRuns }),
+    ...(checkRuns &&
+      checkRuns.length < detail.checks.length && { passedAndSkippedRunsCursor: "checks:all" }),
     ...(conversationPage ? { conversation: conversationPage } : {}),
     ...(diff ? { diff } : {}),
     ...(stack !== undefined ? { stack } : {}),

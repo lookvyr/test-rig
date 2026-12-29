@@ -195,8 +195,22 @@ export class EffectOutboxError extends Schema.TaggedError<EffectOutboxError>()(
 const isEffectOutboxError = Schema.is(EffectOutboxError);
 
 export interface EffectOutboxV2Shape {
+  /** Whether a committed Stop reached this owner's tree after a child requested work. */
+  readonly hasDelegatedStopSince: (
+    threadId: ThreadId,
+    since: DateTime.Utc,
+    run?: { readonly threadId: ThreadId; readonly id: RunId },
+  ) => Effect.Effect<boolean, EffectOutboxError>;
+  readonly hasNewerChildRun: (
+    threadId: ThreadId,
+    sequence: number,
+    runId?: RunId,
+  ) => Effect.Effect<boolean, EffectOutboxError>;
   readonly hasPendingWorkspaceEffects: (
     threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<boolean, EffectOutboxError>;
+  readonly hasPendingRestartContinuation: (
+    threadId: ThreadId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
   /** Wake subscribers on completion, failure or cancellation, including effects that emitted no event. */
   /** With a message id, only the steers that deliver that message. */
@@ -306,6 +320,23 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
   EffectOutboxV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    // A replacement turn and Stop can share a millisecond. Read only the
+    // child's events after the receipt, using the stream/sequence index.
+    const hasNewerChildRun: EffectOutboxV2Shape["hasNewerChildRun"] = (threadId, sequence, runId) =>
+      sql`
+        SELECT 1 FROM orchestration_events AS event
+        JOIN orchestration_v2_projection_runs AS run
+          ON run.run_id = json_extract(event.payload_json, '$.id')
+        WHERE event.aggregate_kind = 'thread' AND event.application_event_version = 2
+          AND event.stream_id = ${threadId} AND event.sequence > ${sequence}
+          AND event.event_type = 'run.created'
+          AND run.thread_id = ${threadId} AND run.status <> 'queued'
+          ${runId === undefined ? sql`` : sql`AND run.run_id = ${runId}`}
+        LIMIT 1
+      `.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError((cause) => new EffectOutboxError({ operation: "newer-child-run", cause })),
+      );
     // Availability is only a bounded latency hint; durable rows remain
     // authoritative. Retaining a small burst lets multiple worker slots wake
     // for distinct threads without allowing notifications to grow unbounded.
@@ -455,6 +486,44 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               : rowToEffect(row).pipe(Effect.map(Option.some));
           }),
           Effect.mapError((cause) => new EffectOutboxError({ operation: "get", effectId, cause })),
+        ),
+      // An idle parent may have neither a run nor a task to mark. A user Stop queues a
+      // durable walk. MCP walks the tree itself, so its durable intent is the Stop receipt.
+      hasNewerChildRun,
+      hasDelegatedStopSince: (threadId, since, run) =>
+        sql<{ sequence: number | null }>`
+          SELECT MAX(sequence) AS sequence FROM (
+            SELECT COALESCE(receipt.result_sequence, 0) AS sequence
+            FROM orchestration_v2_effect_outbox AS effect
+            LEFT JOIN orchestration_command_receipts AS receipt USING (command_id)
+            WHERE effect.thread_id = ${threadId} AND effect.effect_type = 'delegated-tasks.stop'
+              AND effect.created_at >= ${DateTime.formatIso(since)}
+            UNION ALL
+            SELECT result_sequence FROM orchestration_command_receipts
+            WHERE aggregate_kind = 'thread' AND aggregate_id = ${threadId}
+              AND command_type = 'thread.stop' AND status = 'accepted'
+              AND accepted_at >= ${DateTime.formatIso(since)}
+          )
+        `.pipe(
+          Effect.mapError((cause) => new EffectOutboxError({ operation: "delegated-stop", cause })),
+          Effect.flatMap(([row]) => {
+            if (row?.sequence == null) return Effect.succeed(false);
+            if (!run || row.sequence === 0) return Effect.succeed(true);
+            return Effect.map(
+              hasNewerChildRun(run.threadId, row.sequence, run.id),
+              (newer) => !newer,
+            );
+          }),
+        ),
+      hasPendingRestartContinuation: (threadId) =>
+        sql`SELECT 1 FROM orchestration_v2_effect_outbox
+          WHERE thread_id = ${threadId} AND status IN ('pending', 'running')
+            AND effect_type = 'provider-runtime.continue' LIMIT 1`.pipe(
+          Effect.map((rows) => rows.length > 0),
+          Effect.mapError(
+            (cause) =>
+              new EffectOutboxError({ operation: "has-pending-restart-continuation", cause }),
+          ),
         ),
       hasPendingWorkspaceEffects: (threadIds) =>
         threadIds.length === 0

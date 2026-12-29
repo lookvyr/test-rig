@@ -132,16 +132,22 @@ const readQuestion = Effect.fn("mcp.readQuestion")(function* (
   },
   writable = false,
 ) {
-  const context = yield* writable
-    ? readWritableThread(input.threadId, ["runtimeRequests", "turnItems"])
-    : readThread(input.threadId, ["runtimeRequests", "turnItems"]);
+  const read = writable ? readWritableThread : readThread;
+  const context = yield* read(input.threadId, ["runtimeRequests", "turnItems"], {
+    turnItemRequestIds: [input.requestId],
+  });
   const request = context.projection.runtimeRequests.find(
     (request) => request.id === input.requestId && request.kind === "user_input",
   );
   const item = context.projection.turnItems.find(
     (item) => item.type === "user_input_request" && item.requestId === input.requestId,
   );
-  if (request === undefined || item?.type !== "user_input_request")
+  if (
+    request === undefined ||
+    request.userOnly ||
+    item?.type !== "user_input_request" ||
+    item.questions.some((question) => question.isSecret)
+  )
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
       message: "The pending user-input request was not found.",
@@ -339,17 +345,33 @@ export const ThreadToolkitHandlersLive = ThreadToolkit.toLayer({
   t3_pending_request: (input) =>
     Effect.gen(function* () {
       if (input.action === "list") {
-        const { projection } = yield* readThread(input.threadId, ["runtimeRequests"], {
+        const { projection } = yield* readThread(input.threadId, ["runtimeRequests", "turnItems"], {
           runtimeRequestStatuses: ["pending"],
+          turnItemStatuses: ["waiting"],
         });
+        // Older Codex requests marked secret questions only on the turn item.
+        const answerable = new Set(
+          projection.turnItems.flatMap((item) =>
+            item.type === "user_input_request" &&
+            !item.questions.some((question) => question.isSecret)
+              ? [item.requestId]
+              : [],
+          ),
+        );
         return {
           requestIds: projection.runtimeRequests
-            .filter((request) => request.kind === "user_input" && request.status === "pending")
+            .filter(
+              (request) =>
+                request.kind === "user_input" &&
+                request.status === "pending" &&
+                !request.userOnly &&
+                answerable.has(request.id),
+            )
             .map((request) => request.id),
         };
       }
       const requestId = yield* required(input.requestId, "requestId");
-      const { threads, projection, item } = yield* readQuestion(
+      const { threads, projection, item, caller, scope } = yield* readQuestion(
         { threadId: input.threadId, requestId },
         input.action === "respond",
       );
@@ -363,6 +385,13 @@ export const ThreadToolkitHandlersLive = ThreadToolkit.toLayer({
           commandId: yield* newCommandId(),
           requestId,
           answers: normalizeAnswerKeys(answers, questionIds),
+          createdBy: "agent",
+          creationSource: "mcp",
+          answeredBy: {
+            threadId: caller.id,
+            environmentId: scope.environmentId,
+            title: caller.title,
+          },
         })
         .pipe(Effect.mapError(dispatchFailure));
       return { sequence: result.sequence };
@@ -455,7 +484,22 @@ export const ThreadToolkitHandlersLive = ThreadToolkit.toLayer({
           }));
         }
         case "promote_to_steer": {
-          const targetRunId = yield* required(input.targetRunId, "targetRunId");
+          const { targetRunId } = input;
+          if (targetRunId === undefined) {
+            const { threads, projection } = yield* readWritableThread(input.threadId);
+            const steered = yield* threads
+              .steerQueuedRun({
+                threadId: projection.thread.id,
+                commandId: yield* newCommandId(),
+                queuedRunId: runId,
+              })
+              .pipe(Effect.mapError(dispatchFailure));
+            if (steered) return { delivery: "steered" as const };
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "No running turn can take this message now. It stays queued.",
+            });
+          }
           return yield* dispatch(input.threadId, (common) => ({
             ...common,
             type: "queued-message.promote-to-steer",

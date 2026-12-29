@@ -22,6 +22,7 @@ import {
   ThreadId,
   RunId,
   NonNegativeInt,
+  PositiveInt,
 } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
 import * as Schema from "effect/Schema";
@@ -65,6 +66,7 @@ const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
   ],
 })
   .annotate(Tool.Title, "Organize a thread")
+  .annotate(Tool.Strict, true)
   .annotate(Tool.Destructive, true);
 
 const commandTool = {
@@ -88,6 +90,7 @@ const ThreadGroupTool = Tool.make("t3_thread_group", {
   }),
 })
   .annotate(Tool.Title, "Group a thread")
+  .annotate(Tool.Strict, true)
   .annotate(Tool.Destructive, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileThreadGroupsOff);
 
@@ -100,7 +103,7 @@ const QUEUE_READ_ACTIONS = ["list", "read"] as const;
 const QueueTool = Tool.make("t3_queue", {
   ...commandTool,
   description:
-    "Manage a thread's queued messages. Omit `threadId` for this thread. list: send order, paged by `cursor` and `limit`. read: up to 16,000 characters of one. Use queuedRunId for all actions except list. edit: replace its `text`; attachments stay. cancel. reorder: before `beforeRunId` (null: end). promote_to_steer: steer active `targetRunId` with it now. Writes fail after it leaves the queue.",
+    "Manage queued messages. Omit `threadId` for this thread. List in send order with `cursor` and `limit`. Other actions need queuedRunId. Read up to 16,000 characters, edit `text` preserving attachments, cancel, or reorder before `beforeRunId` (null moves to end). Use promote_to_steer for the current turn or supply a specific `targetRunId`. Writes fail after the message leaves the queue.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...QUEUE_READ_ACTIONS,
@@ -120,6 +123,7 @@ const QueueTool = Tool.make("t3_queue", {
   success: Schema.Union([
     Schema.Struct({ items: Schema.Array(queueEntry), nextCursor: Schema.NullOr(NonNegativeInt) }),
     queueEntry,
+    Schema.Struct({ delivery: Schema.Literal("steered") }),
     OrchestrationV2DispatchCommandResult,
   ]),
 }).annotate(Tool.Destructive, true);
@@ -133,16 +137,19 @@ const question = Schema.Struct({
       label: Schema.String,
       description: Schema.String,
       value: Schema.optional(Schema.String),
+      preview: Schema.optional(Schema.String),
     }),
   ),
   multiSelect: Schema.optional(Schema.Boolean),
+  minSelections: Schema.optional(PositiveInt),
+  initialAnswer: Schema.optional(Schema.String),
   allowCustomAnswer: Schema.optional(Schema.Boolean),
   required: Schema.optional(Schema.Boolean),
 });
 const PendingRequestTool = Tool.make("t3_pending_request", {
   ...commandTool,
   description:
-    "Pending user questions in a thread. Omit `threadId` for this thread. list: their ids; approvals are not listed. read: one by `requestId`. respond: answer one with `answers`; this cannot approve a permission request.",
+    "Pending user questions in a thread. Omit `threadId` for this thread. list: ids the agent may answer. read: one by `requestId`. respond: answer one with `answers`. Approvals and secret questions require the user.",
   parameters: Schema.Struct({
     action: Schema.Literals(["list", "read", "respond"]),
     threadId: Schema.optional(ThreadId),

@@ -34,7 +34,11 @@ import {
 } from "./threadFamilies.ts";
 
 const row = (id: string, title = id) =>
-  ({ id: ThreadId.make(id), title }) as unknown as OrchestrationV2ThreadShell;
+  ({
+    id: ThreadId.make(id),
+    title,
+    lineage: { rootThreadId: ThreadId.make(id), parentThreadId: null, relationshipToParent: null },
+  }) as unknown as OrchestrationV2ThreadShell;
 
 describe("threadFamilyRowsMissingFromShell", () => {
   it("adds only the rows the shell left out, once, with shell rows winning", () => {
@@ -47,6 +51,31 @@ describe("threadFamilyRowsMissingFromShell", () => {
       removedAt: new Map(),
     });
     expect(missing.map((thread) => thread.id)).toEqual(["idle", "other"]);
+  });
+
+  it("keeps the latest owner of an omitted worker whichever family read finishes first", () => {
+    const worker = (parent: string) => ({
+      ...row("worker"),
+      lineage: {
+        parentThreadId: ThreadId.make(parent),
+        rootThreadId: ThreadId.make(parent),
+        relationshipToParent: "subagent" as const,
+      },
+    });
+    const first = { snapshotSequence: 10, threads: [worker("old")] };
+    const latest = { snapshotSequence: 11, threads: [worker("new")] };
+    for (const families of [
+      [first, latest],
+      [latest, first],
+    ]) {
+      expect(
+        threadFamilyRowsMissingFromShell({
+          shellThreads: [],
+          families,
+          removedAt: new Map(),
+        }),
+      ).toEqual(latest.threads);
+    }
   });
 
   it("drops a family copy read before the shell removed that thread", () => {

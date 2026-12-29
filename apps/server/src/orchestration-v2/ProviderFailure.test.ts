@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   NodeId,
+  ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
   ProviderDriverKind,
   ProviderThreadId,
   ProviderTurnId,
@@ -19,6 +20,7 @@ import {
 } from "./ProviderFailure.ts";
 import * as IdAllocator from "./IdAllocator.ts";
 import { ContextHandoffBudgetError } from "./ContextHandoffDelivery.ts";
+import { ClaudeBackgroundWorkBlocksQueryReplacementError } from "./Adapters/ClaudeAdapterV2.ts";
 import { ProviderAdapterTurnStartError } from "./ProviderAdapter.ts";
 
 it("redacts credentials and URL secrets from provider failures", () => {
@@ -85,6 +87,22 @@ it("does not expose arbitrary cause messages and preserves explicit messages", (
       "Provider connection closed.",
     );
   }
+});
+
+it("keeps the background-work refusal code when a turn start error supplies its own message", () => {
+  const cause = new ProviderAdapterTurnStartError({
+    driver: ProviderDriverKind.make("claude"),
+    threadId: ThreadId.make("thread:background-error"),
+    providerThreadId: ProviderThreadId.make("provider-thread:background-error"),
+    runId: RunId.make("run:background-error"),
+    cause: new ClaudeBackgroundWorkBlocksQueryReplacementError(),
+  });
+  const failure = makeProviderFailure({
+    cause: Cause.fail(cause),
+    message: "Turn could not start.",
+  });
+  assert.equal(failure.code, ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE);
+  assert.equal(failure.message, "Turn could not start.");
 });
 
 it("preserves actionable handoff errors wrapped by turn startup", () => {

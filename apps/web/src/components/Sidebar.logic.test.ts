@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import { makeTestThread } from "../test/threadFixtures";
 import type { ThreadRunSummary } from "@t3tools/client-runtime/state/models";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -8,6 +9,7 @@ import {
   createThreadJumpHintVisibilityController,
   createInboxReturnTracker,
   isSidebarThreadWorking,
+  needsThreadAttention,
   sortInboxThreadsByReturn,
   getSidebarThreadIdsToPrewarm,
   getVisibleSidebarThreadIds,
@@ -275,6 +277,30 @@ describe("hasUnseenCompletion", () => {
         runtime: null,
       }),
     ).toBe(true);
+  });
+
+  it("does not mark a quiet check or stopped run unread, but keeps a previous report", () => {
+    const thread = {
+      ...makeTestThread({ id: ThreadId.make("quiet") }),
+      lastVisitedAt: "2026-03-09T10:04:00.000Z",
+      latestRun: makeLatestTurn(),
+    };
+    const source = { latestRunQuiet: true };
+    expect(hasUnseenCompletion({ ...thread, source })).toBe(false);
+    const report = { ...source, lastResultAt: DateTime.makeUnsafe("2026-03-09T10:04:30Z") };
+    expect(hasUnseenCompletion({ ...thread, source: report })).toBe(true);
+    expect(
+      hasUnseenCompletion({
+        ...thread,
+        source: report,
+        lastVisitedAt: "2026-03-09T10:04:40.000Z",
+      }),
+    ).toBe(false);
+    for (const status of ["interrupted", "cancelled"] as const) {
+      expect(hasUnseenCompletion({ ...thread, latestRun: { ...thread.latestRun, status } })).toBe(
+        false,
+      );
+    }
   });
 
   it("treats a missing client visit marker as read", () => {
@@ -656,6 +682,43 @@ describe("resolveSidebarV2Status", () => {
     );
   });
 
+  it("distinguishes a blocked finish from a manual approval or an ordinary question", () => {
+    const thread = {
+      ...idle,
+      runtime: { ...runtime, status: "completed" as const, activeRunId: null },
+      latestRun: makeLatestTurn(),
+      source: { latestRunPermissionDenied: true },
+      pendingBackgroundTasks: [{ kind: "subagent" as const, taskId: "build" }],
+      interactionMode: "default" as const,
+      hasActionableProposedPlan: false,
+    };
+    expect(resolveSidebarV2Status(thread)).toBe("action");
+    expect(resolveThreadStatusPill({ thread })?.label).toBe("Needs you");
+    expect(needsThreadAttention(thread)).toBe(true);
+    expect(isSidebarThreadWorking(thread)).toBe(false);
+    expect(resolveSidebarV2Status({ ...thread, hasPendingApprovals: true })).toBe("approval");
+    expect(resolveSidebarV2Status({ ...thread, hasPendingUserInput: true })).toBe("input");
+    const seen = { ...thread, lastVisitedAt: thread.latestRun.completedAt };
+    expect(resolveSidebarV2Status(seen)).toBe("ready");
+    expect(needsThreadAttention(seen)).toBe(false);
+    expect(resolveSidebarV2Status({ ...thread, source: {} })).toBe("waiting");
+  });
+
+  it("labels sign-ins as actions unless an actual question is waiting", () => {
+    const thread = {
+      ...idle,
+      runtime,
+      hasPendingUserInput: true,
+      pendingBackgroundTasks: [
+        { kind: "background_task" as const, taskId: "login", needsUserAction: true as const },
+      ],
+    };
+    expect(resolveSidebarV2Status(thread)).toBe("action");
+    expect(resolveSidebarV2Status({ ...thread, pendingSubagentRequest: "user_input" })).toBe(
+      "input",
+    );
+  });
+
   it("prioritizes awaiting input over a running runtime, below approval", () => {
     expect(resolveSidebarV2Status({ ...idle, hasPendingUserInput: true, runtime })).toBe("input");
     expect(
@@ -864,35 +927,24 @@ describe("Working shelf", () => {
     expect(tracker.returnedAt(idle)).toBeUndefined();
   });
 
-  it("brings delegated ancestors back for child input, without affecting forks or other environments", () => {
+  it("brings a parent back for delegated attention and leaves other environments working", () => {
     const tracker = createInboxReturnTracker();
-    const child = makeTestThread({
-      id: ThreadId.make("child"),
-      runtime: busy.runtime,
-      lineage: { rootThreadId: busy.id, parentThreadId: busy.id, relationshipToParent: "subagent" },
-    });
-    const grandchild = makeTestThread({
-      id: ThreadId.make("grandchild"),
-      lineage: {
-        rootThreadId: busy.id,
-        parentThreadId: child.id,
-        relationshipToParent: "subagent",
-      },
-      hasPendingApprovals: true,
-    });
     const other = { ...busy, environmentId: EnvironmentId.make("other") };
-    tracker.observe([busy, child, other], 100);
-    const working = tracker.observe([busy, child, grandchild, other], 200);
+    tracker.observe([busy, other], 100);
+    const asking = { ...busy, pendingSubagentRequest: "user_input" as const };
+    const working = tracker.observe([asking, other], 200);
     expect(working).toEqual(new Set([`other:${busy.id}`]));
     expect(tracker.returnedAt(busy)).toBe(200);
-    expect(tracker.returnedAt(child)).toBe(200);
-    const fork = {
-      ...grandchild,
-      lineage: { ...grandchild.lineage, relationshipToParent: "fork" as const },
+    expect(resolveSidebarV2Status(asking)).toBe("input");
+    expect(resolveThreadStatusPill({ thread: asking })?.label).toBe("Awaiting Input");
+    const approval = {
+      ...asking,
+      hasPendingUserInput: true,
+      pendingSubagentRequest: "approval" as const,
     };
-    expect(tracker.observe([busy, child, fork], 300)).toEqual(
-      new Set([`${busy.environmentId}:${busy.id}`, `${child.environmentId}:${child.id}`]),
-    );
+    expect(resolveSidebarV2Status(approval)).toBe("approval");
+    expect(resolveThreadStatusPill({ thread: approval })?.label).toBe("Pending Approval");
+    expect(tracker.observe([busy], 300)).toEqual(new Set([`${busy.environmentId}:${busy.id}`]));
   });
 });
 
@@ -984,6 +1036,22 @@ describe("resolveWorkingStartedAt", () => {
         runtime,
       }),
     ).toBe("2026-03-09T10:00:00.000Z");
+  });
+
+  it("keeps the activity clock through newer completed turns and metadata updates", () => {
+    const activityStartedAt = "2026-03-09T09:58:00.000Z";
+    expect(
+      resolveWorkingStartedAt({
+        latestRun: makeLatestTurn(),
+        runtime: { ...runtime, activityStartedAt },
+      }),
+    ).toBe(activityStartedAt);
+    expect(
+      resolveWorkingStartedAt({
+        latestRun: makeLatestTurn(),
+        runtime: { ...runtime, activityStartedAt: null },
+      }),
+    ).toBeNull();
   });
 
   it("uses the request time while a turn awaits adoption", () => {

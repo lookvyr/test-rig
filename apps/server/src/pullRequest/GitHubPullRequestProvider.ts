@@ -17,7 +17,14 @@ import {
   type PullRequestProviderApi,
   type ProviderRepositoryRef,
 } from "./PullRequestProvider.ts";
-import type { GitHubViewerAccess, GitHubWorkflowRunApproval } from "./gitHubPullRequestJson.ts";
+import {
+  reviewBody,
+  workflowRunIdOf,
+  type GitHubPullRequestCore,
+  type GitHubUnfinishedWorkflowRun,
+  type GitHubViewerAccess,
+  type GitHubWorkflowRunApproval,
+} from "./gitHubPullRequestJson.ts";
 
 const CAPABILITIES: PullRequestCapabilities = {
   diff: true,
@@ -122,7 +129,17 @@ export function gitHubProviderFailure(
     case "SourceControlRateLimitPausedError":
       return { reason: "rate-limited", retryAt: error.retryAt };
     case "GitHubApiNotFoundError":
-      return { reason: "failed" };
+      return { reason: "not-found" };
+    case "GitHubApiResponseError":
+      // GraphQL can refuse access on HTTP 200. Mixed transient errors still merit a retry.
+      return {
+        reason:
+          error.status === 403 ||
+          (error.githubErrorTypes?.includes("FORBIDDEN") === true &&
+            error.githubErrorTypes.every((type) => type === "FORBIDDEN" || type === "NOT_FOUND"))
+            ? "forbidden"
+            : "failed",
+      };
     default:
       return { reason: "failed" };
   }
@@ -158,8 +175,8 @@ function withWorkflowApprovals(
   const representedRunIds = new Set<number>();
   for (const check of checks) {
     if (check.status !== "action-required" || check.url === null) continue;
-    const id = check.url.match(/\/actions\/runs\/(\d+)(?:\/|$)/)?.[1];
-    if (id !== undefined) representedRunIds.add(Number(id));
+    const id = workflowRunIdOf(check.url);
+    if (id !== null) representedRunIds.add(Number(id));
   }
   const approvalChecks = runs
     .filter((run) => !representedRunIds.has(run.id))
@@ -176,13 +193,40 @@ function withWorkflowApprovals(
       ? [
           {
             name: "Workflow approval status",
-            placeholder: true,
             status: "action-required" as const,
             description: "GitHub could not determine whether workflows are awaiting approval.",
             url: null,
+            placeholder: true,
           },
         ]
       : []),
+  ];
+}
+
+// GitHub adds a run's check runs only as its jobs start, so a queued run can have none yet.
+function withUnfinishedWorkflowRuns(
+  checks: ReadonlyArray<PullRequestCheck>,
+  runs: ReadonlyArray<GitHubUnfinishedWorkflowRun>,
+): ReadonlyArray<PullRequestCheck> {
+  const runningRunIds = new Set<number>();
+  for (const check of checks) {
+    if (check.status !== "pending" && check.status !== "action-required") continue;
+    const id = workflowRunIdOf(check.url);
+    if (id !== null) runningRunIds.add(Number(id));
+  }
+  return [
+    ...checks,
+    ...runs
+      .filter((run) => !runningRunIds.has(run.id))
+      .map((run): PullRequestCheck => ({
+        name: run.name,
+        status: run.status,
+        description:
+          run.status === "action-required"
+            ? "This job is waiting for its environment's reviewers."
+            : "This workflow run has not finished.",
+        url: run.url,
+      })),
   ];
 }
 
@@ -193,10 +237,6 @@ function withWorkflowApprovals(
 export function loginAvatarUrl(login: string, host: string): string | null {
   return /^[a-z0-9][a-z0-9-]{0,38}$/iu.test(login) ? `https://${host}/${login}.png?size=80` : null;
 }
-
-/** True where markdown would render nothing: whitespace, or only HTML comments. */
-const rendersEmpty = (body: string): boolean =>
-  body.replace(/<!--[\s\S]*?-->/g, "").trim().length === 0;
 
 export const make = Effect.gen(function* () {
   const cli = yield* GitHubPullRequestCli.GitHubPullRequestCli;
@@ -210,56 +250,94 @@ export const make = Effect.gen(function* () {
       cause: error,
     });
 
-  const readChecks = (input: ProviderRepositoryRef & { readonly number: number }) =>
-    cli.getPullRequestDetail(input).pipe(
-      Effect.flatMap((pullRequest) =>
-        (pullRequest.state !== "open" || pullRequest.isCrossRepository !== true
-          ? Effect.succeed({
-              runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
-              unavailable: false,
-            })
-          : pullRequest.headSha == null || pullRequest.headRepositoryOwner == null
-            ? Effect.succeed({
-                runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
-                unavailable: true,
-              })
-            : cli
-                .listWorkflowRunsRequiringApproval({
-                  ...input,
-                  headSha: pullRequest.headSha,
-                  headBranch: pullRequest.headBranch,
-                  headRepositoryOwner: pullRequest.headRepositoryOwner,
-                  isCrossRepository: true,
-                })
-                .pipe(
-                  Effect.matchEffect({
-                    onFailure: (error) =>
-                      error._tag === "GitHubApiRateLimitError" ||
-                      error._tag === "SourceControlRateLimitPausedError"
-                        ? Effect.fail(error)
-                        : Effect.succeed({
-                            runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
-                            unavailable: true,
-                          }),
-                    onSuccess: (runs) => Effect.succeed({ runs, unavailable: false }),
-                  }),
-                )
-        ).pipe(
-          Effect.map((workflowApprovals) => ({
-            ...pullRequest,
-            author: withAvatar(pullRequest.author, new Map(), input.host),
-            checks: withWorkflowApprovals(
-              pullRequest.checks,
-              workflowApprovals.runs,
-              workflowApprovals.unavailable,
-            ),
-            ...(workflowApprovals.unavailable
-              ? {}
-              : { workflowApprovalsRequired: workflowApprovals.runs.length }),
-          })),
+  type NumberedRef = ProviderRepositoryRef & { readonly number: number };
+  const isRateLimited = (error: GitHubPullRequestCli.GitHubPullRequestCliError) =>
+    error._tag === "GitHubApiRateLimitError" || error._tag === "SourceControlRateLimitPausedError";
+
+  const readApprovals = (
+    input: NumberedRef,
+    pullRequest: GitHubPullRequestCore,
+  ): Effect.Effect<
+    { readonly runs: ReadonlyArray<GitHubWorkflowRunApproval>; readonly unavailable: boolean },
+    GitHubPullRequestCli.GitHubPullRequestCliError
+  > => {
+    if (pullRequest.state !== "open" || pullRequest.workflowRuns?.awaitingApproval === false) {
+      return Effect.succeed({ runs: [], unavailable: false });
+    }
+    if (pullRequest.headSha == null || pullRequest.headRepositoryOwner == null) {
+      return Effect.succeed({ runs: [], unavailable: true });
+    }
+    return cli
+      .listWorkflowRunsRequiringApproval({
+        ...input,
+        headSha: pullRequest.headSha,
+        headBranch: pullRequest.headBranch,
+        headRepositoryOwner: pullRequest.headRepositoryOwner,
+        isCrossRepository: pullRequest.isCrossRepository === true,
+      })
+      .pipe(
+        Effect.map((runs) => ({ runs, unavailable: false })),
+        Effect.catchIf(
+          (error) => !isRateLimited(error),
+          () => Effect.succeed({ runs: [], unavailable: true }),
         ),
-      ),
+      );
+  };
+
+  const readUnfinishedRuns = (
+    input: NumberedRef,
+    pullRequest: Pick<GitHubPullRequestCore, "state" | "headSha" | "workflowRuns">,
+  ) =>
+    pullRequest.state !== "open" ||
+    pullRequest.headSha == null ||
+    pullRequest.workflowRuns?.unfinished.length === 0
+      ? Effect.succeed([])
+      : cli
+          .listUnfinishedWorkflowRuns({
+            ...input,
+            headSha: pullRequest.headSha,
+            runs: pullRequest.workflowRuns?.unfinished,
+          })
+          .pipe(
+            Effect.catchIf(
+              (error) => !isRateLimited(error),
+              () => Effect.succeed([]),
+            ),
+          );
+
+  const readChecks = Effect.fn("GitHubPullRequestProvider.readChecks")(function* (
+    input: NumberedRef,
+  ) {
+    const pullRequest = yield* cli.getPullRequestDetail(input);
+    const [approvals, unfinishedRuns] = yield* Effect.zip(
+      readApprovals(input, pullRequest),
+      readUnfinishedRuns(input, pullRequest),
+      { concurrent: true },
     );
+    const checks = withWorkflowApprovals(
+      withUnfinishedWorkflowRuns(pullRequest.checks, unfinishedRuns),
+      approvals.runs,
+      approvals.unavailable,
+    );
+    const incomplete = pullRequest.checksTruncated || pullRequest.checkRulesTruncated;
+    return {
+      ...pullRequest,
+      author: withAvatar(pullRequest.author, new Map(), input.host),
+      checks: incomplete
+        ? [
+            ...checks,
+            {
+              name: "Additional checks",
+              placeholder: true,
+              status: "pending" as const,
+              description: "GitHub returned only part of the checks or branch rules.",
+              url: null,
+            },
+          ]
+        : checks,
+      ...(approvals.unavailable ? {} : { workflowApprovalsRequired: approvals.runs.length }),
+    };
+  });
 
   const provider: PullRequestProviderApi = {
     kind: "github",
@@ -412,112 +490,110 @@ export const make = Effect.gen(function* () {
         Effect.mapError(fail("getChangeRequest")),
       ),
 
-    getChangeRequestActivity: (input) =>
-      Effect.all(
-        [
-          cli.getPullRequestActivity(input),
-          // Line comments live on review threads, which `gh pr view --json` cannot reach. A
-          // GraphQL hiccup degrades to a truncated conversation rather than blanking activity.
-          cli.listReviewThreadComments(input).pipe(
-            Effect.orElseSucceed(() => ({
-              comments: [],
-              dismissalsByReviewId: new Map<string, string>(),
-              reactions: [],
-              reactionsById: new Map<string, ReadonlyArray<PullRequestReaction>>(),
-              editedAtById: new Map<string, string>(),
-              reviewThreads: [],
-              commentCount: 0,
-              truncated: true,
-              reviewThreadsTruncated: true,
-              reviewers: [],
-              avatarsByLogin: new Map<string, string>(),
-              botLogins: new Set<string>(),
-              commitStats: new Map<
-                string,
-                { readonly additions: number; readonly deletions: number }
-              >(),
-              commits: [],
-              viewer: { canUpdate: true, didAuthor: false },
-            })),
-          ),
-        ],
-        { concurrency: 2 },
-      ).pipe(
-        Effect.mapError(fail("getChangeRequestActivity")),
-        Effect.map(([pullRequest, reviewThreads]): ProviderChangeRequestActivity => ({
-          author: withAvatar(
-            pullRequest.author,
-            reviewThreads.avatarsByLogin,
-            input.host,
-            reviewThreads.botLogins,
-          ),
-          reviewers: reviewThreads.reviewers,
-          reactions: reviewThreads.reactions,
-          commits: (reviewThreads.commits.length > 0
-            ? reviewThreads.commits
-            : pullRequest.commits
-          ).map((commit) => ({
-            ...commit,
-            ...reviewThreads.commitStats.get(commit.oid),
-            authors: commit.authors?.map(
-              (author) =>
-                withAvatar(
-                  author,
-                  reviewThreads.avatarsByLogin,
-                  input.host,
-                  reviewThreads.botLogins,
-                ) ?? author,
-            ),
-          })),
-          comments: [...pullRequest.comments, ...reviewThreads.comments]
-            .map((comment) => ({
-              ...comment,
-              // GitHub keeps the dismissal reason on the timeline event, not on the review,
-              // so a dismissed review with nothing visible of its own reads its words from
-              // there. "Visible" and not "empty": bot reviews often carry only an HTML
-              // marker comment, which markdown renders as nothing.
-              body:
-                comment.kind === "review" &&
-                comment.reviewState?.toUpperCase() === "DISMISSED" &&
-                rendersEmpty(comment.body)
-                  ? (reviewThreads.dismissalsByReviewId.get(comment.id) ?? comment.body)
-                  : comment.body,
+    getChangeRequestActivity: (input, mode) =>
+      mode !== undefined
+        ? cli
+            .getPullRequestConversation(input, mode === "conversation" ? undefined : mode)
+            .pipe(Effect.mapError(fail("getPullRequestActivity")))
+        : Effect.all(
+            [
+              cli.getPullRequestActivity(input),
+              // Line comments live on review threads, which `gh pr view --json` cannot reach. A
+              // GraphQL hiccup degrades to a truncated conversation rather than blanking activity.
+              cli.listReviewThreadComments(input).pipe(
+                Effect.orElseSucceed(() => ({
+                  comments: [],
+                  dismissalsByReviewId: new Map<string, string>(),
+                  reactions: [],
+                  reactionsById: new Map<string, ReadonlyArray<PullRequestReaction>>(),
+                  editedAtById: new Map<string, string>(),
+                  reviewThreads: [],
+                  commentCount: 0,
+                  truncated: true,
+                  reviewThreadsTruncated: true,
+                  reviewers: [],
+                  avatarsByLogin: new Map<string, string>(),
+                  botLogins: new Set<string>(),
+                  commitStats: new Map<
+                    string,
+                    { readonly additions: number; readonly deletions: number }
+                  >(),
+                  commits: [],
+                  viewer: { canUpdate: true, didAuthor: false },
+                })),
+              ),
+            ],
+            { concurrency: 2 },
+          ).pipe(
+            Effect.mapError(fail("getChangeRequestActivity")),
+            Effect.map(([pullRequest, reviewThreads]): ProviderChangeRequestActivity => ({
               author: withAvatar(
-                comment.author,
+                pullRequest.author,
                 reviewThreads.avatarsByLogin,
                 input.host,
                 reviewThreads.botLogins,
               ),
-              // A comment out of `gh pr view --json` carries none of its own: that read
-              // reports no reaction at all, so they arrive from the GraphQL page by node id.
-              reactions: comment.reactions ?? reviewThreads.reactionsById.get(comment.id) ?? [],
-              editedAt: reviewThreads.editedAtById.get(comment.id) ?? comment.editedAt ?? null,
-            }))
-            .toSorted((left, right) => left.createdAt.localeCompare(right.createdAt)),
-          // `gh pr view --json comments,reviews` follows GitHub's cursors itself, so those two
-          // are always whole and only the thread walk can stop short of the host.
-          commentCount: pullRequest.comments.length + reviewThreads.commentCount,
-          commentsTruncated: reviewThreads.truncated,
-          ...(reviewThreads.reviewThreadsTruncated === undefined
-            ? {}
-            : { reviewThreadsTruncated: reviewThreads.reviewThreadsTruncated }),
-          reviewThreads: reviewThreads.reviewThreads.map((thread) => ({
-            ...thread,
-            comments: thread.comments.map((comment) => ({
-              ...comment,
-              author: withAvatar(
-                comment.author,
-                reviewThreads.avatarsByLogin,
-                input.host,
-                reviewThreads.botLogins,
-              ),
+              reviewers: reviewThreads.reviewers,
+              reactions: reviewThreads.reactions,
+              commits: (reviewThreads.commits.length > 0
+                ? reviewThreads.commits
+                : pullRequest.commits
+              ).map((commit) => ({
+                ...commit,
+                ...reviewThreads.commitStats.get(commit.oid),
+                authors: commit.authors?.map(
+                  (author) =>
+                    withAvatar(
+                      author,
+                      reviewThreads.avatarsByLogin,
+                      input.host,
+                      reviewThreads.botLogins,
+                    ) ?? author,
+                ),
+              })),
+              comments: [...pullRequest.comments, ...reviewThreads.comments]
+                .map((comment) => ({
+                  ...comment,
+                  body: reviewBody(comment, reviewThreads.dismissalsByReviewId),
+                  author: withAvatar(
+                    comment.author,
+                    reviewThreads.avatarsByLogin,
+                    input.host,
+                    reviewThreads.botLogins,
+                  ),
+                  // A comment out of `gh pr view --json` carries none of its own: that read
+                  // reports no reaction at all, so they arrive from the GraphQL page by node id.
+                  reactions: comment.reactions ?? reviewThreads.reactionsById.get(comment.id) ?? [],
+                  editedAt: reviewThreads.editedAtById.get(comment.id) ?? comment.editedAt ?? null,
+                }))
+                .toSorted((left, right) => left.createdAt.localeCompare(right.createdAt)),
+              // Preserve the host count if a capped conversation stopped before its last page.
+              commentCount:
+                Math.max(pullRequest.commentCount ?? 0, pullRequest.comments.length) +
+                reviewThreads.commentCount,
+              commentsTruncated: pullRequest.truncated === true || reviewThreads.truncated,
+              ...(reviewThreads.reviewThreadsTruncated === undefined
+                ? {}
+                : { reviewThreadsTruncated: reviewThreads.reviewThreadsTruncated }),
+              reviewThreads: reviewThreads.reviewThreads.map((thread) => ({
+                ...thread,
+                comments: thread.comments.map((comment) => ({
+                  ...comment,
+                  author: withAvatar(
+                    comment.author,
+                    reviewThreads.avatarsByLogin,
+                    input.host,
+                    reviewThreads.botLogins,
+                  ),
+                })),
+              })),
             })),
-          })),
-        })),
-      ),
+          ),
 
-    getReviewThreadComments: (input) =>
-      cli.getReviewThreadComments(input).pipe(Effect.mapError(fail("getReviewThreadComments"))),
+    getReviewThreadComments: (input, mode) =>
+      cli
+        .getReviewThreadComments(input, mode)
+        .pipe(Effect.mapError(fail("getReviewThreadComments"))),
 
     getViewerPermissions: (input) => {
       const lightAccess = cli

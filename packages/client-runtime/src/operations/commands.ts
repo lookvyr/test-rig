@@ -30,7 +30,7 @@ import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 
-import { request } from "../rpc/client.ts";
+import { config as serverConfig, request } from "../rpc/client.ts";
 
 interface CommandMetadata {
   readonly commandId?: CommandId;
@@ -219,6 +219,7 @@ export interface RespondToThreadApprovalInput extends ThreadCommandInput {
 
 export interface RespondToThreadUserInputInput extends ThreadCommandInput {
   readonly requestId: RuntimeRequestId;
+  readonly modelSelection?: ModelSelection;
   readonly answers: ProviderUserInputAnswers;
   readonly attachmentsByQuestionId?: import("@t3tools/contracts").UserInputAttachments;
 }
@@ -862,15 +863,22 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
 });
 
 /**
- * Stop for the thread's latest work: interrupts the active run, or the settled run whose
- * background work still runs. With no run to stop, it ends the thread's pull request
- * watches, the only background work that has no run.
+ * An explicit Stop stays pinned to the run the user saw. Otherwise the server resolves
+ * the thread's current work, including delegated tasks that outlived the parent run.
  */
 export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThreadTurn")(function* (
   input: InterruptThreadTurnInput,
 ) {
   let runId = input.runId ?? (input.turnId as RunId | undefined);
   if (runId === undefined) {
+    if ((yield* serverConfig).environment.capabilities.threadStop === true) {
+      return yield* dispatch({
+        type: "thread.stop",
+        commandId: yield* allocateCommandId(input),
+        threadId: input.threadId,
+      });
+    }
+    // Older paired servers only accept a run interrupt or individual watch updates.
     const projection = yield* getProjection(input.threadId);
     runId = projection.runs.findLast(
       (run) =>
@@ -941,6 +949,7 @@ export const respondToThreadUserInput = Effect.fn("EnvironmentCommands.respondTo
       threadId: input.threadId,
       requestId: input.requestId,
       answers: input.answers,
+      ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
       ...(input.attachmentsByQuestionId === undefined
         ? {}
         : { attachmentsByQuestionId: input.attachmentsByQuestionId }),
