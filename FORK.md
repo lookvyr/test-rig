@@ -69,6 +69,12 @@ Jira Cloud is an optional issue tracker. It starts disabled independently of
 GitHub. Enabling Jira allows manual issue management and validated thread
 links for connected projects. Additional native agent operations require a
 separate per-project opt-in. The Atlassian MCP configuration stays independent.
+
+Workflows is an opt-in Labs feature on each server. Trusted local TypeScript
+runs on the server that owns the definition. Directly paired clients may view
+and manage it within their scopes. Incoming webhook URLs point to that server.
+No hosted relay, linked execution environment or cloud identity is involved.
+Enabling Workflows or editing definitions requires terminal-level access.
 Approved provider harnesses, explicit Git actions, enabled hosting and issue
 tracking integrations, browser/MCP tools, and other explicit user-directed
 actions may use the network.
@@ -163,7 +169,14 @@ result with `task_status` or `t3_thread_read` can acknowledge its notification.
 Both calls stay pre-approved as reads. Children inherit the
 parent's mode by default. An Auto denial or interrupted turn does not silently
 promote a child to Full access. Keep the separate one-time confirmations for
-built-in GitHub and Jira writes, including in Full access.
+agent tool writes to GitHub and Jira, including in Full access.
+
+A trusted workflow definition can call its own issue and pull request functions
+without a second prompt. These calls honor the GitHub switch and Jira's
+connection, project and agent-operation settings. Use `ask` with
+`humanOnly: true` and check the answer before a write that needs a person.
+A timeout or any other choice must leave the write unexecuted. This exception
+does not change the tools available to a workflow agent.
 
 ## Stop behavior
 

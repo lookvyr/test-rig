@@ -333,6 +333,7 @@ export const AuthCreatePairingCredentialInput = Schema.Struct({
 export type AuthCreatePairingCredentialInput = typeof AuthCreatePairingCredentialInput.Type;
 
 export const AuthSessionState = Schema.Struct({
+  sessionId: Schema.optionalKey(AuthSessionId),
   authenticated: Schema.Boolean,
   auth: ServerAuthDescriptor,
   scopes: Schema.optionalKey(AuthEnvironmentScopes),

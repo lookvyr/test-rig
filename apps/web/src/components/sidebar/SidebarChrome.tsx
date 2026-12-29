@@ -1,7 +1,11 @@
+import {
+  useWorkflowEnvironmentIds,
+  workflowAttentionCountAtom,
+} from "../workflows/useWorkflowEnvironmentIds";
 import { useJiraEnabled } from "../../state/jira";
 import { JiraIcon } from "../Icons";
 import { useAtomValue } from "@effect/atom-react";
-import { ArrowLeftIcon, ArrowRightIcon, SettingsIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, SettingsIcon, WorkflowIcon } from "lucide-react";
 import { memo, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 
@@ -183,6 +187,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const { isMobile, setOpenMobile } = useSidebar();
   const jiraEnabled = useJiraEnabled();
+  const workflowIds = useWorkflowEnvironmentIds();
+  const waiting = useAtomValue(workflowAttentionCountAtom);
   const issueShortcut = shortcutLabelForCommand(keybindings, "issue.open");
   const pullRequestsShortcutLabel = shortcutLabelForCommand(keybindings, "pullRequest.open");
   const closeMobileSidebar = () => {
@@ -212,6 +218,28 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           void navigate({ to: "/pull-requests" });
         }}
       />
+      {workflowIds.length > 0 && (
+        <SidebarUtilityItem
+          icon={
+            <span className="relative">
+              <WorkflowIcon className="size-4" />
+              {waiting > 0 ? (
+                <span
+                  aria-hidden
+                  className="absolute -right-2 -top-2 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[9px] font-medium tabular-nums text-primary-foreground"
+                >
+                  {waiting > 99 ? "99+" : waiting}
+                </span>
+              ) : null}
+            </span>
+          }
+          label={waiting > 0 ? `Workflows (${waiting} need attention)` : "Workflows"}
+          onClick={() => {
+            closeMobileSidebar();
+            void navigate({ to: "/workflows" });
+          }}
+        />
+      )}
       {jiraEnabled && (
         <SidebarUtilityItem
           icon={<JiraIcon />}

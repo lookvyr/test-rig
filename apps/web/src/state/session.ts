@@ -41,6 +41,10 @@ export function useEnvironmentSessionState(environmentId: EnvironmentId) {
   };
 }
 
+export function useEnvironmentSessionId(environmentId: EnvironmentId) {
+  return useEnvironmentSessionState(environmentId).data?.sessionId ?? null;
+}
+
 const EMPTY_SESSION_STATE_ATOM = Atom.make(
   AsyncResult.initial() as AsyncResult.AsyncResult<AuthSessionState, unknown>,
 ).pipe(Atom.withLabel("web-session-state:empty"));

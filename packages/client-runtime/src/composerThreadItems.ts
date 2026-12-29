@@ -10,6 +10,7 @@ export interface ComposerThreadCandidate {
   readonly archivedAt: string | null;
   /** Side chats live inside their parent and are not offered. */
   readonly sideOfThreadId?: ThreadId | null;
+  readonly lineage?: { readonly workflowStep?: boolean | undefined };
 }
 
 export interface ComposerThreadItem {
@@ -40,6 +41,7 @@ export function matchComposerThreadItems(input: {
         shell.id !== input.excludeThreadId &&
         shell.archivedAt === null &&
         shell.sideOfThreadId == null &&
+        shell.lineage?.workflowStep !== true &&
         shell.title.toLowerCase().includes(query),
     )
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))

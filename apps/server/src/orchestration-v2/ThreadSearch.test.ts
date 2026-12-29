@@ -64,6 +64,7 @@ const thread = (
     readonly settledAt?: DateTime.Utc;
     readonly title?: string;
     readonly branch?: string;
+    readonly workflowStep?: boolean;
     readonly subagentOf?: ThreadId;
     readonly sideOfThreadId?: ThreadId;
     readonly linkedPullRequest?: ThreadLinkedPullRequest;
@@ -95,7 +96,12 @@ const thread = (
     activeProviderThreadId: null,
     lineage:
       overrides.subagentOf === undefined
-        ? { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId }
+        ? {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: threadId,
+            ...(overrides.workflowStep ? { workflowStep: true } : {}),
+          }
         : {
             parentThreadId: overrides.subagentOf,
             relationshipToParent: "subagent",
@@ -169,6 +175,11 @@ it.layer(TestLayer)("ThreadSearch", (it) => {
           title: "Aubergine",
           subagentOf: first,
         }),
+        thread(ThreadId.make("thread:workflow"), projectId, {
+          title: "Aubergine",
+          workflowStep: true,
+        }),
+        message(ThreadId.make("thread:workflow"), "workflow-1", "user", "aubergine"),
         message(first, "first-1", "assistant", "aubergine"),
         message(second, "second-1", "user", "aubergine and eggplant"),
         message(external, "external-1", "user", "eggplant", { minute: 18 }),

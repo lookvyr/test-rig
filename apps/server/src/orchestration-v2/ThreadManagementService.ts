@@ -76,8 +76,8 @@ export function withCreationProvenance(
 ): OrchestrationV2Command {
   switch (command.type) {
     case "thread.create": {
-      // A client-provided command cannot grant a linked PR control of settlement.
-      const { reviewPullRequest: _reviewPullRequest, ...rest } = command;
+      // Clients cannot claim workflow provenance or grant a linked PR control of settlement.
+      const { reviewPullRequest: _reviewPullRequest, workflowRun: _workflowRun, ...rest } = command;
       return { ...rest, ...provenance };
     }
     case "thread.metadata.update": {
@@ -745,7 +745,7 @@ const make = Effect.gen(function* () {
             .filter((thread) =>
               // Side chats are never listed; they live inside their parent's view.
               input.includeSubagents
-                ? thread.lineage.sideChat !== true
+                ? thread.lineage.sideChat !== true && thread.lineage.workflowStep !== true
                 : isListedThreadLineage(thread.lineage),
             )
             .toSorted(

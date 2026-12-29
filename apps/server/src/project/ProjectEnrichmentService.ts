@@ -51,8 +51,11 @@ export class ProjectEnrichmentService extends Context.Service<
     readonly peek: (workspaceRoot: string) => Effect.Effect<ProjectEnrichment>;
     /** Schedule missing metadata for bounded background resolution. */
     readonly request: (workspaceRoot: string) => Effect.Effect<void>;
-    /** Read immediately available metadata and schedule anything missing. */
-    readonly getAvailable: (workspaceRoot: string) => Effect.Effect<ProjectEnrichment>;
+    /** Schedule missing metadata. A caller selecting a tracker can join repository resolution. */
+    readonly getAvailable: (
+      workspaceRoot: string,
+      options?: { readonly waitForRepository?: boolean },
+    ) => Effect.Effect<ProjectEnrichment>;
     /** Invalidate workspace-derived metadata. */
     readonly invalidate: (workspaceRoots: Iterable<string>) => Effect.Effect<void>;
     /** Subscribe to ephemeral completion notifications. */
@@ -262,10 +265,17 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
 
   const getAvailable: ProjectEnrichmentService["Service"]["getAvailable"] = Effect.fn(
     "ProjectEnrichmentService.getAvailable",
-  )(function* (workspaceRoot) {
+  )(function* (workspaceRoot, options) {
     const available = yield* peek(workspaceRoot);
     yield* request(workspaceRoot);
-    return available;
+    if (!options?.waitForRepository || available.repositoryIdentityResolved) return available;
+    // Cache.get joins the background lookup. Never wait for favicon work.
+    const result = yield* Cache.get(repositoryIdentityCache, workspaceRoot);
+    return {
+      ...available,
+      repositoryIdentity: availableValue(Option.some(result)),
+      repositoryIdentityResolved: Exit.isSuccess(result),
+    };
   });
 
   const invalidate: ProjectEnrichmentService["Service"]["invalidate"] = Effect.fn(

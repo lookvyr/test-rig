@@ -16,6 +16,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import * as SqlClient from "effect/sql/SqlClient";
+import { adoptStepTurn } from "../workflows/WorkflowStore.ts";
 import { wasStoppedByAncestor } from "./DelegatedStop.ts";
 import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -206,6 +208,7 @@ const cancelledItem = (
     : { ...item, status: "cancelled", completedAt: now, updatedAt: now };
 
 export const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
   const settings = yield* ServerSettings.ServerSettingsService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const eventSink = yield* EventSink.EventSinkV2;
@@ -294,6 +297,7 @@ export const make = Effect.gen(function* () {
       stored: ProjectionStore.ProjectionRuntimeRecoveryState,
       trigger: "startup" | "shutdown",
       continueAfterRestart: boolean,
+      workflowsEnabled: boolean,
       stoppedThisPass: ReadonlyMap<string, RecoverySession> = new Map(),
     ) {
       const now = yield* DateTime.now;
@@ -471,10 +475,21 @@ export const make = Effect.gen(function* () {
               (message.createdBy === "user" ||
                 (message.createdBy === "agent" &&
                   preparingMessageIds.has(message.id) &&
+                  projection.thread.workflowRun == null &&
                   projection.thread.lineage.relationshipToParent !== "subagent")) &&
               message.scheduledTaskId === undefined &&
               message.notification === undefined &&
               message.delegatedCompletion === undefined,
+          )
+          .map((message) => message.id),
+      );
+      const systemMessageIds = new Set(
+        queuedMessages
+          .filter(
+            (message) =>
+              message.createdBy === "system" &&
+              message.creationSource === "server" &&
+              message.scheduledTaskId === undefined,
           )
           .map((message) => message.id),
       );
@@ -492,13 +507,15 @@ export const make = Effect.gen(function* () {
                 pendingRequests.length === 0
               );
             }
-            // Nobody reviews a delegated, agent-sent or scheduled prompt.
+            // A system prompt must still belong to a running workflow step when reclaimed below.
             return queuedMessages.some(
               (message) =>
                 message.id === run.userMessageId &&
                 message.notification === undefined &&
                 message.delegatedCompletion === undefined &&
-                (message.scheduledTaskId !== undefined || message.creationSource === "mcp"),
+                (message.scheduledTaskId !== undefined ||
+                  message.creationSource === "mcp" ||
+                  (workflowsEnabled && systemMessageIds.has(message.id))),
             );
           })
         : [];
@@ -567,6 +584,25 @@ export const make = Effect.gen(function* () {
           });
           continue;
         }
+        if (
+          systemMessageIds.has(run.userMessageId) &&
+          !(yield* adoptStepTurn({
+            messageId: run.userMessageId,
+            threadId: projection.thread.id,
+            turnId: run.id,
+          }).pipe(
+            Effect.provideService(SqlClient.SqlClient, sql),
+            Effect.mapError(
+              (cause) =>
+                new ProviderRuntimeRecoveryError({
+                  operation: "reconcile",
+                  threadId: projection.thread.id,
+                  cause,
+                }),
+            ),
+          ))
+        )
+          continue;
         resentRuns.push(run);
         resends.push({
           id: `effect:restart-resend:${run.id}:${commandId}`,
@@ -1369,7 +1405,13 @@ export const make = Effect.gen(function* () {
           continueAfterRestart !== null &&
           resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
             .continueThreadsAfterServerUpdate;
-        const result = yield* reconcileProjection(projection, trigger, enabled, stoppedThisPass);
+        const result = yield* reconcileProjection(
+          projection,
+          trigger,
+          enabled,
+          continueAfterRestart?.workflowsEnabled === true,
+          stoppedThisPass,
+        );
         for (const session of projection.providerSessions) {
           if (session.status !== "stopped" && session.status !== "error") {
             stoppedThisPass.set(session.id, session);

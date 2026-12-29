@@ -6,6 +6,9 @@ at a fixed time on selected weekdays, or at intervals of at least one minute.
 Test Rig only runs tasks while the selected server is running and awake.
 Closing the browser leaves a separately running server active.
 
+For multi-step jobs that need several agents, an approval or a saved result
+between steps, see [Workflows](./workflows.md).
+
 ## Choose a destination
 
 | Destination                      | What happens                                                                                        |

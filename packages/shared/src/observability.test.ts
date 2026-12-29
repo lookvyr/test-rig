@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -138,6 +139,50 @@ describe("truncateTraceAttributes", () => {
 });
 
 describe("observability", () => {
+  it.effect("samples only fast successful routine spans in the local file", () =>
+    Effect.gen(function* () {
+      const names: Array<string> = [];
+      const delegates: Array<Tracer.Span> = [];
+      const tracer = yield* makeLocalFileTracer({
+        filePath: "unused",
+        maxBytes: 1024,
+        maxFiles: 1,
+        batchWindowMs: 1000,
+        sink: {
+          filePath: "unused",
+          push: (r) => names.push(r.name),
+          flush: Effect.void,
+          close: () => Effect.void,
+        },
+        delegate: Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+            span._spanId = "1".repeat(14) + (options.name === "sample" ? "00" : "01");
+            delegates.push(span);
+            return span;
+          },
+        }),
+      });
+      for (const name of ["sqlite", "routine", "sample", "slow", "failed", "logged", "other"]) {
+        const span = yield* Effect.makeSpan(name).pipe(
+          Effect.provideService(Tracer.Tracer, tracer),
+        );
+        if (name === "sqlite") span.attribute("db.system.name", "sqlite");
+        else if (name !== "other") span.attribute("t3.trace.routine", true);
+        if (name === "logged") span.event("diagnostic", span.status.startTime);
+        span.end(
+          span.status.startTime + (name === "slow" ? 10_000_000n : 9_999_999n),
+          name === "failed" ? Exit.fail("busy") : Exit.void,
+        );
+      }
+      assert.deepEqual(names, ["sqlite", "sample", "slow", "failed", "logged", "other"]);
+      assert.deepEqual(
+        delegates.map((span) => span.status._tag),
+        Array(7).fill("Ended"),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it("normalizes circular arrays, maps, and sets without recursing forever", () => {
     const array: Array<unknown> = ["alpha"];
     array.push(array);

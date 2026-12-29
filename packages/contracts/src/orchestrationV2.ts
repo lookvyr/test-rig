@@ -122,18 +122,31 @@ export const OrchestrationV2ProviderRef = Schema.Struct({
 });
 export type OrchestrationV2ProviderRef = typeof OrchestrationV2ProviderRef.Type;
 
+/** A workflow-created thread belongs to one step on its server. */
+export const OrchestrationV2WorkflowOrigin = Schema.Struct({
+  environmentId: EnvironmentId,
+  runId: TrimmedNonEmptyString,
+  workflow: TrimmedNonEmptyString,
+  step: TrimmedNonEmptyString,
+});
+export type OrchestrationV2WorkflowOrigin = typeof OrchestrationV2WorkflowOrigin.Type;
+
 export const OrchestrationV2AppThreadLineage = Schema.Struct({
   parentThreadId: Schema.NullOr(ThreadId),
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
   rootThreadId: ThreadId,
   /** A side chat: a fork shown only inside its parent. Set from `thread.fork`. */
   sideChat: Schema.optional(Schema.Boolean),
+  /** An agent step of a workflow run, which the thread's `workflowRun` names. */
+  workflowStep: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2AppThreadLineage = typeof OrchestrationV2AppThreadLineage.Type;
 
-/** Subagents and side chats live inside their parent's view, never in thread lists. */
+/** Subagents, side chats and workflow steps belong in their parent views. */
 export const isListedThreadLineage = (lineage: OrchestrationV2AppThreadLineage): boolean =>
-  lineage.relationshipToParent !== "subagent" && lineage.sideChat !== true;
+  lineage.relationshipToParent !== "subagent" &&
+  lineage.sideChat !== true &&
+  lineage.workflowStep !== true;
 
 /** The parent of a side chat, or null for any other thread. */
 export const sideChatParentThreadId = (
@@ -507,6 +520,7 @@ export const ThreadToolOverrides = Schema.Struct({
 export type ThreadToolOverrides = typeof ThreadToolOverrides.Type;
 
 export const OrchestrationV2AppThread = Schema.Struct({
+  workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   issues: Schema.optional(Schema.Array(ThreadIssueLink)),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   toolOverrides: Schema.optionalKey(ThreadToolOverrides),
@@ -2329,6 +2343,7 @@ export type OrchestrationV2LatestVisibleMessageSummary =
   typeof OrchestrationV2LatestVisibleMessageSummary.Type;
 
 export const OrchestrationV2ThreadShell = Schema.Struct({
+  workflowRun: OrchestrationV2AppThread.fields.workflowRun,
   issues: OrchestrationV2AppThread.fields.issues,
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   toolOverrides: Schema.optionalKey(ThreadToolOverrides),
@@ -3295,6 +3310,8 @@ export const OrchestrationV2Command = Schema.Union([
     type: Schema.Literal("thread.create"),
     ...OrchestrationV2CreationFields,
     initialGroupId: Schema.optional(ThreadGroupId),
+    /** Only the server sets this, for a thread that is a workflow run's agent step. */
+    workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
     /** Set only by the server after checking GitHub access and the review URL. */
     reviewPullRequest: Schema.optional(
       Schema.Struct({ ...ThreadPullRequestKey.fields, url: TrimmedNonEmptyString }),

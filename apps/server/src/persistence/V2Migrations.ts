@@ -20,6 +20,8 @@ import threadNotificationIndex from "./Migrations/055_ThreadNotificationIndex.ts
 import projectOrganization from "./Migrations/056_ProjectOrganization.ts";
 import threadHistoryReads from "./Migrations/057_ThreadHistoryReads.ts";
 import pullRequestWatches from "./Migrations/058_PullRequestWatches.ts";
+import workflows from "./Migrations/059_Workflows.ts";
+
 // V1 retains its historical ledger. Only the snapshot-backed V2 layer runs these entries.
 const v2Entries = [
   ...migrationEntries.map(([id, name, migration]) => [`${id}_${name}`, migration] as const),
@@ -42,6 +44,7 @@ const v2Entries = [
   ["056_ProjectOrganization", projectOrganization],
   ["057_ThreadHistoryReads", threadHistoryReads],
   ["058_PullRequestWatches", pullRequestWatches],
+  ["059_Workflows", workflows],
 ] as const;
 
 export const V2_MIGRATION_HEAD = Math.max(...v2Entries.map(([key]) => Number.parseInt(key, 10)));

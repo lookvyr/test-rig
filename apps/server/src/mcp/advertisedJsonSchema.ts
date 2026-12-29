@@ -12,7 +12,7 @@ import type * as JsonSchema from "effect/JsonSchema";
 import * as Schema from "effect/Schema";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 
-import type { McpInvocationContext } from "./McpInvocationContext.ts";
+import type { McpInvocationContext, WorkflowClientContext } from "./McpInvocationContext.ts";
 import type { HandlersLayer } from "./McpToolAccess.ts";
 
 /** Compact advertised input schemas without changing the tool's decoder. */
@@ -231,7 +231,7 @@ export const compactToolkit = <Tools extends Record<string, Tool.Any>, EX, RX>(
   ).pipe(
     Layer.provide(
       provideRegistrationServices<
-        Exclude<Tool.Requirements<Tools[keyof Tools]>, McpInvocationContext>
+        Exclude<Tool.Requirements<Tools[keyof Tools]>, McpInvocationContext | WorkflowClientContext>
       >().layer,
     ),
     Layer.provide(McpServer.McpServer.layer),

@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts";
+import { OrchestratorMcpFailure, type ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
@@ -35,6 +35,23 @@ const declare = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) => (
 });
 
 export const reads = declare;
+
+/** The only write rule for tools scoped to a locally issued workflow session. */
+export const writesOwnerWork = <P, A, E, R>(
+  action: string,
+  handle: (params: P) => Effect.Effect<A, E, R>,
+) =>
+  declare((params: P) =>
+    Effect.gen(function* () {
+      const client = yield* Invocation.WorkflowClientContext;
+      if (client.access !== "operate")
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "This read-only client cannot " + action + ".",
+        });
+      return yield* handle(params);
+    }),
+  );
 
 // Leave SQLite readers available to the UI during bursts of large history reads.
 const historyReads = Semaphore.makeUnsafe(2);

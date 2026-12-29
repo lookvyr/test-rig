@@ -75,6 +75,7 @@ function shellTrimFacts(
     } else if (
       includeOlderSettled &&
       row.lineage.sideChat !== true &&
+      row.lineage.workflowStep !== true &&
       row.settledOverride === "settled" &&
       row.settledAt !== null
     ) {

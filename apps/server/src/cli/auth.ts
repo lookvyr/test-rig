@@ -164,6 +164,12 @@ const sessionIssueCommand = Command.make("issue", {
   ttl: ttlFlag,
   label: labelFlag,
   subject: subjectFlag,
+  workflowAccess: Flag.Literals("workflow-access", ["read", "operate"] as const).pipe(
+    Flag.withDescription(
+      "Restrict this token to /mcp/workflows. Defaults to a five minute lifetime.",
+    ),
+    Flag.optional,
+  ),
   tokenOnly: tokenOnlyFlag,
   json: jsonFlag,
 }).pipe(
@@ -173,12 +179,18 @@ const sessionIssueCommand = Command.make("issue", {
       flags,
       (environmentAuth) =>
         Effect.gen(function* () {
-          const issued = yield* environmentAuth.issueSession({
-            scopes: AuthAdministrativeScopes,
-            ...(Option.isSome(flags.ttl) ? { ttl: flags.ttl.value } : {}),
-            ...(Option.isSome(flags.label) ? { label: flags.label.value } : {}),
-            ...(Option.isSome(flags.subject) ? { subject: flags.subject.value } : {}),
-          });
+          const issued = yield* Option.isSome(flags.workflowAccess)
+            ? environmentAuth.issueWorkflowSession({
+                label: Option.getOrElse(flags.label, () => "Workflows client"),
+                access: flags.workflowAccess.value,
+                ...(Option.isSome(flags.ttl) ? { ttl: flags.ttl.value } : {}),
+              })
+            : environmentAuth.issueSession({
+                scopes: AuthAdministrativeScopes,
+                ...(Option.isSome(flags.ttl) ? { ttl: flags.ttl.value } : {}),
+                ...(Option.isSome(flags.label) ? { label: flags.label.value } : {}),
+                ...(Option.isSome(flags.subject) ? { subject: flags.subject.value } : {}),
+              });
           yield* Console.log(
             formatIssuedSession(issued, {
               json: flags.json,

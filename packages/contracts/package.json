@@ -25,7 +25,10 @@
       "types": "./src/settings.ts",
       "import": "./src/settings.ts"
     },
-    "./sourceControl": "./src/sourceControl.ts"
+    "./sourceControl": "./src/sourceControl.ts",
+    "./issue": "./src/issue.ts",
+    "./milestones": "./src/milestones.ts",
+    "./workflow": "./src/workflow.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

@@ -443,6 +443,17 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/general",
   },
   {
+    id: "workflows-beta",
+    title: "Workflows",
+    to: "/settings/labs",
+  },
+  {
+    id: "workflow-skipped-runs",
+    title: "Skipped runs kept",
+    targetId: "workflows-beta",
+    to: "/settings/labs",
+  },
+  {
     id: "thread-groups",
     title: "Thread groups",
     to: "/settings/labs",

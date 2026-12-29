@@ -126,6 +126,16 @@ describe("buildThreadActionItems", () => {
     const items = buildThreadActionItems({
       threads: [
         makeThread({
+          id: ThreadId.make("workflow-step"),
+          title: "Auth workflow",
+          lineage: {
+            rootThreadId: parentId,
+            parentThreadId: null,
+            relationshipToParent: null,
+            workflowStep: true,
+          },
+        }),
+        makeThread({
           id: ThreadId.make("child"),
           lineage: {
             rootThreadId: parentId,

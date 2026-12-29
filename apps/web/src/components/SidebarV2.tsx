@@ -1,3 +1,4 @@
+import { isListedThreadLineage } from "@t3tools/contracts";
 import { useJiraEnabled } from "../state/jira";
 import { SidebarIssueBadge } from "./jira/SidebarIssues";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -2121,7 +2122,7 @@ export default function SidebarV2() {
       const visible = threads.filter(
         (thread) =>
           thread.archivedAt === null &&
-          thread.lineage.relationshipToParent !== "subagent" &&
+          isListedThreadLineage(thread.lineage) &&
           !thread.sideOfThreadId &&
           (visibleProjectKeys === null ||
             visibleProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)),

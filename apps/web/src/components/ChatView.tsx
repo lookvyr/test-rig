@@ -6777,6 +6777,7 @@ function ChatViewContent(props: ChatViewProps) {
             </div>
           ) : null}
           <ChatHeader
+            workflowRun={threadProjection?.thread.workflowRun}
             activeThreadEnvironmentId={activeThread.environmentId}
             activeThreadId={activeThread.id}
             activeThreadTitle={activeThread.title}

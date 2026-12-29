@@ -74,7 +74,9 @@ export const readRepository = Effect.fn("GitHubTools.readRepository")(function* 
 ) {
   yield* requireGitHubEnabled;
   const projects = yield* ProjectService;
-  const maybe = yield* projects.getShell(projectId).pipe(Effect.mapError(unavailable));
+  const maybe = yield* projects
+    .getShell(projectId, { waitForRepository: true })
+    .pipe(Effect.mapError(unavailable));
   const project = Option.getOrUndefined(maybe);
   const identity = projectGitHub(project);
   if (!project || !identity || project.id !== projectId)

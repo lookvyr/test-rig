@@ -855,8 +855,9 @@ export function getVisibleThreadsForProject<T extends Pick<Thread, "id">>(input:
 }
 
 export function getFallbackThreadIdAfterDelete<
-  T extends Pick<Thread, "id" | "projectId" | "createdAt" | "updatedAt" | "sideOfThreadId"> &
-    ThreadSortInput,
+  T extends Pick<Thread, "id" | "projectId" | "createdAt" | "updatedAt" | "sideOfThreadId"> & {
+    readonly lineage?: { readonly workflowStep?: boolean | undefined };
+  } & ThreadSortInput,
 >(input: {
   threads: readonly T[];
   deletedThreadId: T["id"];
@@ -875,6 +876,7 @@ export function getFallbackThreadIdAfterDelete<
         (thread) =>
           thread.projectId === deletedThread.projectId &&
           !thread.sideOfThreadId &&
+          thread.lineage?.workflowStep !== true &&
           thread.id !== deletedThreadId &&
           !deletedThreadIds?.has(thread.id),
       ),

@@ -10,6 +10,8 @@ import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as OrchestratorV2 from "./orchestration-v2/Orchestrator.ts";
 import * as ProviderSessionManagerV2 from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ProviderAdapterRegistryV2 from "./orchestration-v2/ProviderAdapterRegistry.ts";
+import * as Workflows from "./workflows/Workflows.ts";
+import { WorkflowDefinitions } from "./workflows/WorkflowRuntime.ts";
 import * as ScheduledTaskService from "./scheduledTasks/ScheduledTaskService.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeWS from "@effect/platform-node/NodeWS";
@@ -284,6 +286,7 @@ const makeBrowserOtlpPayload = (spanName: string) =>
 const buildAppUnderTest = (options?: {
   config?: Partial<ServerConfig.ServerConfig["Service"]>;
   layers?: {
+    workflows?: Partial<Workflows.Workflows["Service"]>;
     keybindings?: Partial<Keybindings.Keybindings["Service"]>;
     providerRegistry?: Partial<ProviderRegistry.ProviderRegistry["Service"]>;
     providerInstanceRegistry?: Partial<ProviderInstanceRegistry["Service"]>;
@@ -799,7 +802,13 @@ const buildAppUnderTest = (options?: {
       ),
       Layer.provide(Layer.mock(EventSink.EventSinkV2)({})),
       Layer.provide(Layer.mock(ProviderAdapterRegistryV2.ProviderAdapterRegistryV2)({})),
-      Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(Workflows.Workflows, { ...Workflows.off, ...options?.layers?.workflows }),
+          Layer.mock(WorkflowDefinitions)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        ),
+      ),
       Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
       Layer.provide(WorktreeSetupTracker.layer),
       Layer.provide(resourceTelemetryLayer),
@@ -1228,6 +1237,117 @@ const NodeHttpServerTestWithWsDeflate = HttpServer.layerTestClient.pipe(
 );
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server router seam", (it) => {
+  it.effect(
+    "passes a direct hook the exact body and query without browser credentials or relay identity",
+    () =>
+      Effect.gen(function* () {
+        const deliveries: Array<Parameters<Workflows.Workflows["Service"]["deliver"]>[0]> = [];
+        yield* buildAppUnderTest({
+          layers: {
+            workflows: {
+              deliver: (delivery) =>
+                Effect.sync(() => {
+                  deliveries.push(delivery);
+                  return Option.some({ runId: "run-1" });
+                }),
+            },
+          },
+        });
+        const url = yield* getHttpServerUrl("/api/hooks/wf-direct.push/secret?ref=a%20b");
+        const headers = {
+          cookie: "private=yes",
+          authorization: "Bearer private",
+          "x-github-delivery": "one",
+          "x-t3-relay-delivery-id": "untrusted",
+        };
+        const body = ' { "emoji": "🎯" } ';
+        const accepted = yield* fetchEffect(url, { method: "POST", headers, body });
+        assert.equal(accepted.status, 202);
+        assert.deepEqual(yield* responseJsonEffect(accepted), { runId: "run-1" });
+        assert.equal(deliveries[0]?.request.query, "ref=a%20b");
+        assert.equal(deliveries[0]?.request.body, body);
+        assert.equal(deliveries[0]?.request.headers["x-github-delivery"], "one");
+        assert.equal(deliveries[0]?.request.headers.cookie, undefined);
+        assert.equal(deliveries[0]?.request.headers.authorization, undefined);
+        assert.equal(deliveries[0]?.deliveryId, undefined);
+        assert.equal((yield* fetchEffect(url, { method: "HEAD" })).status, 405);
+        assert.equal(
+          (yield* fetchEffect(url, { method: "POST", body: "x".repeat(1024 * 1024 + 1) })).status,
+          413,
+        );
+        assert.equal(deliveries.length, 1);
+      }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("keeps disabled hooks indistinguishable from unknown paths", () =>
+    Effect.gen(function* () {
+      yield* buildAppUnderTest();
+      const url = yield* getHttpServerUrl("/api/hooks/wf-unknown.push/secret");
+      assert.equal((yield* fetchEffect(url, { method: "POST" })).status, 404);
+      assert.equal(
+        (yield* fetchEffect(yield* getHttpServerUrl("/mcp/workflows"), { method: "POST" })).status,
+        401,
+      );
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("separates workflow readers, operators and trusted definition authors", () =>
+    Effect.gen(function* () {
+      yield* buildAppUnderTest();
+      const ownerCookie = yield* getAuthenticatedSessionCookieHeader();
+      for (const operator of [false, true]) {
+        const response = yield* HttpClient.post("/api/auth/pairing-token", {
+          headers: { cookie: ownerCookie },
+          body: yield* HttpBody.json({
+            scopes: operator
+              ? ["orchestration:read", "orchestration:operate"]
+              : ["orchestration:read"],
+          }),
+        });
+        assert.equal(response.status, 200);
+        const pairing = (yield* response.json) as { readonly credential: string };
+        const url = yield* getWsServerUrl("/ws", { credential: pairing.credential });
+        yield* withWsRpcClient(url, (client) =>
+          Effect.gen(function* () {
+            if (!operator) {
+              for (const request of [
+                client[WS_METHODS.workflowsAnswer]({ runId: "run", name: "gate", choice: "ship" }),
+                client[WS_METHODS.workflowsResume]({ runId: "run" }),
+                client[WS_METHODS.workflowsCancel]({ runId: "run" }),
+              ]) {
+                const error = yield* Effect.flip(request);
+                assert.equal(error._tag, "EnvironmentAuthorizationError");
+                if (error._tag === "EnvironmentAuthorizationError") {
+                  assert.equal(error.requiredScope, "orchestration:operate");
+                }
+              }
+            }
+            for (const request of [
+              client[WS_METHODS.workflowsGetDefinition]({}).pipe(Effect.asVoid),
+              client[WS_METHODS.workflowsSaveDefinition]({ name: "demo.ts", source: "" }).pipe(
+                Effect.asVoid,
+              ),
+              client[WS_METHODS.workflowsDeleteDefinition]({ name: "demo.ts" }).pipe(Effect.asVoid),
+              ...(operator
+                ? [
+                    client[WS_METHODS.serverUpdateSettings]({
+                      patch: { workflowsEnabled: true },
+                    }).pipe(Effect.asVoid),
+                  ]
+                : []),
+            ]) {
+              const error = yield* Effect.flip<void, Effect.Error<typeof request>, never>(request);
+              assert.equal(error._tag, "EnvironmentAuthorizationError");
+              if (error._tag === "EnvironmentAuthorizationError") {
+                assert.equal(error.requiredScope, "terminal:operate");
+              }
+            }
+          }),
+        );
+      }
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
   it.effect("rejects read-only Tools mutations and undiscovered skill imports over RPC", () =>
     Effect.gen(function* () {
       yield* buildAppUnderTest();

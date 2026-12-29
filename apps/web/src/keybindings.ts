@@ -72,7 +72,7 @@ function normalizeEventKey(key: string): string {
   return normalized;
 }
 
-function resolveEventKeys(event: ShortcutEventLike): Set<string> {
+export function resolveEventKeys(event: ShortcutEventLike): Set<string> {
   const keys = new Set([normalizeEventKey(event.key)]);
   const letterCode = event.code?.match(/^Key([A-Z])$/)?.[1];
   if (letterCode) {

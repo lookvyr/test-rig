@@ -55,6 +55,11 @@ interface EnvironmentQueryAtomOptions<Input, A, E, R> extends EnvironmentAtomOpt
   readonly refreshIntervalMs?: number;
   /** A local mutation signal that invalidates queries within one environment. */
   readonly refreshSignal?: (environmentId: EnvironmentIdType) => Atom.Atom<unknown>;
+  /** An input-specific signal observed only while a detail view is mounted. */
+  readonly refreshTrigger?: (target: {
+    readonly environmentId: EnvironmentIdType;
+    readonly input: Input;
+  }) => Atom.Atom<unknown>;
   /** Stops automatic interval and signal refreshes once this value is final. */
   readonly isFinal?: (value: A) => boolean;
 }
@@ -309,6 +314,15 @@ export function squashAtomCommandFailure(result: {
   readonly cause: Cause.Cause<unknown>;
 }): unknown {
   return Cause.squash(result.cause);
+}
+
+export function atomCommandFailureMessage(result: {
+  readonly cause: Cause.Cause<unknown>;
+}): string {
+  const error = squashAtomCommandFailure(result);
+  return error instanceof Error && error.message.trim()
+    ? error.message
+    : "The environment request failed.";
 }
 
 export async function settleAsyncResult<A, E>(
@@ -611,9 +625,10 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
           ? queryAtom.pipe(Atom.withRefresh(options.refreshIntervalMs))
           : queryAtom.pipe(refreshEveryUntilFinal(options.refreshIntervalMs, isFinal));
     const signal =
-      options.isFinal === undefined
+      options.refreshTrigger?.(parseEnvironmentRpcKey<Input>(key)) ??
+      (options.isFinal === undefined
         ? undefined
-        : options.refreshSignal?.(parseEnvironmentRpcKey<Input>(key).environmentId);
+        : options.refreshSignal?.(parseEnvironmentRpcKey<Input>(key).environmentId));
     return (
       signal === undefined
         ? intervalQuery
@@ -688,6 +703,10 @@ export function createEnvironmentRpcQueryAtomFamily<R, ER, TTag extends Environm
     readonly idleTtlMs?: number;
     readonly refreshIntervalMs?: number;
     readonly refreshSignal?: (environmentId: EnvironmentIdType) => Atom.Atom<unknown>;
+    readonly refreshTrigger?: (target: {
+      readonly environmentId: EnvironmentIdType;
+      readonly input: EnvironmentRpcInput<TTag>;
+    }) => Atom.Atom<unknown>;
     readonly isFinal?: (value: EnvironmentRpcSuccess<TTag>) => boolean;
   },
 ) {
@@ -698,6 +717,7 @@ export function createEnvironmentRpcQueryAtomFamily<R, ER, TTag extends Environm
     ...(options.refreshIntervalMs === undefined
       ? {}
       : { refreshIntervalMs: options.refreshIntervalMs }),
+    ...(options.refreshTrigger === undefined ? {} : { refreshTrigger: options.refreshTrigger }),
     ...(options.refreshSignal === undefined ? {} : { refreshSignal: options.refreshSignal }),
     ...(options.isFinal === undefined ? {} : { isFinal: options.isFinal }),
     execute: (input: EnvironmentRpcInput<TTag>) => request(options.tag, input),

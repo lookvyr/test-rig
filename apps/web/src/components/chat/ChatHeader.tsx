@@ -1,3 +1,5 @@
+import { Link } from "@tanstack/react-router";
+import type { OrchestrationV2WorkflowOrigin } from "@t3tools/contracts/orchestrationV2";
 import { type EnvironmentId, type ThreadId } from "@t3tools/contracts";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -35,6 +37,7 @@ interface ChatHeaderProps {
   onNewThreadInProject: () => void;
   /** A subagent's parent conversation, shown between the project and the title. */
   parentThreadId?: ThreadId | null;
+  workflowRun?: OrchestrationV2WorkflowOrigin | undefined;
   parentThreadTitle?: string | undefined;
   onOpenThread?: ((threadId: ThreadId) => void) | undefined;
 }
@@ -75,6 +78,7 @@ export const ChatHeader = memo(function ChatHeader({
   activeProjectName,
   activeProjectCwd,
   onNewThreadInProject,
+  workflowRun,
   parentThreadId = null,
   parentThreadTitle = "Parent thread",
   onOpenThread,
@@ -189,6 +193,21 @@ export const ChatHeader = memo(function ChatHeader({
               </TooltipTrigger>
               <TooltipPopup side="top">New thread in {activeProjectName}</TooltipPopup>
             </Tooltip>
+            <span aria-hidden className="text-icon-muted">
+              /
+            </span>
+          </span>
+        ) : null}
+        {workflowRun ? (
+          <span className="inline-flex min-w-0 shrink items-center gap-2">
+            <Link
+              to="/workflows"
+              search={{ env: workflowRun.environmentId, run: workflowRun.runId }}
+              className="max-w-40 truncate text-sm font-medium text-muted-foreground hover:text-foreground"
+              aria-label={`Open workflow run for ${workflowRun.workflow}`}
+            >
+              {workflowRun.workflow}
+            </Link>
             <span aria-hidden className="text-icon-muted">
               /
             </span>

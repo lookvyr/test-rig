@@ -12,6 +12,9 @@ import { initializeV2Database } from "../initializeV2Database.ts";
 const setup = Layer.effectDiscard(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    // CLI sessions issue and revoke credentials through their own connection. Even a
+    // projection read uses BEGIN IMMEDIATE, so wait for those short writes on both sides.
+    yield* sql`PRAGMA busy_timeout = 5000`;
     yield* sql`PRAGMA foreign_keys = ON`;
     yield* sql`PRAGMA journal_mode = WAL`;
     yield* runV2Migrations();

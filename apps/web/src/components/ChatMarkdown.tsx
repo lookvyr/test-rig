@@ -1,3 +1,5 @@
+import { Link } from "@tanstack/react-router";
+import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
 import { isPreviewAvailableFor } from "~/browser/previewRuntime";
 import { ChatMarkdownAssetImage, ChatMarkdownDirectMedia } from "./ChatMarkdownAssetImage";
 export { ChatMarkdownAssetImage };
@@ -809,7 +811,7 @@ function useChatMarkdownState({
   const markdownUrlTransform = useCallback(
     (href: string, key: string) => {
       if (parseComposerContextHref(href)) return href;
-      if (key === "href" && parseThreadLinkHref(href)) return href;
+      if (key === "href" && (parseThreadLinkHref(href) || parseWorkflowRunHref(href))) return href;
       if (key === "src" && classifyMarkdownImageSource(href, cwd)._tag === "WorkspaceFile")
         return href;
       const screenshot = key === "src" ? resolveMarkdownBrowserScreenshotFileName(href) : null;
@@ -1096,6 +1098,18 @@ const CHAT_MARKDOWN_COMPONENTS = {
             label === threadLink.threadId ? undefined : label,
           )}
         />
+      );
+    }
+    const workflowRun = href ? parseWorkflowRunHref(href) : null;
+    if (workflowRun) {
+      return (
+        <Link
+          to="/workflows"
+          search={{ env: workflowRun.environmentId, run: workflowRun.runId }}
+          className={props.className}
+        >
+          {children}
+        </Link>
       );
     }
     const normalizedHref = href ? normalizeMarkdownLinkHrefKey(href) : "";

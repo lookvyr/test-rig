@@ -1,3 +1,7 @@
+import {
+  DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
+  MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
+} from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useState } from "react";
 
@@ -18,7 +22,11 @@ import {
 } from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
 import { ScopedSwitch } from "./ScopedSwitch";
-import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
+import {
+  useScopedSettings,
+  useUpdateScopedSettings,
+  useScopedSettingsMixed,
+} from "./useScopedSettings";
 
 const AUTO_SETTLE_MIN_DAYS = 1;
 const AUTO_SETTLE_MAX_DAYS = 90;
@@ -215,6 +223,7 @@ export function LabsSettingsPanel() {
             />
           }
         />
+        <WorkflowsRows />
         <ThreadGroupsRow />
         <FastWorktreeCheckoutRow />
       </SettingsSection>
@@ -264,5 +273,71 @@ function FastWorktreeCheckoutRow() {
         />
       }
     />
+  );
+}
+
+function WorkflowsRows() {
+  const enabled = useScopedSettings((settings) => settings.workflowsEnabled);
+  const kept = useScopedSettings((settings) => settings.workflowSkippedRunsKept);
+  const mixed = useScopedSettingsMixed(["workflowSkippedRunsKept"]);
+  const update = useUpdateScopedSettings();
+  return (
+    <>
+      <SettingsRow
+        {...searchableSetting("workflows-beta")}
+        serverScoped
+        settingKeys={["workflowsEnabled"]}
+        description="Run trusted TypeScript files from this server’s workflows folder. Workflows can launch agents and write to enabled GitHub and Jira projects without a separate confirmation. Turning this off suspends runs."
+        control={
+          <ScopedSwitch
+            settingKeys={["workflowsEnabled"]}
+            checked={enabled}
+            onCheckedChange={(value) => update({ workflowsEnabled: Boolean(value) })}
+            aria-label="Workflows"
+          />
+        }
+      />
+      {enabled ? (
+        <SettingsRow
+          {...searchableSetting("workflow-skipped-runs")}
+          serverScoped
+          settingKeys={["workflowSkippedRunsKept"]}
+          description="Keep this many skipped runs per workflow. Older skipped runs are deleted. Runs that did work stay in history."
+          resetAction={
+            mixed || kept !== DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT ? (
+              <SettingResetButton
+                label="Skipped runs kept"
+                onClick={() =>
+                  update({ workflowSkippedRunsKept: DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Input
+              key={mixed ? "mixed" : kept}
+              type="number"
+              className="w-24"
+              min={0}
+              max={MAX_WORKFLOW_SKIPPED_RUNS_KEPT}
+              step={1}
+              aria-label="Skipped runs kept"
+              defaultValue={mixed ? "" : kept}
+              placeholder={mixed ? "Mixed" : undefined}
+              onBlur={(event) => {
+                const input = event.currentTarget;
+                const value = input.valueAsNumber;
+                if (!input.validity.valid || !Number.isInteger(value))
+                  input.value = mixed ? "" : String(kept);
+                else if (mixed || value !== kept) update({ workflowSkippedRunsKept: value });
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+              }}
+            />
+          }
+        />
+      ) : null}
+    </>
   );
 }

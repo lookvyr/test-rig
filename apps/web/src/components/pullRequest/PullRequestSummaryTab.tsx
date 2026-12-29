@@ -1,3 +1,5 @@
+import { workflowRunsAboutPullRequest } from "@t3tools/client-runtime/workflows";
+import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
 import { PullRequestAddToChatButton } from "./PullRequestAddToChatButton";
 import { AuthReviewWriteScope } from "@t3tools/contracts";
 import { useEnvironmentScope } from "~/state/session";
@@ -809,6 +811,7 @@ export function PullRequestSummaryTab({
             </MetaRow>
           ) : null}
         </div>
+        <WorkflowRunsAbout item={workflowRunsAboutPullRequest(reference, detail.url)} />
       </section>
 
       <Section key={`description:${detail.url}`} title="Description" keepMounted>

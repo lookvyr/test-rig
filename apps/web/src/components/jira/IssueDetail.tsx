@@ -1,3 +1,6 @@
+import { workflowRunsAboutIssue } from "@t3tools/client-runtime/workflows";
+import { IssueTrackerKind } from "@t3tools/contracts/issue";
+import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
 import type { JiraChange, JiraDetail, ScopedThreadRef } from "@t3tools/contracts";
 import {
   ArrowLeftIcon,
@@ -432,6 +435,17 @@ export function IssueDetail({
             <div className="space-y-2">
               {issue.parent && issueLink(issue.parent, "Parent")}
               {editor("title", "Title", issue.title, issue.permissions.editTitle, true)}
+              <WorkflowRunsAbout
+                item={workflowRunsAboutIssue(
+                  {
+                    projectId: binding.projectId,
+                    tracker: IssueTrackerKind.make("jira"),
+                    scope: issue.project,
+                    key: issue.key,
+                  },
+                  { url: issue.url, host: connection.account.host },
+                )}
+              />
               <div className="-ml-1 flex flex-wrap items-center gap-x-2 gap-y-1">
                 <StatusMenu issue={issue} disabled={busy || !!draft} save={save} />
                 <AssigneePicker

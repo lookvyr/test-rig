@@ -311,7 +311,12 @@
     "./textDirection": {
       "types": "./src/textDirection.ts",
       "default": "./src/textDirection.ts"
-    }
+    },
+    "./graphemes": "./src/graphemes.ts",
+    "./workflowRunLinks": "./src/workflowRunLinks.ts",
+    "./mcpResponsePayloads": "./src/mcpResponsePayloads.ts",
+    "./markdownLinks": "./src/markdownLinks.ts",
+    "./url": "./src/url.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

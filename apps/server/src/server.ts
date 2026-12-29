@@ -43,6 +43,8 @@ import * as GitHubCli from "./sourceControl/GitHubCli.ts";
 import * as TextGeneration from "./textGeneration/TextGeneration.ts";
 import { ProviderInstanceRegistryHydrationLive } from "./provider/Layers/ProviderInstanceRegistryHydration.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
+import * as WorkflowWebhook from "./workflows/webhookRoute.ts";
+import * as WorkflowMcpServer from "./mcp/WorkflowMcpServer.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
 import * as AppMcpOAuth from "./mcp/AppMcpOAuth.ts";
 import * as AppMcpProxy from "./mcp/AppMcpProxy.ts";
@@ -466,6 +468,7 @@ export const makeRoutesLayer = Layer.mergeAll(
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
       Layer.provide(authHttpApiLayer),
+      Layer.provide(WorkflowWebhook.layer),
       Layer.provide(orchestrationHttpApiLayer),
       Layer.provide(pullRequestHttpApiLayer),
       Layer.provide(projectHttpApiLayer),
@@ -479,6 +482,7 @@ export const makeRoutesLayer = Layer.mergeAll(
     websocketRpcRouteLayer,
     ServerBrowserStream.routeLayer,
   ),
+  WorkflowMcpServer.layer,
   McpHttpServer.layer.pipe(Layer.provide(McpSessionRegistry.layer)),
   AppMcpProxy.layer.pipe(Layer.provide(McpSessionRegistry.layer)),
   AppMcpAuth.callbackLayer,

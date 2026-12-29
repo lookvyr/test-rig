@@ -1,3 +1,4 @@
+import { isListedThreadLineage } from "@t3tools/contracts";
 import {
   type FilesystemBrowseEntry,
   type EnvironmentId,
@@ -278,7 +279,7 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
       (thread) =>
         thread.archivedAt === null &&
         !thread.sideOfThreadId &&
-        thread.lineage.relationshipToParent !== "subagent",
+        isListedThreadLineage(thread.lineage),
     ),
     input.sortOrder,
   );

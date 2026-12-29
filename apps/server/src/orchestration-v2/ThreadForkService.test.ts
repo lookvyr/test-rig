@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   ContextTransferId,
+  EnvironmentId,
   MessageId,
   type ModelSelection,
   type OrchestrationV2AppThread,
@@ -136,11 +137,15 @@ function makeSourceProjection(sourceRun: OrchestrationV2Run): OrchestrationV2Thr
   };
 }
 
-const planFork = (sourceRun: OrchestrationV2Run, sideChat = false) =>
+const planFork = (
+  sourceRun: OrchestrationV2Run,
+  sideChat = false,
+  sourceProjection = makeSourceProjection(sourceRun),
+) =>
   Effect.gen(function* () {
     const service = yield* ThreadForkService.ThreadForkServiceV2;
     return yield* service.plan({
-      sourceProjection: makeSourceProjection(sourceRun),
+      sourceProjection,
       sideChat,
       sourceRun,
       sourceProviderThread: undefined,
@@ -208,6 +213,29 @@ it.effect.each([false, true])("keeps source tool choices on a fork (side chat %s
     const { targetThread } = yield* planFork(makeSourceRun("completed"), sideChat);
     assert.equal(targetThread.lineage.sideChat ?? false, sideChat);
     assert.deepEqual(targetThread.toolOverrides, makeSourceThread().toolOverrides);
+  }),
+);
+
+it.effect("a user fork of a workflow agent appears in the regular thread list", () =>
+  Effect.gen(function* () {
+    const run = makeSourceRun("completed");
+    const source = makeSourceProjection(run);
+    const { targetThread } = yield* planFork(run, false, {
+      ...source,
+      thread: {
+        ...source.thread,
+        workflowRun: {
+          environmentId: EnvironmentId.make("local"),
+          runId: "run",
+          workflow: "audit",
+          step: "check",
+        },
+        lineage: { ...source.thread.lineage, workflowStep: true },
+      },
+    });
+    assert.isUndefined(targetThread.workflowRun);
+    assert.isUndefined(targetThread.lineage.workflowStep);
+    assert.equal(targetThread.lineage.parentThreadId, sourceThreadId);
   }),
 );
 

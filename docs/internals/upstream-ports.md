@@ -1,9 +1,39 @@
 # Selected upstream ports
 
+## Workflows
+
+Ported from [nightly 6978](https://github.com/pingdotgg/t3code/tree/aeb0d6df6cba49907edc7dab83446dcfb1b85174/apps/server/src/workflows)
+on top of the [prerequisites](#workflows-prerequisites). See the
+[user guide](../user/workflows.md) and the [authoring skill](../../skills/test-rig-workflows/SKILL.md).
+
+- Kept upstream's Effect engine, replay and step journals, TypeScript loader,
+  scheduling, queueing, inbox, editor, agent pane and CLI protocol. Migration
+  `059_Workflows` creates the final tables in the existing V2 database.
+  The Labs switch starts or suspends the runtime within the owning server.
+- The V2 launch adapter uses stable message IDs to recover a turn that was
+  dispatched before the step could record its thread. Only an active matching
+  step can adopt an interrupted turn. New step threads carry server-assigned
+  lineage. Continuing an ordinary thread leaves it visible. A user fork clears
+  the workflow origin. Client commands cannot claim that origin.
+- The dashboard shares the existing web and desktop environment connections.
+  Read and operation scopes cover runs. Terminal access protects source and
+  enablement. The local CLI uses short-lived, workflow-only sessions at
+  `/mcp/workflows`. The thread MCP catalog remains separate. Webhooks go
+  directly to the environment HTTP server at a secret path.
+- The forge adapter shares GitHub and Jira services with Test Rig. A trusted
+  workflow can write directly. The agent tool path still checks confirmations.
+  A built-in write records its request and outcome by run, step and position.
+  If a reply is lost, the run holds for inspection before a manual retry.
+  `humanOnly` questions reject programmatic signals and withdrawal, including
+  signals buffered before a question opens.
+- No T3 Connect, linked-machine execution, other issue trackers or Git hosts,
+  new provider harnesses, account service or telemetry. GitHub Copilot remains
+  independently opt-in. Workflow files are executable Node code with the
+  server owner's access.
+
 ## Workflows prerequisites
 
 Based on [nightly 6978](https://github.com/pingdotgg/t3code/tree/aeb0d6df6cba49907edc7dab83446dcfb1b85174).
-The workflow engine, definition loader, triggers and Labs UI belong to a later port.
 
 - Followed the [stable Effect migration](https://github.com/pingdotgg/t3code/pull/16138)
   and [4.2 upgrade](https://github.com/pingdotgg/t3code/pull/47767). Test Rig keeps

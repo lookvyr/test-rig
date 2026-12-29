@@ -1,8 +1,7 @@
 import * as Access from "../../McpToolAccess.ts";
-import { PositiveInt, type ThreadId, type ThreadIssueLink } from "@t3tools/contracts";
+import { type ThreadId, type ThreadIssueLink } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 import { OrchestratorV2 } from "../../../orchestration-v2/Orchestrator.ts";
 import { ProjectService } from "../../../project/ProjectService.ts";
 import { requireMcpCapability } from "../../McpInvocationContext.ts";
@@ -15,10 +14,8 @@ import {
 } from "../../threadAccess.ts";
 import { denied, projectGitHub, requireGitHubEnabled } from "../github/access.ts";
 import {
-  failed,
   gitHubContext,
   invalid,
-  json,
   requestApproval,
   revalidate,
   type GitHubContext,
@@ -32,19 +29,8 @@ import {
 } from "./tools.ts";
 import * as Jira from "./jira.ts";
 import { ServerSettingsService } from "../../../serverSettings.ts";
-import { fetchIssue, identity, listIssues, readIssue, targetNumber } from "./reads.ts";
-
-const changeIssue = json(
-  Schema.Struct({
-    number: PositiveInt,
-    html_url: Schema.String,
-    node_id: Schema.String,
-    state: Schema.String,
-    state_reason: Schema.NullOr(Schema.String),
-    pull_request: Schema.optional(Schema.Unknown),
-  }),
-);
-const addComment = json(Schema.Struct({ html_url: Schema.String }));
+import { listIssues, readIssue } from "./reads.ts";
+import * as GitHub from "./github.ts";
 
 const createIssue = Effect.fn("GitHubIssues.create")(function* (input: typeof CreateInput.Type) {
   const ctx = yield* gitHubContext(true, { projectId: input.projectId, repository: input.scope });
@@ -55,16 +41,7 @@ const createIssue = Effect.fn("GitHubIssues.create")(function* (input: typeof Cr
     assignees: input.assignees ?? [],
   };
   const pin = yield* requestApproval(ctx, "Create this issue on GitHub?", body);
-  const issue = yield* changeIssue(ctx.repo, "createIssue", "issues", {
-    method: "POST",
-    body,
-  }).pipe(pin);
-  const target = identity(ctx.repo, issue.number);
-  if (issue.pull_request || issue.html_url.toLowerCase() !== target.url)
-    return yield* failed(
-      "Could not verify the newly created GitHub issue. Check the repository before retrying.",
-    );
-  return { ...target, displayKey: "#" + issue.number };
+  return yield* GitHub.create(ctx.repo, body).pipe(pin);
 });
 
 const approvedIssue = Effect.fn("GitHubIssues.approvedIssue")(function* (
@@ -73,14 +50,14 @@ const approvedIssue = Effect.fn("GitHubIssues.approvedIssue")(function* (
   action: string,
   details: Readonly<Record<string, unknown>>,
 ) {
-  const before = yield* fetchIssue(ctx.repo, number);
+  const before = yield* GitHub.fetchIssue(ctx.repo, number);
   const pin = yield* requestApproval(ctx, action, {
     issue: before.url,
     title: before.title,
     currentState: before.state,
     ...details,
   });
-  const after = yield* fetchIssue(ctx.repo, number).pipe(pin);
+  const after = yield* GitHub.fetchIssue(ctx.repo, number).pipe(pin);
   if (
     before.id !== after.id ||
     before.title !== after.title ||
@@ -99,7 +76,7 @@ const comment = Effect.fn("GitHubIssues.comment")(function* (input: typeof Comme
   if (input.audience === "internal")
     return yield* invalid("GitHub does not support internal issue notes.");
   const ctx = yield* gitHubContext(true, input);
-  const number = yield* targetNumber(ctx.repo, input);
+  const number = yield* GitHub.targetNumber(ctx.repo, input);
   const body = { body: input.body };
   const { pin } = yield* approvedIssue(
     ctx,
@@ -107,51 +84,22 @@ const comment = Effect.fn("GitHubIssues.comment")(function* (input: typeof Comme
     "Post this GitHub comment to everyone with access to the issue?",
     body,
   );
-  const result = yield* addComment(ctx.repo, "commentOnIssue", `issues/${number}/comments`, {
-    method: "POST",
-    body,
-  }).pipe(pin);
-  const target = identity(ctx.repo, number);
-  if (!result.html_url.toLowerCase().startsWith(target.url + "#issuecomment-"))
-    return yield* failed(
-      "GitHub did not confirm the comment location. Check the issue before retrying.",
-    );
-  return target;
+  return yield* GitHub.comment(ctx.repo, number, body).pipe(pin);
 });
 
 const changeState = Effect.fn("GitHubIssues.setState")(function* (
   input: typeof SetStateInput.Type,
 ) {
   const ctx = yield* gitHubContext(true, input);
-  const number = yield* targetNumber(ctx.repo, input);
-  const state = input.state.trim().toLowerCase().replace(/[ -]/gu, "_");
-  const reason = state === "open" ? "reopened" : state === "closed" ? "completed" : state;
-  if (!["completed", "not_planned", "duplicate", "reopened"].includes(reason))
-    return yield* invalid("Choose Open, Completed, Not planned or Duplicate.");
-  const body = { state: reason === "reopened" ? "open" : "closed", state_reason: reason };
+  const number = yield* GitHub.targetNumber(ctx.repo, input);
+  const body = yield* GitHub.stateChange(input.state);
   const { issue, pin } = yield* approvedIssue(
     ctx,
     number,
     "Change the state of this GitHub issue?",
     body,
   );
-  const response = yield* changeIssue(ctx.repo, "setIssueState", `issues/${number}`, {
-    method: "PATCH",
-    body,
-  }).pipe(pin);
-  const target = identity(ctx.repo, number);
-  if (
-    response.pull_request ||
-    response.node_id !== issue.id ||
-    response.number !== number ||
-    response.html_url.toLowerCase() !== target.url ||
-    response.state !== body.state ||
-    (body.state === "closed" && response.state_reason !== reason)
-  )
-    return yield* failed(
-      "GitHub did not confirm the requested state. Check the issue before retrying.",
-    );
-  return target;
+  return yield* GitHub.setState(ctx.repo, issue, body).pipe(pin);
 });
 
 const listLinks = Effect.fn("GitHubIssues.listLinks")(function* (input: {
@@ -188,12 +136,12 @@ const githubLink = Effect.fn("GitHubIssues.link")(function* (
       "No GitHub repository was found. Use the saved URL to remove a local link.",
     );
   const repo = { ...loc, projectId: thread.projectId };
-  const number = yield* targetNumber(repo, input);
-  const ref = identity(repo, number);
+  const number = yield* GitHub.targetNumber(repo, input);
+  const ref = GitHub.identity(repo, number);
   const previous = links.find((item) => item.url === ref.url);
   let issue: ThreadIssueLink | undefined = previous;
   if (linked) {
-    const detail = yield* fetchIssue(repo, number);
+    const detail = yield* GitHub.fetchIssue(repo, number);
     issue = { ...ref, title: detail.title, source: "agent", displayKey: "#" + number };
   }
   return { ref, previous, issue };

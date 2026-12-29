@@ -1,3 +1,4 @@
+import { isListedThreadLineage } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { ContextMenuItem, EnvironmentId, ThreadGroup } from "@t3tools/contracts";
 import { needsThreadAttention } from "./Sidebar.logic";
@@ -19,8 +20,7 @@ export function groupable(thread: Thread, environmentId: EnvironmentId | null): 
     thread.environmentId === environmentId &&
     thread.archivedAt === null &&
     !thread.sideOfThreadId &&
-    !thread.lineage.sideChat &&
-    thread.lineage.relationshipToParent !== "subagent"
+    isListedThreadLineage(thread.lineage)
   );
 }
 

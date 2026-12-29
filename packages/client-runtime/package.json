@@ -400,7 +400,8 @@
     "./diff-count": {
       "types": "./src/diffCount.ts",
       "default": "./src/diffCount.ts"
-    }
+    },
+    "./workflows": "./src/workflows.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

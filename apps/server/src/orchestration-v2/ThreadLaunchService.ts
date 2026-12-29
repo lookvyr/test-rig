@@ -10,6 +10,7 @@ import {
   type MessageId,
   type ModelSelection,
   type OrchestrationV2Actor,
+  type OrchestrationV2WorkflowOrigin,
   type OrchestrationV2CreationSource,
   type OrchestrationV2ProviderThreadNativeMetadata,
   type OrchestrationV2ThreadProjection,
@@ -85,6 +86,7 @@ export interface ThreadLaunchInput {
   readonly threadId?: ThreadId | undefined;
   readonly reuseExistingThread?: boolean | undefined;
   readonly initialGroupId?: string | undefined;
+  readonly workflowRun?: OrchestrationV2WorkflowOrigin;
   readonly reviewPullRequest?: ThreadPullRequestKey & { readonly url: string };
   readonly projectId: ProjectId;
   readonly title: string;
@@ -1117,6 +1119,7 @@ const make = Effect.gen(function* () {
                 ...(input.initialGroupId === undefined
                   ? {}
                   : { initialGroupId: input.initialGroupId }),
+                ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
                 ...(input.reviewPullRequest === undefined
                   ? {}
                   : { reviewPullRequest: input.reviewPullRequest }),

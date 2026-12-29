@@ -125,6 +125,7 @@ export function makeReplayServerConfig(
       settingsPath: path.join(stateDir, "settings.json"),
       providerStatusCacheDir,
       worktreesDir,
+      workflowsDir: path.join(baseDir, "workflows"),
       worktreeCheckoutCacheDir: path.join(providerStatusCacheDir, "worktree-checkouts"),
       attachmentsDir,
       browserArtifactsDir: path.join(stateDir, "browser-artifacts"),
@@ -494,7 +495,13 @@ export function makeOrchestratorV2ReplayLayerWithRegistry<Error>(
         ).pipe(
           Layer.provide(ProviderRuntimeRecoveryService.layer),
           Layer.provide(
-            Layer.mergeAll(storesLayer, eventSinkProvided, IdAllocator.layer, serverSettingsLayer),
+            Layer.mergeAll(
+              databaseLayer,
+              storesLayer,
+              eventSinkProvided,
+              IdAllocator.layer,
+              serverSettingsLayer,
+            ),
           ),
         )
       : Layer.empty;

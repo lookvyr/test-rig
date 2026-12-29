@@ -172,6 +172,7 @@ export const make = Effect.gen(function* () {
         ${projectIds === null ? sql`` : sql`AND threads.project_id IN (SELECT value FROM json_each(${projectIds}))`}
         AND json_extract(threads.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
         AND json_extract(threads.payload_json, '$.lineage.sideChat') IS NOT 1
+        AND json_extract(threads.payload_json, '$.lineage.workflowStep') IS NOT 1
         AND json_extract(threads.payload_json, '$.sideOfThreadId') IS NULL
         AND (${before} IS NULL OR (json_extract(threads.payload_json, '$.settledOverride') = 'settled'
           AND json_extract(threads.payload_json, '$.settledAt') < ${before}))
@@ -209,6 +210,7 @@ export const make = Effect.gen(function* () {
         AND item.thread_id NOT IN (SELECT value FROM json_each(${excludedThreadIds}))
         AND json_extract(threads.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
         AND json_extract(threads.payload_json, '$.lineage.sideChat') IS NOT 1
+        AND json_extract(threads.payload_json, '$.lineage.workflowStep') IS NOT 1
         AND json_extract(threads.payload_json, '$.sideOfThreadId') IS NULL
       ORDER BY item.updated_at DESC, item.turn_item_id
       LIMIT ${SENT_MESSAGE_LIMIT}
@@ -237,6 +239,7 @@ export const make = Effect.gen(function* () {
         AND (${projectIds} IS NULL OR threads.project_id IN (SELECT value FROM json_each(${projectIds})))
         AND json_extract(threads.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
         AND json_extract(threads.payload_json, '$.lineage.sideChat') IS NOT 1
+        AND json_extract(threads.payload_json, '$.lineage.workflowStep') IS NOT 1
         AND json_extract(threads.payload_json, '$.sideOfThreadId') IS NULL
         AND ${indexedMessageCondition(sql)}
         AND NOT EXISTS (SELECT 1 FROM json_each(${substrings}) AS token

@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
 import { expect, it } from "vite-plus/test";
 
 import * as EffectWorker from "./EffectWorker.ts";
@@ -16,6 +17,10 @@ import * as IdAllocator from "./IdAllocator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+
+const recoveryLayer = ProviderRuntimeRecovery.layer.pipe(
+  Layer.provide(NodeSqliteClient.layerMemory()),
+);
 
 it("uses the thread provider for stale background work without provider threads", async () => {
   const threadId = ThreadId.make("thread_recovery_background_no_provider_threads");
@@ -46,7 +51,7 @@ it("uses the thread provider for stale background work without provider threads"
       },
     ],
   } as unknown as OrchestrationV2ThreadProjection;
-  const layer = ProviderRuntimeRecovery.layer.pipe(
+  const layer = recoveryLayer.pipe(
     Layer.provide(ServerSettings.layerTest()),
     Layer.provide(
       Layer.mergeAll(

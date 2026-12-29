@@ -7009,6 +7009,84 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
       }).pipe(Effect.provide(Layer.fresh(TestLayer))),
   );
 
+  it.effect.each(["active", "continued", "cancelled", "disabled", "unowned", "completed"] as const)(
+    "adopts a workflow turn before restart resend only when its step is still live (%s)",
+    (state) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const sql = yield* SqlClient.SqlClient;
+        yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+          continueThreadsAfterServerUpdate: true,
+          workflowsEnabled: state !== "disabled",
+        });
+        const threadId = ThreadId.make(`workflow-restart-${state}`);
+        const messageId = MessageId.make(`workflow-prompt-${state}`);
+        const origin = {
+          environmentId: EnvironmentId.make("local"),
+          runId: "run",
+          workflow: "check",
+          step: "inspect",
+        };
+        const original = state === "continued" || state === "unowned";
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: original ? "user" : "system",
+          creationSource: original ? "web" : "server",
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId: ProjectId.make("project"),
+          title: "Check workspace",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+          ...(original ? {} : { workflowRun: origin }),
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "system",
+          creationSource: "server",
+          commandId: CommandId.make(messageId),
+          threadId,
+          messageId,
+          text: "Check the project",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+        });
+        const before = yield* orchestrator.getThreadProjection(threadId);
+        const run = before.runs[0]!;
+        const shell = yield* orchestrator.getThreadShell(threadId);
+        assert.deepEqual(shell?.workflowRun, original ? undefined : origin);
+        assert.equal(shell?.lineage.workflowStep, original ? undefined : true);
+        const at = DateTime.formatIso(yield* DateTime.now);
+        if (state !== "unowned") {
+          yield* sql`INSERT INTO workflow_runs
+          (run_id,workflow,version,engine_tag,idempotency_key,title,status,started_at,updated_at,ended_at)
+          VALUES ('run','check',1,'check@1','same','Check',${state === "cancelled" ? "cancelled" : "running"},${at},${at},${state === "cancelled" ? at : null})`;
+          yield* sql`INSERT INTO workflow_steps(run_id,name,kind,status,started_at,message_id)
+          VALUES ('run','inspect','agent',${state === "completed" ? "completed" : "running"},${at},${messageId})`;
+        }
+        const shouldResend = state === "active" || state === "continued";
+        yield* recovery.reconcile("startup");
+        const [adopted] = yield* sql<{ thread_id: string | null; turn_id: string | null }>`
+        SELECT thread_id, turn_id FROM workflow_steps WHERE message_id = ${messageId}
+      `;
+        assert.equal(adopted?.thread_id ?? null, shouldResend ? threadId : null);
+        assert.equal(adopted?.turn_id ?? null, shouldResend ? run.id : null);
+        const starts = yield* outbox.listByCommandId(
+          CommandId.make(`command:restart-resend:${run.id}`),
+        );
+        assert.equal(starts.filter((e) => e.status === "pending").length, shouldResend ? 1 : 0);
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(after.messages, 1);
+        assert.lengthOf(after.runs, 1);
+      }).pipe(Effect.provide(Layer.fresh(Layer.merge(TestLayer, SqlitePersistenceMemory)))),
+  );
+
   it.effect.each(["startup", "shutdown"] as const)(
     "sends a delegated task's prompt again after a %s cut it before the provider accepted it",
     (trigger) =>

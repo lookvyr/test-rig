@@ -2,6 +2,8 @@ import {
   AuthAccessTokenType,
   AuthAccessWriteScope,
   AuthAdministrativeScopes,
+  AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
   AuthStandardClientScopes,
   type AuthAccessTokenResult,
   type AuthBrowserSessionResult,
@@ -36,6 +38,13 @@ import { layerCliConfig } from "../persistence/Layers/V2Sqlite.ts";
 export const DEFAULT_SESSION_SUBJECT = "cli-issued-session";
 export const INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT = "administrative-bootstrap";
 
+// Workflow clients have no HTTP API or WebSocket authority. A label cannot grant access.
+const WORKFLOW_MCP_SUBJECT = "test-rig:workflow-client";
+export interface WorkflowClient {
+  readonly label: string;
+  readonly access: "read" | "operate";
+}
+
 export interface IssuedPairingLink {
   readonly id: string;
   readonly credential: string;
@@ -55,6 +64,11 @@ export interface IssuedBearerSession {
   readonly client: AuthClientMetadata;
   readonly expiresAt: DateTime.Utc;
 }
+
+export const clientSessionLabel = (client: AuthClientMetadata | undefined): string =>
+  client?.label ??
+  ([client?.browser, client?.os].filter((part) => part !== undefined).join(" on ") ||
+    "Test Rig client");
 
 export interface AuthenticatedSession {
   readonly sessionId: AuthSessionId;
@@ -330,6 +344,12 @@ export class EnvironmentAuth extends Context.Service<
       readonly excludeSubjects?: ReadonlyArray<string>;
     }) => Effect.Effect<ReadonlyArray<AuthPairingLink>, ServerAuthInternalError>;
     readonly revokePairingLink: (id: string) => Effect.Effect<boolean, ServerAuthInternalError>;
+    readonly issueWorkflowSession: (
+      input: WorkflowClient & { readonly ttl?: Duration.Duration },
+    ) => Effect.Effect<IssuedBearerSession, ServerAuthInternalError>;
+    readonly authenticateWorkflowClient: (
+      request: HttpServerRequest.HttpServerRequest,
+    ) => Effect.Effect<WorkflowClient, ServerAuthCredentialError | ServerAuthInternalError>;
     readonly issueSession: (input?: {
       readonly ttl?: Duration.Duration;
       readonly subject?: string;
@@ -426,6 +446,13 @@ function parseBearerToken(request: HttpServerRequest.HttpServerRequest): string 
 function acceptSupportedSession(
   session: SessionStore.VerifiedSession,
 ): Effect.Effect<AuthenticatedSession, ServerAuthInvalidCredentialError> {
+  if (session.subject === WORKFLOW_MCP_SUBJECT) {
+    return Effect.fail(
+      new ServerAuthInvalidCredentialError({
+        diagnostic: "Use the Workflows MCP endpoint for this session.",
+      }),
+    );
+  }
   if (session.method === "dpop-access-token" || session.proofKeyThumbprint !== undefined) {
     return Effect.fail(
       new ServerAuthInvalidCredentialError({
@@ -486,6 +513,7 @@ export const make = Effect.gen(function* () {
         (session) =>
           ({
             authenticated: true,
+            sessionId: session.sessionId,
             auth: descriptor,
             scopes: session.scopes,
             sessionMethod: session.method,
@@ -773,6 +801,38 @@ export const make = Effect.gen(function* () {
       Effect.withSpan("EnvironmentAuth.issueWebSocketTicket"),
     );
 
+  const authenticateWorkflowClient: EnvironmentAuth["Service"]["authenticateWorkflowClient"] = (
+    request,
+  ) => {
+    const token = parseBearerToken(request);
+    if (!token) return Effect.fail(new ServerAuthMissingCredentialError({}));
+    return sessions.verify(token).pipe(
+      mapSessionVerificationErrors,
+      Effect.flatMap(
+        Effect.fnUntraced(function* (session) {
+          if (
+            session.subject !== WORKFLOW_MCP_SUBJECT ||
+            session.method !== "bearer-access-token" ||
+            session.client.deviceType !== "bot" ||
+            !session.scopes.includes(AuthOrchestrationReadScope) ||
+            session.scopes.some(
+              (scope) =>
+                scope !== AuthOrchestrationReadScope && scope !== AuthOrchestrationOperateScope,
+            )
+          ) {
+            return yield* new ServerAuthInvalidCredentialError({
+              diagnostic: "A Workflows client session is required.",
+            });
+          }
+          return {
+            label: session.client.label ?? "Workflows client",
+            access: session.scopes.includes(AuthOrchestrationOperateScope) ? "operate" : "read",
+          } satisfies WorkflowClient;
+        }),
+      ),
+    );
+  };
+
   const authenticateHttpRequest: EnvironmentAuth["Service"]["authenticateHttpRequest"] = (
     request,
   ) =>
@@ -804,6 +864,17 @@ export const make = Effect.gen(function* () {
     issueStartupPairingCredential,
     listPairingLinks,
     revokePairingLink,
+    authenticateWorkflowClient,
+    issueWorkflowSession: ({ label, access, ttl }) =>
+      issueSession({
+        label,
+        subject: WORKFLOW_MCP_SUBJECT,
+        ttl: ttl ?? Duration.minutes(5),
+        scopes:
+          access === "operate"
+            ? [AuthOrchestrationReadScope, AuthOrchestrationOperateScope]
+            : [AuthOrchestrationReadScope],
+      }),
     issueSession,
     listSessions,
     revokeSession,

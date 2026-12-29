@@ -4,6 +4,9 @@ import * as StorageCleanup from "./storageCleanup.ts";
 import { resolveDoctorCommand } from "./cli/invocation.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
+import { WorkflowRequestError } from "@t3tools/contracts/workflow";
+import * as Workflows from "./workflows/Workflows.ts";
+import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as SkillLibrary from "./skills/SkillLibrary.ts";
 import * as ToolsProjectScopes from "./skills/ToolsProjectScopes.ts";
@@ -348,6 +351,11 @@ const makeWsRpcLayer = (
       const config = yield* ServerConfig.ServerConfig;
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
       const secretRequests = yield* SecretRequests.SecretRequests;
+      const workflows = yield* Workflows.Workflows;
+      const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      // The service's messages are built from its own attributes, so they are safe to send.
+      const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
+        new WorkflowRequestError({ message: error.message });
       const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
       const skillLibrary = yield* SkillLibrary.SkillLibraryService;
       const toolsProjectScopes = yield* ToolsProjectScopes.ToolsProjectScopesService;
@@ -787,6 +795,83 @@ const makeWsRpcLayer = (
             WS_METHODS.mcpRuntimeAuthenticate,
             ProviderMcpRuntime.authenticateMcpServer(input),
           ),
+        [WS_METHODS.workflowsSubscribe]: (input) =>
+          observeRpcStream(
+            WS_METHODS.workflowsSubscribe,
+            input.changes === true ? workflows.watch : Workflows.wholeLists(workflows.watch),
+            { "rpc.aggregate": "workflows" },
+          ),
+        [WS_METHODS.workflowsCounts]: (_input) =>
+          observeRpcStream(WS_METHODS.workflowsCounts, workflows.counts, {
+            "rpc.aggregate": "workflows",
+          }),
+        [WS_METHODS.workflowsGet]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.workflowsGet,
+            workflows.get(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
+            { "rpc.aggregate": "workflows" },
+          ),
+        [WS_METHODS.workflowsAbout]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.workflowsAbout,
+            workflows.about(input).pipe(Effect.mapError(toWorkflowRequestError)),
+            { "rpc.aggregate": "workflows" },
+          ),
+        [WS_METHODS.workflowsAnswer]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.workflowsAnswer,
+            workflows
+              .answer(
+                input.runId,
+                input.name,
+                {
+                  choice: input.choice,
+                  ...(input.reason === undefined ? {} : { reason: input.reason }),
+                },
+                serverAuth.listClientSessions(currentSessionId).pipe(
+                  Effect.map((sessions) =>
+                    EnvironmentAuth.clientSessionLabel(
+                      sessions.find((session) => session.current)?.client,
+                    ),
+                  ),
+                  Effect.orElseSucceed(() => EnvironmentAuth.clientSessionLabel(undefined)),
+                  // The label names it to others; the session tells its own client the answer is its own.
+                  Effect.map((label) => ({ label, sessionId: currentSessionId })),
+                ),
+              )
+              .pipe(Effect.mapError(toWorkflowRequestError)),
+            { "rpc.aggregate": "workflows" },
+          ),
+        [WS_METHODS.workflowsResume]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.workflowsResume,
+            workflows.resume(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
+            { "rpc.aggregate": "workflows" },
+          ),
+        [WS_METHODS.workflowsCancel]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.workflowsCancel,
+            workflows
+              .cancel(input.runId, input.reason)
+              .pipe(Effect.mapError(toWorkflowRequestError)),
+            { "rpc.aggregate": "workflows" },
+          ),
+        [WS_METHODS.workflowsGetDefinition]: (_input) =>
+          observeRpcEffect(WS_METHODS.workflowsGetDefinition, workflowDefinitions.read, {
+            "rpc.aggregate": "workflows",
+          }),
+        [WS_METHODS.workflowsSaveDefinition]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.workflowsSaveDefinition,
+            workflowDefinitions.save(input.name, input.source),
+            { "rpc.aggregate": "workflows" },
+          ),
+        [WS_METHODS.workflowsDeleteDefinition]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.workflowsDeleteDefinition,
+            workflowDefinitions.remove(input.name),
+            { "rpc.aggregate": "workflows" },
+          ),
         [WS_METHODS.scheduledTasksList]: (_input) =>
           observeRpcEffect(WS_METHODS.scheduledTasksList, scheduledTasks.list(), {
             "rpc.aggregate": "scheduledTasks",
@@ -901,9 +986,10 @@ const makeWsRpcLayer = (
         [WS_METHODS.serverUpdateSettings]: ({ patch }) =>
           observeRpcEffect(
             WS_METHODS.serverUpdateSettings,
-            serverSettings
-              .updateSettings(patch)
-              .pipe(Effect.map(ServerSettings.redactServerSettingsForClient)),
+            (patch.workflowsEnabled === true
+              ? authorizeEffect(AuthTerminalOperateScope, serverSettings.updateSettings(patch))
+              : serverSettings.updateSettings(patch)
+            ).pipe(Effect.map(ServerSettings.redactServerSettingsForClient)),
             {
               "rpc.aggregate": "server",
             },

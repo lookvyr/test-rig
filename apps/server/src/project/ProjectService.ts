@@ -146,11 +146,12 @@ export class ProjectService extends Context.Service<
     ) => Effect.Effect<Option.Option<Project>, ProjectOperationError>;
     readonly snapshot: Effect.Effect<ProjectSnapshot, ProjectOperationError>;
     /**
-     * An active project's shell with its immediately available repository
-     * identity; missing identity resolves in the background.
+     * Shell reads return immediately by default. A caller routing a request by repository
+     * can wait for a cold lookup instead of treating a pending identity as a missing remote.
      */
     readonly getShell: (
       projectId: ProjectId,
+      options?: { readonly waitForRepository?: boolean },
     ) => Effect.Effect<Option.Option<OrchestrationProjectShell>, ProjectOperationError>;
     /** Active project shells, enriched like `getShell`, in creation order. */
     readonly listShells: (options?: {
@@ -659,16 +660,23 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  const enrichShell = (shell: OrchestrationProjectShell) =>
-    projectEnrichment.getAvailable(shell.workspaceRoot).pipe(
-      Effect.map((enrichment) => ({
-        ...shell,
-        repositoryIdentity: enrichment.repositoryIdentity,
-      })),
-    );
+  const enrichShell = Effect.fn("ProjectService.enrichShell")(function* (
+    shell: OrchestrationProjectShell,
+    options?: { readonly waitForRepository?: boolean },
+  ) {
+    const enrichment = yield* projectEnrichment.getAvailable(shell.workspaceRoot, options);
+    if (options?.waitForRepository && !enrichment.repositoryIdentityResolved) {
+      return yield* new ProjectOperationError({
+        operation: "read-project",
+        projectId: shell.id,
+        cause: "The project's repository identity could not be resolved.",
+      });
+    }
+    return { ...shell, repositoryIdentity: enrichment.repositoryIdentity };
+  });
 
   const getShell: ProjectService["Service"]["getShell"] = Effect.fn("ProjectService.getShell")(
-    function* (projectId) {
+    function* (projectId, options) {
       const shell = yield* projects
         .getShell(projectId)
         .pipe(
@@ -676,7 +684,7 @@ export const make = Effect.gen(function* () {
             (cause) => new ProjectOperationError({ operation: "read-project", projectId, cause }),
           ),
         );
-      return Option.isNone(shell) ? shell : Option.some(yield* enrichShell(shell.value));
+      return Option.isNone(shell) ? shell : Option.some(yield* enrichShell(shell.value, options));
     },
   );
 
@@ -690,7 +698,7 @@ export const make = Effect.gen(function* () {
           (cause) => new ProjectOperationError({ operation: "list-projects", cause }),
         ),
       );
-    return yield* Effect.forEach(shells, enrichShell, { concurrency: 16 });
+    return yield* Effect.forEach(shells, (shell) => enrichShell(shell), { concurrency: 16 });
   });
 
   const snapshot = Effect.gen(function* () {

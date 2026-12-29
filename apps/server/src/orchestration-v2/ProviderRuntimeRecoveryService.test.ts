@@ -16,6 +16,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
 import * as Ref from "effect/Ref";
 
 import * as EffectWorker from "./EffectWorker.ts";
@@ -26,10 +27,14 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
+const recoveryLayer = ProviderRuntimeRecovery.layer.pipe(
+  Layer.provide(NodeSqliteClient.layerMemory()),
+);
+
 it.effect("leaves durable effects for the worker after runtime reconciliation", () =>
   Effect.gen(function* () {
     const runs = yield* Ref.make(0);
-    const layer = ProviderRuntimeRecovery.layer.pipe(
+    const layer = recoveryLayer.pipe(
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(
         Layer.mergeAll(
@@ -70,7 +75,7 @@ it.effect("reads recovery projections only for threads that need runtime recover
   );
   const recoveryThreadId = ThreadId.make("thread_recovery_candidate");
   const projectionReads = vi.fn<(threadId: ThreadId) => void>();
-  const layer = ProviderRuntimeRecovery.layer.pipe(
+  const layer = recoveryLayer.pipe(
     Layer.provide(ServerSettings.layerTest()),
     Layer.provide(
       Layer.mergeAll(
@@ -148,7 +153,7 @@ it.effect("expires orphaned runtime requests before command readiness", () => {
     runs: [],
     nodes: [],
   } as unknown as OrchestrationV2ThreadProjection;
-  const layer = ProviderRuntimeRecovery.layer.pipe(
+  const layer = recoveryLayer.pipe(
     Layer.provide(ServerSettings.layerTest()),
     Layer.provide(
       Layer.mergeAll(
@@ -200,7 +205,7 @@ it.effect("preserves async questions across startup and shutdown", () => {
     turnItems: [],
   } as unknown as OrchestrationV2ThreadProjection;
   const commitCommand = vi.fn(() => Effect.die("an async question needs no process-loss write"));
-  const layer = ProviderRuntimeRecovery.layer.pipe(
+  const layer = recoveryLayer.pipe(
     Layer.provide(ServerSettings.layerTest()),
     Layer.provide(
       Layer.mergeAll(
@@ -248,7 +253,7 @@ it.effect("uses the same reconciliation path to cancel runtime requests during s
     runs: [],
     nodes: [],
   } as unknown as OrchestrationV2ThreadProjection;
-  const layer = ProviderRuntimeRecovery.layer.pipe(
+  const layer = recoveryLayer.pipe(
     Layer.provide(ServerSettings.layerTest()),
     Layer.provide(
       Layer.mergeAll(
@@ -331,7 +336,7 @@ it.effect(
         },
       ],
     } as unknown as OrchestrationV2ThreadProjection;
-    const layer = ProviderRuntimeRecovery.layer.pipe(
+    const layer = recoveryLayer.pipe(
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(
         Layer.mergeAll(
@@ -477,7 +482,7 @@ it.effect(
         },
       ],
     } as unknown as OrchestrationV2ThreadProjection;
-    const layer = ProviderRuntimeRecovery.layer.pipe(
+    const layer = recoveryLayer.pipe(
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(
         Layer.mergeAll(
@@ -543,7 +548,7 @@ it.effect("cancels a stale waiting run when no checkpoint capture can finish it"
     messages: [],
     turnItems: [],
   } as unknown as OrchestrationV2ThreadProjection;
-  const layer = ProviderRuntimeRecovery.layer.pipe(
+  const layer = recoveryLayer.pipe(
     Layer.provide(ServerSettings.layerTest()),
     Layer.provide(
       Layer.mergeAll(
@@ -618,7 +623,7 @@ it.effect("holds accepted queued work without cancelling its execution state aft
     messages: [],
     turnItems: [],
   } as unknown as OrchestrationV2ThreadProjection;
-  const layer = ProviderRuntimeRecovery.layer.pipe(
+  const layer = recoveryLayer.pipe(
     Layer.provide(ServerSettings.layerTest()),
     Layer.provide(
       Layer.mergeAll(
@@ -729,7 +734,7 @@ it.effect(
         },
       ],
     } as unknown as OrchestrationV2ThreadProjection;
-    const layer = ProviderRuntimeRecovery.layer.pipe(
+    const layer = recoveryLayer.pipe(
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(
         Layer.mergeAll(
@@ -837,7 +842,7 @@ it.effect("cancels workflow members and child roots without run ids after restar
     subagents: [],
   } as unknown as OrchestrationV2ThreadProjection;
   const committed: Array<Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0]> = [];
-  const layer = ProviderRuntimeRecovery.layer.pipe(
+  const layer = recoveryLayer.pipe(
     Layer.provide(ServerSettings.layerTest()),
     Layer.provide(
       Layer.mergeAll(
@@ -1006,7 +1011,7 @@ it.effect(
         },
       ],
     } as unknown as OrchestrationV2ThreadProjection;
-    const layer = ProviderRuntimeRecovery.layer.pipe(
+    const layer = recoveryLayer.pipe(
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(
         Layer.mergeAll(
@@ -1163,7 +1168,7 @@ it.effect(
         },
       ],
     } as unknown as OrchestrationV2ThreadProjection;
-    const layer = ProviderRuntimeRecovery.layer.pipe(
+    const layer = recoveryLayer.pipe(
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(
         Layer.mergeAll(
@@ -1293,7 +1298,7 @@ it.effect(
         },
       ],
     } as unknown as OrchestrationV2ThreadProjection;
-    const layer = ProviderRuntimeRecovery.layer.pipe(
+    const layer = recoveryLayer.pipe(
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(
         Layer.mergeAll(
@@ -1454,7 +1459,7 @@ it.effect("leaves delegated tasks to their own child threads after process loss"
       subagentItem(nativeSubagentId, settledRunId, "provider_native"),
     ],
   } as unknown as OrchestrationV2ThreadProjection;
-  const layer = ProviderRuntimeRecovery.layer.pipe(
+  const layer = recoveryLayer.pipe(
     Layer.provide(ServerSettings.layerTest()),
     Layer.provide(
       Layer.mergeAll(

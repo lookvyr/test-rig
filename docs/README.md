@@ -7,6 +7,7 @@
 - [Coordinating threads](./user/coordinating-threads.md)
 - [Manage local threads from the terminal](./user/thread-cli.md)
 - [Scheduled tasks](./user/scheduled-tasks.md)
+- [Workflows](./user/workflows.md)
 - [Keyboard shortcuts](./user/keybindings.md)
 - [Remote access](./user/remote-access.md)
 - [Source control integrations](./user/source-control.md)

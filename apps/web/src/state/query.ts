@@ -11,6 +11,7 @@ const EMPTY_ASYNC_RESULT_ATOM = Atom.make(AsyncResult.initial<never, never>(fals
 export interface EnvironmentQueryView<A> {
   readonly data: A | null;
   readonly error: string | null;
+  readonly failure?: unknown;
   readonly isPending: boolean;
   readonly refresh: () => void;
 }
@@ -53,6 +54,7 @@ function environmentQueryView<A, E>(
 ): EnvironmentQueryView<A> & { readonly hasValue: boolean } {
   return {
     data: Option.getOrNull(AsyncResult.value(result)),
+    failure: result._tag === "Failure" ? Cause.squash(result.cause) : undefined,
     hasValue: enabled && Option.isSome(AsyncResult.value(result)),
     error:
       result._tag === "Failure"

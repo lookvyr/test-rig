@@ -168,6 +168,36 @@ it.effect("keeps repository workers available when every favicon worker is hung"
   }),
 );
 
+it.effect("the first tracker request waits for the repository but not for a favicon", () =>
+  Effect.gen(function* () {
+    let resolutions = 0;
+    const metadata = Layer.merge(
+      Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
+        resolve: (root) =>
+          Effect.sync(() => {
+            resolutions++;
+            return root === "/no-remote" ? null : identity(root);
+          }),
+      }),
+      Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
+        resolvePath: () => Effect.never,
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ProjectEnrichment.ProjectEnrichmentService;
+      const resolve = (root: string) => service.getAvailable(root, { waitForRepository: true });
+      const [a, b] = yield* Effect.all([resolve("/repo"), resolve("/repo")], { concurrency: 2 });
+      assert.deepEqual(a, b);
+      assert.isTrue(a.repositoryIdentityResolved);
+      assert.equal(a.repositoryIdentity?.canonicalKey, "example.test/v1/repo");
+      assert.equal(resolutions, 1);
+      const local = yield* resolve("/no-remote");
+      assert.isTrue(local.repositoryIdentityResolved);
+      assert.isNull(local.repositoryIdentity);
+    }).pipe(Effect.provide(makeLayer(metadata)));
+  }),
+);
+
 it.effect("getAvailable returns immediately while repository identity is still unresolved", () =>
   Effect.gen(function* () {
     const repositoryStarted = yield* Deferred.make<void>();

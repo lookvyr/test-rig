@@ -5,6 +5,7 @@ import {
   type ProviderInstanceId,
   type ThreadId,
 } from "@t3tools/contracts";
+import type { WorkflowClient } from "../auth/EnvironmentAuth.ts";
 import * as Context from "effect/Context";
 import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
@@ -32,6 +33,11 @@ export interface McpInvocationScope {
   readonly githubEnabled?: boolean;
   readonly jiraAccess?: "links" | "full" | undefined;
 }
+
+/** Deliberately disjoint from provider sessions. No workflow client can act as a thread. */
+export class WorkflowClientContext extends Context.Service<WorkflowClientContext, WorkflowClient>()(
+  "t3/mcp/McpInvocationContext/WorkflowClientContext",
+) {}
 
 export class McpInvocationContext extends Context.Service<
   McpInvocationContext,

@@ -1,6 +1,7 @@
 "use client";
 
 import { NewProjectForm } from "./NewProjectForm";
+import { useWorkflowEnvironmentIds } from "./workflows/useWorkflowEnvironmentIds";
 
 import { useScratchProject } from "../hooks/useScratchProject";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
@@ -53,6 +54,7 @@ import {
   FolderIcon,
   FolderPlusIcon,
   MessageSquareDashedIcon,
+  WorkflowIcon,
   GitPullRequestIcon,
   LinkIcon,
   MessageSquareIcon,
@@ -649,10 +651,15 @@ function OpenCommandPaletteDialog(props: {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const { activeDraftThread, activeThread, defaultProjectRef, handleNewThread } =
     useHandleNewThread();
+  const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
   const jiraEnabled = useJiraEnabled();
   const projects = useProjects();
   const projectOrder = useUiStateStore((store) => store.projectOrder);
-  const threads = useThreadShells();
+  const shells = useThreadShells();
+  const threads = useMemo(
+    () => shells.filter((thread) => thread.lineage.workflowStep !== true),
+    [shells],
+  );
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const { theme, themeHalves, resolvedTheme } = useTheme();
   const providers = useAtomValue(primaryServerProvidersAtom);
@@ -1686,6 +1693,19 @@ function OpenCommandPaletteDialog(props: {
       });
     },
   });
+
+  if (workflowsReachable) {
+    actionItems.push({
+      kind: "action",
+      value: "action:workflows",
+      searchTerms: ["workflows", "workflow", "runs", "automation", "definitions", "schedule"],
+      title: "Open workflows",
+      icon: <WorkflowIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/workflows" });
+      },
+    });
+  }
 
   if (jiraEnabled)
     actionItems.push({

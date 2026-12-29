@@ -57,6 +57,9 @@ import { layer as threadLifecycleServiceLayer } from "./ThreadLifecycleService.t
 import { layer as threadForkServiceLayer } from "./ThreadForkService.ts";
 import { layer as turnItemPositionStoreLayer } from "./TurnItemPositionStore.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as JiraService from "../jira/JiraService.ts";
+import * as WorkflowForgeLive from "../workflows/WorkflowForgeLive.ts";
+import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
 import { layer as scheduledTaskServiceLayer } from "../scheduledTasks/ScheduledTaskService.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -284,6 +287,18 @@ const threadLifecycleProvided = threadLifecycleServiceLayer.pipe(
   Layer.provide(threadManagementProvided),
 );
 const secretRequestsProvided = SecretRequests.layer.pipe(Layer.provide(threadManagementProvided));
+const workflowsProvided = WorkflowRuntime.layer.pipe(
+  Layer.provide(WorkflowForgeLive.layer),
+  Layer.provide(JiraService.layer),
+  Layer.provide(
+    Layer.mergeAll(
+      threadLaunchProvided,
+      threadManagementProvided,
+      orchestratorProvided,
+      ProjectServiceLayerLive,
+    ),
+  ),
+);
 const scheduledTaskProvided = scheduledTaskServiceLayer.pipe(
   Layer.provide(
     Layer.mergeAll(threadLaunchProvided, threadManagementProvided, ProcessRunner.layer),
@@ -350,6 +365,7 @@ export const OrchestrationV2ProductionLayerLive = Layer.mergeAll(
   threadLaunchProvided,
   threadLifecycleProvided,
   scheduledTaskProvided,
+  workflowsProvided,
   secretRequestsProvided,
   UsageLimitRecoveryWorker.workerLive.pipe(
     Layer.provide(Layer.mergeAll(projectionStoreLayer, threadManagementProvided)),

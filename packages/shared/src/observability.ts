@@ -3,13 +3,14 @@ import * as SchemaIssue from "effect/SchemaIssue";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
-import type * as Exit from "effect/Exit";
-import * as ExitRuntime from "effect/Exit";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
+import * as References from "effect/References";
 import * as Tracer from "effect/Tracer";
 import { OtlpResource, OtlpTracer } from "effect/observability";
 
 import { RotatingFileSink } from "./logging.ts";
+import { keepRoutineSample, ROUTINE_ATTRIBUTE, SLOW_ROUTINE_SPAN_NANOS } from "./routineSpan.ts";
 
 const FLUSH_BUFFER_THRESHOLD = 256;
 const textEncoder = new TextEncoder();
@@ -236,7 +237,7 @@ export function compactTraceAttributes(
 }
 
 function formatTraceExit(exit: Exit.Exit<unknown, unknown>): EffectTraceRecord["exit"] {
-  if (ExitRuntime.isSuccess(exit)) {
+  if (Exit.isSuccess(exit)) {
     return { _tag: "Success" };
   }
   if (Cause.hasInterruptsOnly(exit.cause)) {
@@ -433,6 +434,15 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
   } satisfies TraceSink;
 });
 
+export { routineSpan } from "./routineSpan.ts";
+
+/** Runs real work that a routine context (such as the workflow engine) calls without the routine marker. */
+export const withoutRoutineSpans = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.updateService(effect, References.TracerSpanAnnotations, (annotations) => {
+    const { [ROUTINE_ATTRIBUTE]: _, ...rest } = annotations;
+    return rest;
+  });
+
 class LocalFileSpan implements Tracer.Span {
   readonly _tag = "Span";
   readonly name: string;
@@ -482,9 +492,20 @@ class LocalFileSpan implements Tracer.Span {
     };
     this.delegate.end(endTime, exit);
 
-    if (this.sampled) {
+    if (this.sampled && !this.isDroppableRoutine(endTime, exit)) {
       this.push(spanToTraceRecord(this));
     }
+  }
+
+  // Keyed per span: background fibers share the boot trace, and recurring ticks reuse one parent span.
+  private isDroppableRoutine(endTime: bigint, exit: Exit.Exit<unknown, unknown>): boolean {
+    return (
+      this.attributes.get(ROUTINE_ATTRIBUTE) === true &&
+      Exit.isSuccess(exit) &&
+      this.events.length === 0 &&
+      endTime - this.status.startTime < SLOW_ROUTINE_SPAN_NANOS &&
+      !keepRoutineSample(this.spanId)
+    );
   }
 
   attribute(key: string, value: unknown): void {

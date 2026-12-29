@@ -1,4 +1,4 @@
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import type { JiraIssue, JiraListResult } from "@t3tools/contracts";
 import {
   ArrowDownWideNarrowIcon,
@@ -388,7 +388,10 @@ export function IssuesPage() {
     [connections, environments],
   );
   const [filters, setFilters] = useState<IssueFilters>(defaults);
-  const [history, setHistory] = useState<readonly NonNullable<Selection>[]>([]);
+  const target = useSearch({ from: "/_chat/issues" });
+  const [history, setHistory] = useState<readonly NonNullable<Selection>[]>(() =>
+    target.source && target.issue ? [{ id: target.source, key: target.issue }] : [],
+  );
   const selection = history.at(-1) ?? null;
   const select = (item: Selection) => setHistory(item ? [item] : []);
   const [creating, setCreating] = useState(false);

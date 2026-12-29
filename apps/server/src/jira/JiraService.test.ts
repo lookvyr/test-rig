@@ -19,6 +19,8 @@ import { caller, dependencies, projectId, type Options } from "../mcp/toolkits/g
 import { IssuesHandlersLive } from "../mcp/toolkits/issues/handlers.ts";
 import { IssuesToolkit } from "../mcp/toolkits/issues/tools.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import { WorkflowForge } from "../workflows/WorkflowForge.ts";
+import * as WorkflowForgeLive from "../workflows/WorkflowForgeLive.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { markdownToAdf } from "./adf.ts";
 import { siteHost } from "./JiraApi.ts";
@@ -574,6 +576,57 @@ describe("Jira Cloud", () => {
       }).pipe(Effect.provide(h.services));
     },
   );
+  it.effect(
+    "workflow tracker calls honor Jira opt-in and perform explicit writes without an agent approval",
+    () => {
+      const h = fixture();
+      return Effect.gen(function* () {
+        const { bind, settings } = yield* h.run;
+        const { issues } = yield* WorkflowForge;
+        const query = { project: projectId, tracker: "jira" as const };
+        const ticket = { project: projectId, url };
+        yield* bind(false);
+        yield* Effect.flip(issues.list(query));
+        yield* Effect.flip(issues.comment(ticket, "No access"));
+        yield* bind(true);
+        expect((yield* issues.list(query))[0]).toMatchObject({
+          host: "acme.atlassian.net",
+          scope: "APP",
+          key,
+        });
+        expect((yield* issues.read(ticket)).states).toContainEqual({
+          name: "In progress",
+          category: "open",
+        });
+        yield* Effect.flip(
+          issues.comment({ ...ticket, url: url.replace("acme.", "another.") }, "wrong site"),
+        );
+        yield* Effect.flip(
+          issues.comment({ ...ticket, url: url.replace("APP-", "OTHER-") }, "wrong project"),
+        );
+        yield* Effect.flip(issues.create({ ...query, title: "Ambiguous project" }));
+        expect(h.writes).toEqual([]);
+        expect(
+          yield* issues.create({ ...query, title: "Status report", scope: "APP" }),
+        ).toMatchObject({ key: "APP-13" });
+        h.data.fields.project.projectTypeKey = "service_desk";
+        yield* issues.comment(ticket, "Ready");
+        yield* issues.setState(ticket, "In progress");
+        h.data.transitions.push({ id: "22", name: "Other", to });
+        yield* Effect.flip(issues.setState(ticket, "In progress"));
+        yield* settings.updateSettings({ jiraEnabled: false });
+        yield* Effect.flip(issues.listPage(query));
+        yield* Effect.flip(issues.comment(ticket, "Disabled"));
+        expect(h.writes).toMatchObject([
+          { path: "issue", body: { fields: { project: { key: "APP" } } } },
+          { path: "issue/123/comment", body: { properties: [{ value: { internal: true } }] } },
+          { path: "issue/123/transitions", body: { transition: { id: "21" } } },
+        ]);
+        expect(h.approvals).toHaveLength(0);
+      }).pipe(Effect.provide(WorkflowForgeLive.layer.pipe(Layer.provideMerge(h.services))));
+    },
+  );
+
   it.effect("removes saved links locally without Jira access after unbinding", () => {
     const link: ThreadIssueLink = {
       projectId,

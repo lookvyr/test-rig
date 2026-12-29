@@ -8,6 +8,7 @@ const workspaceTestLayer = Layer.mergeAll(
 import { expect, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   RuntimeRequestId,
   MessageId,
   NodeId,
@@ -52,6 +53,12 @@ it("stamps authoritative provenance on commands that create threads or messages"
     threadId: ThreadId.make("thread:thread-management:create"),
     projectId: ProjectId.make("project:thread-management"),
     title: "Thread management",
+    workflowRun: {
+      environmentId: EnvironmentId.make("local"),
+      runId: "run",
+      workflow: "test",
+      step: "step",
+    },
     reviewPullRequest: {
       host: "github.com",
       repository: "example/repo",
@@ -74,6 +81,7 @@ it("stamps authoritative provenance on commands that create threads or messages"
   });
   expect(stamped).toMatchObject({ createdBy: "user", creationSource: "web" });
   expect(stamped).not.toHaveProperty("reviewPullRequest");
+  expect(stamped).not.toHaveProperty("workflowRun");
 });
 
 it("discards client-supplied agent attribution on question answers", () => {
