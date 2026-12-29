@@ -20,7 +20,6 @@ import * as ProviderAdapters from "../../../orchestration-v2/ProviderAdapterRegi
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
-import type { Tool } from "effect/ai";
 
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import { DispatchModeLimit } from "../../../orchestration-v2/DispatchModeLimit.ts";
