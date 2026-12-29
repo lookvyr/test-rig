@@ -38,6 +38,8 @@ export class WorkflowForgeError extends Schema.TaggedError<WorkflowForgeError>()
   {
     reason: Schema.String,
     needsReview: Schema.optional(Schema.Boolean),
+    /** Set only by an adapter that knows the mutation did not take effect. */
+    writeRejected: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {

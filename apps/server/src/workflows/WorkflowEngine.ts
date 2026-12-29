@@ -79,6 +79,7 @@ import {
   unavailable,
   WorkflowForge,
 } from "./WorkflowForge.ts";
+import { CancelCleanup } from "./WorkflowWrites.ts";
 import {
   hookId as hookIdOf,
   WorkflowHookBusyError,
@@ -935,6 +936,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       if (first) yield* store.stepTriesReset(row.run_id, END_STEP);
       const payloadCodec = Schema.toCodecJson(definition.payload);
       const decode = Schema.decodeEffect(payloadCodec);
+      const warnings = new Set<string>();
       const cleanup = decode(
         row.input_json === null ? null : WorkflowStore.jsonValue(row.input_json),
       ).pipe(
@@ -948,12 +950,21 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           ),
         ),
         Effect.provideContext(forStep(store, keyValues, link, forge, row.run_id, END_STEP)),
+        Effect.provideService(CancelCleanup, (warning) => {
+          warnings.add(warning);
+        }),
         // The sweep that runs it reads the engine's BigInts; the cleanup's own code must not.
         Effect.provideService(SqlClient.SafeIntegers, false),
         Effect.matchCauseEffect({
-          onSuccess: () => store.stepEnded(row.run_id, END_STEP, "completed", null),
+          onSuccess: () =>
+            store.stepEnded(row.run_id, END_STEP, "completed", [...warnings].join("\n") || null),
           onFailure: (cause) =>
-            store.stepEnded(row.run_id, END_STEP, "failed", text(Cause.squash(cause))),
+            store.stepEnded(
+              row.run_id,
+              END_STEP,
+              "failed",
+              [...warnings, text(Cause.squash(cause))].join("\n"),
+            ),
         }),
       );
       // A shutdown or a definitions reload cuts the cleanup off without a failure. That start is

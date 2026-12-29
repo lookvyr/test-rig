@@ -12,6 +12,7 @@ import { ProjectService } from "../../../project/ProjectService.ts";
 import { PullRequestService } from "../../../pullRequest/PullRequestService.ts";
 import {
   GitHubApi,
+  isGitHubRequestRejected,
   PinnedGitHubCredential,
   type GitHubApiError,
   type GitHubRestInput,
@@ -151,13 +152,20 @@ export const requestApproval = Effect.fn("GitHubTools.approveOnce")(function* (
   });
 });
 
+/** Keep refusal evidence local without exposing the raw API error in MCP replies. */
+class RejectedGitHubRequest extends OrchestratorMcpFailure {
+  readonly writeRejected = true;
+}
+const rejected = ({ code, message }: OrchestratorMcpFailure) =>
+  new RejectedGitHubRequest({ code, message });
+
 export const rest = Effect.fn("GitHubTools.rest")(function* (
   repo: Repository,
   operation: string,
   path: string,
   options: Omit<GitHubRestInput, "host" | "operation" | "path"> = {},
 ) {
-  yield* requireGitHubEnabled;
+  yield* requireGitHubEnabled.pipe(Effect.mapError(rejected));
   const api = yield* GitHubApi;
   return yield* api
     .rest({
@@ -166,7 +174,12 @@ export const rest = Effect.fn("GitHubTools.rest")(function* (
       operation,
       path: `repos/${repo.repository}${path ? "/" + path : ""}`,
     })
-    .pipe(Effect.mapError(gitHubFailure));
+    .pipe(
+      Effect.mapError((error) => {
+        const failure = gitHubFailure(error);
+        return isGitHubRequestRejected(error) ? rejected(failure) : failure;
+      }),
+    );
 });
 
 export const json =

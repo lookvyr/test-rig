@@ -64,7 +64,9 @@ it.effect(
           ).pipe(Effect.provideService(TrackerWrites, store.writesForStep("run", step)));
         yield* submit("comment", "initial");
         yield* submit("comment", "initial");
-        assert.isTrue((yield* Effect.flip(submit("comment", "different"))).needsReview);
+        const changed = yield* Effect.flip(submit("comment", "different"));
+        assert.isTrue(changed.needsReview);
+        assert.match(changed.reason, /Restore the original inputs.*cancel the run/);
         const sent = yield* Deferred.make<void>();
         const interrupted = yield* Effect.forkChild(
           submit(

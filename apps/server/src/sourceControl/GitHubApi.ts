@@ -113,6 +113,32 @@ export type GitHubApiError =
   | GitHubApiResponseError
   | SourceControlRateLimit.SourceControlRateLimitPausedError;
 
+/** A single mutation was refused. Transport failures, server errors and unverifiable
+ * successful responses (including mixed GraphQL errors) have an unknown outcome. */
+export function isGitHubRequestRejected(error: {
+  readonly _tag: string;
+  readonly status?: unknown;
+}): boolean {
+  switch (error._tag) {
+    case "GitHubHostDisabledError":
+    case "GitHubCliMissingError":
+    case "GitHubNotSignedInError":
+    case "GitHubCliFailedError":
+    case "SourceControlRateLimitPausedError":
+    case "GitHubApiAuthenticationError":
+    case "GitHubApiRateLimitError":
+    case "GitHubApiNotFoundError":
+      return true;
+    case "GitHubApiResponseError":
+      return (
+        typeof error.status === "number" &&
+        [400, 401, 403, 404, 405, 409, 410, 412, 413, 415, 422, 429].includes(error.status)
+      );
+    default:
+      return false;
+  }
+}
+
 export interface GitHubRestResponse {
   readonly status: number;
   readonly headers: Readonly<Record<string, string | undefined>>;

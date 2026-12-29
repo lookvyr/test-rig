@@ -103,6 +103,8 @@ The body is `Effect.fn(function* (payload, run) { … })`, where `run.id` is the
 
 `onEnd` runs when the run completes, stops, is skipped or is cancelled. A pause leaves cleanup for later. The hook has step services and receives `(payload, { id, outcome, reason })`. Keep cleanup idempotent. Name resources after the run ID and allow for cancellation before the resource existed.
 
+When cancelled, the hook can run again with a different outcome. It reuses confirmed tracker requests and records a warning if it skips a comment, state change or PR action with an uncertain outcome. Issue creation needs a real issue key, so an unknown result still fails the hook. Use `Effect.ensuring` for essential cleanup that must run even when a preceding action fails. Keep external writes that other actions depend on in the workflow body.
+
 ```ts
 const { workflow, store, step } = T3;
 const marker = (id: string) => store.entry(`active/${id}`, Schema.String);
@@ -308,7 +310,7 @@ On a GitHub repository, `issues.opened`, `issues.list` and `issues.create` defau
 | `pullRequests.act(pr, action, { mergeMethod? })`                                        | `step` / `onEnd` | `void` (`merge`, `close`, `ready`, `update-branch`, etc.)              |
 | `pullRequests.wait(name, pr, { until, timeout? })`                                      | **Body**         | `Option<PullRequestStanding>` (`{ state, checks, mergeability, url }`) |
 
-Put one mutation in each named step. Keep its inputs and order stable and outside `store.transaction`. If Test Rig loses a write response it holds the run for inspection, including in `step.try` and normal `onEnd` cleanup. The hold prevents an automatic retry or fallback from making another change. Check the tracker first. A manual resume can repeat the request. If it already succeeded, avoid repeating it and cancel or reconcile the run.
+Put one mutation in each named step. Keep its inputs and order stable and outside `store.transaction`. A definite refusal follows ordinary retry and `step.try` rules. If the request changed after a successful write, restore the original inputs before resuming or cancel and reconcile manually. If Test Rig loses a write response it holds the run for inspection, including in `step.try` and normal `onEnd` cleanup. The hold prevents an automatic retry or fallback from making another change. Check the tracker first. A manual resume can repeat the request. If it already succeeded, avoid repeating it and cancel or reconcile the run.
 
 ```ts
 const { workflow, title, agent, step, issues, Issue } = T3;

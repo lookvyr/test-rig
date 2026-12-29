@@ -1275,6 +1275,7 @@ function WorkflowBeatRow({
       case "run":
         return child === null ? null : workflowRunNow(child);
       case "step": {
+        if (beat.detail) return workflowOneLine(beat.detail);
         const first = workflowResultLines(beat.result)[0];
         return first === undefined
           ? null
@@ -1635,7 +1636,16 @@ function WorkflowBeatCard({
       }
       const lines = workflowResultLines(beat.result);
       return (
-        <Note label={beat.name} detail={<ResultLines lines={lines} />}>
+        <Note
+          label={beat.name}
+          detail={
+            beat.detail ? (
+              <span className="break-words whitespace-pre-wrap">{beat.detail}</span>
+            ) : (
+              <ResultLines lines={lines} />
+            )
+          }
+        >
           {beat.status === "failed" ? `${`failed`} · ${length}` : length}
           {tries}
         </Note>

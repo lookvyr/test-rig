@@ -296,6 +296,17 @@ describe("workflowSaidStart", () => {
 });
 
 describe("buildWorkflowTimeline", () => {
+  it("keeps cleanup warnings visible even for a fast completed step", () => {
+    const detail = "Check the tracker manually.";
+    const timeline = buildWorkflowTimeline({
+      run: run("r", { startedAt: at(0), endedAt: at(1) }),
+      children: [],
+      nowMs: Date.parse(at(1)),
+      steps: [step("onEnd", "step", at(1), at(1), { detail })],
+    });
+    expect(timeline.rows).toMatchObject([{ kind: "step", name: "onEnd", detail }]);
+  });
+
   it("keeps the beats of a run and folds the bookkeeping between them", () => {
     const parent = run("r", { startedAt: at(0), endedAt: at(10) });
     const child = run("c", { parentRunId: "r", parentStep: "check", title: "Check web" });

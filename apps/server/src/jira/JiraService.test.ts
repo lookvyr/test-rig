@@ -75,7 +75,7 @@ const issue = () => ({
 const decodeJson = Schema.decodeSync(Schema.fromJsonString(Schema.Unknown));
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
-function fixture(options: Options = {}, shortText = false) {
+function fixture(options: Options = {}, shortText = false, writeFailure?: number) {
   const github = dependencies(options);
   const data = issue();
   const fieldSchema = shortText
@@ -102,6 +102,7 @@ function fixture(options: Options = {}, shortText = false) {
       return new Response("secret rejected", { status: 401 });
     if (init.method !== "GET" && path !== "search/jql") {
       writes.push({ path, body });
+      if (writeFailure !== undefined) return new Response(null, { status: writeFailure });
       return path === "issue"
         ? Response.json({ key: "APP-13", id: "124" })
         : new Response(null, { status: 204 });
@@ -576,6 +577,21 @@ describe("Jira Cloud", () => {
       }).pipe(Effect.provide(h.services));
     },
   );
+  it.effect.each([403, 409, 422, 503])(
+    "distinguishes Jira refusal from unknown outcome (HTTP %s)",
+    (status) => {
+      const h = fixture({}, false, status);
+      return Effect.gen(function* () {
+        const { bind } = yield* h.run;
+        const { issues } = yield* WorkflowForge;
+        yield* bind(true);
+        const error = yield* Effect.flip(issues.comment({ project: projectId, url }, "Ready"));
+        expect(h.writes).toHaveLength(1);
+        expect(error.writeRejected).toBe(status < 500);
+      }).pipe(Effect.provide(WorkflowForgeLive.layer.pipe(Layer.provideMerge(h.services))));
+    },
+  );
+
   it.effect(
     "workflow tracker calls honor Jira opt-in and perform explicit writes without an agent approval",
     () => {

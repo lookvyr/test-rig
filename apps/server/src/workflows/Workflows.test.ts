@@ -3537,6 +3537,112 @@ it.effect(
 const mergeAnswer = (steps: ReadonlyArray<{ readonly name: string; readonly result: unknown }>) =>
   steps.find((step) => step.name === "merge")!.result as { readonly answeredAt: string };
 
+it.effect("a refused tracker mutation can be retried or handled by step.try", () =>
+  Effect.gen(function* () {
+    let attempts = 0;
+    let fallback = "";
+    const refused = new WorkflowForgeError({
+      reason: "Merge permission denied",
+      writeRejected: true,
+    });
+    const definition = workflow(
+      "refusal",
+      { version: 1, payload: Schema.Struct({}) },
+      Effect.fn(function* () {
+        const result = yield* step.try(
+          "merge",
+          { returns: Schema.Void, retry: { times: 1 } },
+          writeOnce(
+            "merge",
+            "PR 7",
+            Effect.suspend(() => {
+              attempts++;
+              return Effect.fail(refused);
+            }),
+          ),
+        );
+        if (result.outcome === "failed") fallback = result.reason;
+      }),
+    );
+    const { boot } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("refusal", {}, { idempotencyKey: "one" });
+        const run = yield* workflows.waitFor(runId, status("paused", "completed"));
+        assert.equal(run.status, "completed");
+        assert.include(fallback, "Merge permission denied");
+        assert.equal(attempts, 2);
+      }),
+      [definition],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect.each(["cancel", "same", "changed"] as const)(
+  "cancellation continues cleanup without duplicating tracker writes (%s)",
+  (path) =>
+    Effect.gen(function* () {
+      const posted: string[] = [];
+      let released = 0;
+      const definition = workflow(
+        "cleanup",
+        {
+          version: 1,
+          payload: Schema.Struct({}),
+          onEnd: (_, { outcome }) =>
+            Effect.gen(function* () {
+              // The normal hook confirmed one write before losing the next response.
+              const text = path === "changed" ? outcome : "done";
+              yield* writeOnce(
+                "status",
+                text,
+                Effect.sync(() => {
+                  posted.push(text);
+                }),
+              );
+              yield* writeOnce(
+                "comment",
+                "stopped",
+                Effect.suspend(() => {
+                  posted.push("stopped");
+                  return Effect.fail(new WorkflowForgeError({ reason: "reply lost" }));
+                }),
+              );
+              released++;
+              if (released === 1) return yield* Effect.fail("local cleanup needs a retry");
+            }),
+        },
+        () =>
+          path === "cancel" ? Effect.asVoid(wait("hold", { returns: Schema.Null })) : Effect.void,
+      );
+      const { boot } = yield* harness();
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start("cleanup", {}, { idempotencyKey: path });
+          yield* workflows.waitFor(runId, status(path === "cancel" ? "waiting" : "paused"));
+          yield* workflows.cancel(runId);
+          const end = yield* workflows.watch.pipe(
+            Stream.mapEffect(() => workflows.get(runId)),
+            Stream.map((run) => run.steps.find((step) => step.name === "onEnd")),
+            Stream.filter((step) => step?.status === "completed"),
+            Stream.runHead,
+          );
+          const step = Option.getOrThrow(end);
+          assert.equal(step?.attempts, 2);
+          assert.match(step?.detail ?? "", /comment during cancellation.*Check the tracker/);
+          assert.equal(released, 2);
+          assert.deepStrictEqual(
+            posted,
+            path === "changed" ? ["completed", "stopped", "cancelled"] : ["done", "stopped"],
+          );
+        }),
+        [definition],
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect.each(["step.try", "onEnd"] as const)(
   "%s requires a decision when a tracker write has an unknown outcome",
   (path) =>

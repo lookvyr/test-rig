@@ -178,6 +178,25 @@ const VIEWER_CACHE_CAPACITY = 32;
 
 export type PullRequestError = PullRequestUnavailableError | PullRequestOperationError;
 
+/** Server-side only. A caller may safely run its fallback when the write was refused. */
+export class RejectedPullRequestWrite extends PullRequestOperationError {
+  readonly writeRejected = true;
+}
+
+const beforeWrite = (error: PullRequestError) =>
+  error._tag === "PullRequestUnavailableError"
+    ? error
+    : new RejectedPullRequestWrite({
+        operation: error.operation,
+        detail: error.detail,
+        cause: error,
+      });
+
+const writeError = (operation: string) => (error: PullRequestProviderError) =>
+  error.writeRejected === true && !isProviderUnusable(error)
+    ? new RejectedPullRequestWrite({ operation, detail: error.detail, cause: error })
+    : toPullRequestError(operation)(error);
+
 const routingCredential = Context.Reference<{
   readonly credentialFingerprint: string;
   readonly viewer: string;
@@ -1934,6 +1953,7 @@ export const make = Effect.gen(function* () {
 
   const runAction = (input: PullRequestActionInput): Effect.Effect<string, PullRequestError> =>
     requireProject(input).pipe(
+      Effect.mapError(beforeWrite),
       Effect.flatMap((project): Effect.Effect<string, PullRequestError> => {
         if (
           input.stackNumber !== undefined &&
@@ -1943,7 +1963,7 @@ export const make = Effect.gen(function* () {
             (input.action === "update-branch" && input.updateMethod !== "rebase"))
         ) {
           return Effect.fail(
-            new PullRequestOperationError({
+            new RejectedPullRequestWrite({
               operation: "runAction",
               detail: "This stack action is not supported or has no expected head revision.",
             }),
@@ -1953,7 +1973,7 @@ export const make = Effect.gen(function* () {
         // reached here anyway must not be handed to a provider that never claimed the action.
         if (!project.api.capabilities.actions.includes(input.action)) {
           return Effect.fail(
-            new PullRequestOperationError({
+            new RejectedPullRequestWrite({
               operation: "runAction",
               detail: `This host cannot ${input.action} a change request.`,
             }),
@@ -1967,7 +1987,7 @@ export const make = Effect.gen(function* () {
           !project.api.capabilities.mergeMethods.includes(input.mergeMethod)
         ) {
           return Effect.fail(
-            new PullRequestOperationError({
+            new RejectedPullRequestWrite({
               operation: "runAction",
               detail: `This host cannot merge with the ${input.mergeMethod} strategy.`,
             }),
@@ -1980,7 +2000,7 @@ export const make = Effect.gen(function* () {
           !(project.api.capabilities.updateMethods ?? []).includes(input.updateMethod)
         ) {
           return Effect.fail(
-            new PullRequestOperationError({
+            new RejectedPullRequestWrite({
               operation: "runAction",
               detail: `This host cannot update a branch by ${input.updateMethod}.`,
             }),
@@ -1995,13 +2015,14 @@ export const make = Effect.gen(function* () {
           "runAction",
           input.action === "update-branch",
         ).pipe(
+          Effect.mapError(beforeWrite),
           Effect.flatMap((viewer): Effect.Effect<string, PullRequestError> => {
             const stackRebase = input.stackNumber !== undefined && input.action === "update-branch";
             if (
               stackRebase ? viewer.stackRebase !== true : !viewer.actions.includes(input.action)
             ) {
               return Effect.fail(
-                new PullRequestOperationError({
+                new RejectedPullRequestWrite({
                   operation: "runAction",
                   detail: ACTION_ACCESS_REFUSALS[input.action],
                 }),
@@ -2013,7 +2034,7 @@ export const make = Effect.gen(function* () {
               !(viewer.updateMethods ?? []).includes(input.updateMethod)
             ) {
               return Effect.fail(
-                new PullRequestOperationError({
+                new RejectedPullRequestWrite({
                   operation: "runAction",
                   detail: ACTION_ACCESS_REFUSALS["update-branch"],
                 }),
@@ -2058,7 +2079,7 @@ export const make = Effect.gen(function* () {
                         ? Effect.void
                         : refreshAfterTurn(project.project.id),
                     ),
-                    Effect.mapError(toPullRequestError("runAction")),
+                    Effect.mapError(writeError("runAction")),
                     Effect.as(project.repository),
                   ),
               ),
@@ -2073,27 +2094,28 @@ export const make = Effect.gen(function* () {
     // actually write something" check lives here.
     (input.body.trim().length === 0
       ? Effect.fail(
-          new PullRequestOperationError({
+          new RejectedPullRequestWrite({
             operation: "comment",
             detail: "A comment cannot be empty.",
           }),
         )
-      : requireProject(input)
+      : requireProject(input).pipe(Effect.mapError(beforeWrite))
     ).pipe(
       Effect.flatMap((project): Effect.Effect<void, PullRequestError> => {
         if (!project.api.capabilities.comment) {
           return Effect.fail(
-            new PullRequestOperationError({
+            new RejectedPullRequestWrite({
               operation: "comment",
               detail: "This host cannot post a comment on a change request.",
             }),
           );
         }
         return viewerPermissionsOf(project, input, "comment").pipe(
+          Effect.mapError(beforeWrite),
           Effect.flatMap((viewer): Effect.Effect<void, PullRequestError> => {
             if (!viewer.comment) {
               return Effect.fail(
-                new PullRequestOperationError({
+                new RejectedPullRequestWrite({
                   operation: "comment",
                   detail:
                     "You need write access on this repository to comment on a change request.",
@@ -2108,7 +2130,7 @@ export const make = Effect.gen(function* () {
                 number: input.number,
                 body: input.body,
               })
-              .pipe(Effect.mapError(toPullRequestError("comment")));
+              .pipe(Effect.mapError(writeError("comment")));
           }),
         );
       }),

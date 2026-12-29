@@ -246,7 +246,9 @@ export function makeApi(
           }
         }
         return yield* fail(
-          "unavailable",
+          [400, 405, 409, 410, 412, 413, 415, 422].includes(response.status)
+            ? "invalid"
+            : "unavailable",
           `Jira returned HTTP ${response.status}. Check the site and try again.`,
         );
       }

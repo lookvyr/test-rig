@@ -65,6 +65,7 @@ export class PullRequestProviderError extends Schema.TaggedError<PullRequestProv
       "failed",
     ]),
     detail: Schema.String,
+    writeRejected: Schema.optional(Schema.Boolean),
     retryAt: Schema.optional(Schema.Number),
     cause: Schema.optional(Schema.Defect()),
   },

@@ -1,6 +1,7 @@
 // Workflows may write through explicitly enabled trackers. They never borrow an agent's
 // identity or its approval channel. All targets are resolved against the named project.
 import {
+  JiraError,
   type JiraIssue,
   type JiraPerson,
   type JiraStatus,
@@ -17,6 +18,7 @@ import {
 import { parseChangeRequestUrl } from "@t3tools/shared/changeRequestUrl";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { JiraService } from "../jira/JiraService.ts";
 import { projectGitHub } from "../mcp/toolkits/github/access.ts";
 import { readRepository } from "../mcp/toolkits/github/client.ts";
@@ -36,8 +38,15 @@ import {
 const github = IssueTrackerKind.make("github");
 const jira = IssueTrackerKind.make("jira");
 const refuse = (reason: string) => new WorkflowForgeError({ reason });
+const isJiraError = Schema.is(JiraError);
 const failure = (cause: { readonly message: string }) =>
-  new WorkflowForgeError({ reason: cause.message, cause });
+  new WorkflowForgeError({
+    reason: cause.message,
+    cause,
+    writeRejected:
+      ("writeRejected" in cause && cause.writeRejected === true) ||
+      (isJiraError(cause) && cause.reason !== "unavailable"),
+  });
 
 const jiraActor = (person: JiraPerson) => ({
   login: person.id,

@@ -174,6 +174,7 @@ export interface Options {
   readonly afterApproval?: () => void;
   readonly detail?: (number: number) => PullRequestDetail;
   readonly api?: (input: GitHubRestInput) => unknown;
+  readonly rest?: GitHubApi["Service"]["rest"];
   readonly graph?: (input: GitHubGraphQlInput) => unknown;
   readonly service?: Partial<PullRequestService["Service"]>;
 }
@@ -352,18 +353,20 @@ export function dependencies(options: Options = {}) {
           token: Redacted.make("test-only"),
           fingerprint: options.rotateCredential && approvals.length ? "new" : "stable",
         })),
-      rest: (input) =>
-        Effect.sync(() => {
-          requests.push(input);
-          const value = options.api?.(input) ?? {};
-          return {
-            status: 200,
-            headers: options.headers ?? {},
-            body: typeof value === "string" ? value : encodeFixture(value),
-            invalidUtf8: false,
-            truncated: false,
-          };
-        }),
+      rest:
+        options.rest ??
+        ((input) =>
+          Effect.sync(() => {
+            requests.push(input);
+            const value = options.api?.(input) ?? {};
+            return {
+              status: 200,
+              headers: options.headers ?? {},
+              body: typeof value === "string" ? value : encodeFixture(value),
+              invalidUtf8: false,
+              truncated: false,
+            };
+          })),
       graphql: (input) =>
         Effect.sync(() => {
           queries.push(input);

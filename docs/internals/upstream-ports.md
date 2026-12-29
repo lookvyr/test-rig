@@ -14,7 +14,10 @@ on top of the [prerequisites](#workflows-prerequisites). See the
   dispatched before the step could record its thread. Only an active matching
   step can adopt an interrupted turn. New step threads carry server-assigned
   lineage. Continuing an ordinary thread leaves it visible. A user fork clears
-  the workflow origin. Client commands cannot claim that origin.
+  the workflow origin. Client commands cannot claim that origin. Compact
+  snapshots keep 25 recent workflow threads independently of the settled
+  shelf, plus live, pinned, snoozed and needed ancestor rows. Older agent
+  transcripts load from the thread family. Idle compaction skips step threads.
 - The dashboard shares the existing web and desktop environment connections.
   Read and operation scopes cover runs. Terminal access protects source and
   enablement. The local CLI uses short-lived, workflow-only sessions at
@@ -23,7 +26,11 @@ on top of the [prerequisites](#workflows-prerequisites). See the
 - The forge adapter shares GitHub and Jira services with Test Rig. A trusted
   workflow can write directly. The agent tool path still checks confirmations.
   A built-in write records its request and outcome by run, step and position.
+  A definite refusal releases that request for normal step error handling.
   If a reply is lost, the run holds for inspection before a manual retry.
+  Cancellation cleanup uses negative positions in the same journal, checks
+  for identical requests already sent by normal cleanup and records warnings
+  when it skips an unconfirmed mutation.
   `humanOnly` questions reject programmatic signals and withdrawal, including
   signals buffered before a question opens.
 - No T3 Connect, linked-machine execution, other issue trackers or Git hosts,

@@ -5131,6 +5131,7 @@ it.effect("refuses a way of updating a branch that the host or the viewer does n
       service.runAction({ ...reference, action: "update-branch", updateMethod: "rebase" }),
     );
     assert.strictEqual(error._tag, "PullRequestOperationError");
+    assert.propertyVal(error, "writeRejected", true);
     assert.strictEqual(taken, null);
 
     yield* service.runAction({ ...reference, action: "update-branch", updateMethod: "merge" });

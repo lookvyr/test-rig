@@ -615,6 +615,8 @@ export function buildWorkflowTimeline(input: {
     const isBeat =
       (step.kind !== "step" && step.kind !== "queue") ||
       step.status !== "completed" ||
+      // Even a fast, completed cancellation hook may have skipped a tracker write.
+      (step.kind === "step" && step.detail !== null) ||
       step.attempts > 1 ||
       stepEnd - stepStart >= QUICK_STEP_MS;
     if (!isBeat) {

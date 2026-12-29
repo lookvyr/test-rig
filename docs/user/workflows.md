@@ -136,11 +136,16 @@ Removing an active version retires its runs until you restore it.
 
 **Resume** retries the failed step. By default failed code steps can resume
 after 5, 20 and 80 minutes. An exhausted agent step needs a manual resume.
-If Test Rig cannot confirm a built-in tracker write, check the external item
-before resuming. **Resume can repeat that request.** Cancel the run if the
-change already happened. Use idempotency keys for your own external actions.
+
+A tracker refusal follows the step's normal retry or fallback rules. If Test
+Rig loses the reply, check the external item before resuming. **Resume can
+repeat that request.** Cancel the run if the change already happened.
+If a saved request changed, restore its original inputs before resuming or
+cancel the run and reconcile the change manually.
+
 Cancellation stops ongoing work and can run `onEnd` cleanup. It does not
-reverse completed actions. **Skipped runs kept** in Labs limits skipped
+reverse completed actions. Check the cleanup step for skipped tracker writes.
+Use idempotency keys for your own external actions. **Skipped runs kept** in Labs limits skipped
 history per workflow.
 
 ## Local commands

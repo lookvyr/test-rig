@@ -1,4 +1,4 @@
-import { AllowGitHubReserve } from "../sourceControl/GitHubApi.ts";
+import { AllowGitHubReserve, isGitHubRequestRejected } from "../sourceControl/GitHubApi.ts";
 import * as Effect from "effect/Effect";
 import type {
   PullRequestActor,
@@ -241,14 +241,17 @@ export function loginAvatarUrl(login: string, host: string): string | null {
 export const make = Effect.gen(function* () {
   const cli = yield* GitHubPullRequestCli.GitHubPullRequestCli;
 
-  const fail = (operation: string) => (error: GitHubPullRequestCli.GitHubPullRequestCliError) =>
-    new PullRequestProviderError({
-      provider: "github",
-      operation,
-      ...gitHubProviderFailure(error),
-      detail: error.message,
-      cause: error,
-    });
+  const fail =
+    (operation: string, singleWrite = false) =>
+    (error: GitHubPullRequestCli.GitHubPullRequestCliError) =>
+      new PullRequestProviderError({
+        provider: "github",
+        operation,
+        ...gitHubProviderFailure(error),
+        ...(singleWrite && isGitHubRequestRejected(error) ? { writeRejected: true } : {}),
+        detail: error.message,
+        cause: error,
+      });
 
   type NumberedRef = ProviderRepositoryRef & { readonly number: number };
   const isRateLimited = (error: GitHubPullRequestCli.GitHubPullRequestCliError) =>
@@ -682,7 +685,15 @@ export const make = Effect.gen(function* () {
           ...(input.updateMethod === undefined ? {} : { updateMethod: input.updateMethod }),
           ...(input.removeAgentCreditsOnMerge ? { removeAgentCreditsOnMerge: true } : {}),
         })
-        .pipe(Effect.mapError(fail("runAction"))),
+        // A stack or a batch of workflow approvals may have made some changes already.
+        .pipe(
+          Effect.mapError(
+            fail(
+              "runAction",
+              input.stackNumber === undefined && input.action !== "approve-workflows",
+            ),
+          ),
+        ),
 
     updateChangeRequest: (input) =>
       cli
@@ -696,7 +707,8 @@ export const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError(fail("updateChangeRequest"))),
 
-    comment: (input) => cli.commentOnPullRequest(input).pipe(Effect.mapError(fail("comment"))),
+    comment: (input) =>
+      cli.commentOnPullRequest(input).pipe(Effect.mapError(fail("comment", true))),
 
     updateComment: (input) =>
       cli

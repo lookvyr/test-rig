@@ -1,6 +1,8 @@
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import { RejectedPullRequestWrite } from "../pullRequest/PullRequestService.ts";
+import { GitHubApiResponseError } from "../sourceControl/GitHubApi.ts";
 import { JiraService } from "../jira/JiraService.ts";
 import { dependencies, detail, projectId, type Options } from "../mcp/toolkits/github/testkit.ts";
 import { WorkflowForge } from "./WorkflowForge.ts";
@@ -111,6 +113,44 @@ it.effect(
     }).pipe(Effect.provide(h.layer));
   },
 );
+
+it.effect.each([403, 409, 422, 500, 502])(
+  "classifies GitHub write responses (HTTP %s)",
+  (status) => {
+    const h = harness({
+      rest: () =>
+        Effect.fail(
+          new GitHubApiResponseError({ host: "github.com", operation: "createIssue", status }),
+        ),
+    });
+    return Effect.gen(function* () {
+      const { issues } = yield* WorkflowForge;
+      const error = yield* Effect.flip(issues.create({ project, title: "Demo" }));
+      expect(error.writeRejected).toBe(status < 500);
+      expect(error.message).toContain(`HTTP ${status}`);
+    }).pipe(Effect.provide(h.layer));
+  },
+);
+
+it.effect("preserves PR refusals but leaves unexpected issue creation replies unconfirmed", () => {
+  const h = harness({
+    service: {
+      runAction: () =>
+        Effect.fail(
+          new RejectedPullRequestWrite({ operation: "runAction", detail: "No merge access" }),
+        ),
+    },
+    api: () => ({ bad: "Unexpected successful response" }),
+  });
+  return Effect.gen(function* () {
+    const { issues, pullRequests } = yield* WorkflowForge;
+    const refused = yield* Effect.flip(pullRequests.act(pull, "merge"));
+    expect(refused.writeRejected).toBe(true);
+    expect(refused.reason).toContain("No merge access");
+    const unknown = yield* Effect.flip(issues.create({ project, title: "Demo" }));
+    expect(unknown.writeRejected).toBe(false);
+  }).pipe(Effect.provide(h.layer));
+});
 
 it.effect("rechecks hosting settings for each poll, read and write", () => {
   const h = harness({ disabled: true });

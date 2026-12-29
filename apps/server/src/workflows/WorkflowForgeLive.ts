@@ -7,7 +7,7 @@ import * as Option from "effect/Option";
 import { isGitHubTarget } from "../mcp/toolkits/github/access.ts";
 import { readRepository } from "../mcp/toolkits/github/client.ts";
 import { ProjectService } from "../project/ProjectService.ts";
-import { PullRequestService } from "../pullRequest/PullRequestService.ts";
+import { PullRequestService, type PullRequestError } from "../pullRequest/PullRequestService.ts";
 import { isProjectPath } from "./WorkflowAgents.ts";
 import { noteReference } from "./runReferences.ts";
 import {
@@ -20,6 +20,19 @@ import {
 } from "./WorkflowForge.ts";
 import { writeOnce } from "./WorkflowWrites.ts";
 import { makeWorkflowIssues } from "./WorkflowIssues.ts";
+
+const writeFailure =
+  (reason: string, singleWrite = true) =>
+  (cause: PullRequestError) => {
+    const writeRejected =
+      ("writeRejected" in cause && cause.writeRejected === true) ||
+      (singleWrite && cause._tag === "PullRequestUnavailableError");
+    return new WorkflowForgeError({
+      reason: writeRejected ? cause.message : reason,
+      cause,
+      writeRejected,
+    });
+  };
 
 export const layer = Layer.effect(
   WorkflowForge,
@@ -150,15 +163,9 @@ export const layer = Layer.effect(
           yield* writeOnce(
             "pull request comment",
             [ref, body],
-            pullRequests.comment({ ...ref, body }).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new WorkflowForgeError({
-                    reason: "Could not comment on the pull request",
-                    cause,
-                  }),
-              ),
-            ),
+            pullRequests
+              .comment({ ...ref, body })
+              .pipe(Effect.mapError(writeFailure("Could not comment on the pull request"))),
           );
           yield* pullRequestTouched(ref, seenOf(pullRequest));
         }),
@@ -172,15 +179,16 @@ export const layer = Layer.effect(
           yield* writeOnce(
             `pull request action ${action}`,
             input,
-            pullRequests.runAction(input).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new WorkflowForgeError({
-                    reason: `Could not ${action} the pull request`,
-                    cause,
-                  }),
+            pullRequests
+              .runAction(input)
+              .pipe(
+                Effect.mapError(
+                  writeFailure(
+                    `Could not ${action} the pull request`,
+                    action !== "approve-workflows",
+                  ),
+                ),
               ),
-            ),
           );
           yield* pullRequestTouched(ref, seenOf(pullRequest));
         }),
