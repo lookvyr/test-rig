@@ -49,7 +49,7 @@ import * as Stream from "effect/Stream";
 import { providerTurnCapabilities } from "./CommandPolicy.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import {
-  latestRestartContinuation,
+  answeringRestartContinuation,
   neverStarted,
   cancelledBeforeStart,
 } from "./RestartBackgroundNote.ts";
@@ -195,13 +195,16 @@ export interface ThreadManagementWaitResult {
   readonly resultRun?: OrchestrationV2Run;
 }
 
-export interface ThreadManagementInterruptInput {
+export type ThreadManagementInterruptInput = {
   readonly projectId: ProjectId;
   readonly commandId: CommandId;
   readonly threadId: ThreadId;
-  readonly runId?: RunId;
   readonly reason?: string;
-}
+} & (
+  | { readonly runId?: RunId; readonly followRestart?: false }
+  /** Only internal callers targeting a named run opt into following restarts. */
+  | { readonly runId: RunId; readonly followRestart: true }
+);
 
 export type ThreadManagementInterruptResult =
   | {
@@ -1081,7 +1084,7 @@ const make = Effect.gen(function* () {
             : found;
       if (current.id === steeredIntoRunId) anchorRun = current;
       targetRunId = current.id;
-      let run = latestRestartContinuation(runs, current);
+      let run = answeringRestartContinuation(runs, current);
       let questionPending = false;
       const followed = new Set<RunId>([run.id]);
       while (input.runId !== undefined && wasCutOwingOutput(run)) {
@@ -1095,7 +1098,7 @@ const make = Effect.gen(function* () {
         if (answered === undefined || followed.has(answered.answer.id)) break;
         questionPending = false;
         followed.add(answered.answer.id);
-        run = latestRestartContinuation(answered.runs, answered.answer);
+        run = answeringRestartContinuation(answered.runs, answered.answer);
       }
       if (questionPending) Queue.offerUnsafe(runInterrupts, run);
       const continuationPending =
@@ -1385,7 +1388,11 @@ const make = Effect.gen(function* () {
       const target = yield* getProjectThreadRecords(
         input,
         ["runs"],
-        input.runId === undefined ? { runStatuses: ACTIVE_RUN_STATUSES } : undefined,
+        input.runId === undefined
+          ? { runStatuses: ACTIVE_RUN_STATUSES }
+          : input.followRestart === true
+            ? { runIds: [input.runId] }
+            : undefined,
       );
       const explicitRun =
         input.runId === undefined
@@ -1396,6 +1403,32 @@ const make = Effect.gen(function* () {
           threadId: input.threadId,
           runId: input.runId,
         });
+      }
+      if (input.followRestart === true && explicitRun !== undefined) {
+        const result = yield* orchestrator.interruptRunFollowingRestart({
+          type: "run.interrupt",
+          threadId: input.threadId,
+          commandId: input.commandId,
+          runId: explicitRun.id,
+          ...(input.reason === undefined ? {} : { reason: input.reason }),
+        });
+        if (result.dispatch !== undefined) {
+          return {
+            type: "interrupt_requested",
+            run: result.run,
+            dispatch: result.dispatch,
+          } as const;
+        }
+        if (!isTerminalRunStatus(result.run.status)) {
+          return yield* new ThreadManagementThreadNotInterruptibleError({
+            threadId: input.threadId,
+            runId: result.run.id,
+          });
+        }
+        return {
+          type: "already_terminal",
+          run: { ...result.run, status: result.run.status },
+        } as const;
       }
       if (explicitRun !== undefined && isTerminalRunStatus(explicitRun.status)) {
         return {

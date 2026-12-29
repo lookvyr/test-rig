@@ -1,4 +1,5 @@
 import type {
+  RunId,
   OrchestrationV2AppThread,
   OrchestrationV2RuntimeRequest,
   OrchestrationV2PendingBackgroundTask,
@@ -38,6 +39,7 @@ export function cancelledTurnItemWork(
   item: OrchestrationV2TurnItem,
   resumeId?: string,
 ): Work | undefined {
+  const owner = item.runId === null ? {} : { runId: item.runId };
   switch (item.type) {
     case "subagent": {
       const nativeId =
@@ -50,6 +52,7 @@ export function cancelledTurnItemWork(
           nativeId == null ? "" : ` (id ${nativeId})`,
         ),
         id: item.id,
+        ...owner,
       };
     }
     case "command_execution":
@@ -57,6 +60,7 @@ export function cancelledTurnItemWork(
         kind: "shell",
         label: compactLabel(item.input) ?? compactLabel(item.title) ?? "background command",
         id: item.id,
+        ...owner,
       };
     case "dynamic_tool": {
       const monitor =
@@ -67,6 +71,7 @@ export function cancelledTurnItemWork(
         kind: monitor ? "monitor" : "task",
         label: compactLabel(item.title) ?? compactLabel(item.toolName) ?? "background tool",
         id: item.id,
+        ...owner,
       };
     }
     default:
@@ -106,11 +111,13 @@ function restartWorkKind(task: OrchestrationV2PendingBackgroundTask): Work["kind
 
 /** Describes a provider-reported background task (the provider-thread roster). */
 export function cancelledRosterTaskWork(task: OrchestrationV2PendingBackgroundTask): Work {
+  const owner = task.runId === undefined ? {} : { runId: task.runId };
   if (task.parentTaskId !== undefined) {
     return {
       kind: "subagent",
       label: labelWithId(task.description, "background task", ` (subagent ${task.parentTaskId})`),
       id: task.parentTaskId,
+      ...owner,
     };
   }
   const kind = restartWorkKind(task);
@@ -123,6 +130,7 @@ export function cancelledRosterTaskWork(task: OrchestrationV2PendingBackgroundTa
       ) ?? "background task",
     id: task.taskId,
     ...(task.awaited === true ? { awaited: true as const } : {}),
+    ...owner,
   };
 }
 
@@ -483,6 +491,16 @@ export function isAwaitedWork(work: Work): boolean {
   return work.awaited === true || (work.kind !== "shell" && work.kind !== "monitor");
 }
 
+/** The runs whose awaited work a continuation of `source` redoes, or none when `source` has its own. */
+export function otherLostWorkOwners(
+  source: Pick<OrchestrationV2Run, "id" | "restartCancelledBackgroundWork">,
+): ReadonlyArray<RunId> {
+  const owners = (source.restartCancelledBackgroundWork ?? [])
+    .filter(isAwaitedWork)
+    .map((work) => work.runId ?? source.id);
+  return owners.includes(source.id) ? [] : owners;
+}
+
 /** Follow a run across restarts, including multiple interruptions during recovery. */
 export function latestRestartContinuation(
   runs: ReadonlyArray<OrchestrationV2Run>,
@@ -495,6 +513,23 @@ export function latestRestartContinuation(
     current = next;
   }
   return current;
+}
+
+/** The run that answers for `run`: stopping a continuation that only redid other runs' work does not stop it. */
+export function answeringRestartContinuation(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  run: OrchestrationV2Run,
+): OrchestrationV2Run {
+  const latest = latestRestartContinuation(runs, run);
+  if (latest.status !== "interrupted" && latest.status !== "cancelled") return latest;
+  let current = run;
+  while (current.id !== latest.id) {
+    if (current.status === "completed" && otherLostWorkOwners(current).length > 0) return current;
+    const next = runs.find((candidate) => candidate.restartContinuationOfRunId === current.id);
+    if (next === undefined) break;
+    current = next;
+  }
+  return latest;
 }
 
 export function restartContinuationBlockReason(

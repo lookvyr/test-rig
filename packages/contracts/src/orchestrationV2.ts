@@ -694,6 +694,8 @@ export type OrchestrationV2DelegatedCompletionCohort =
 
 /** Background work that restart recovery cancelled; the next provider turn is told once. */
 export const OrchestrationV2RestartCancelledBackgroundWork = Schema.Struct({
+  /** A later turn may carry a restart note for work launched by this run. */
+  runId: Schema.optional(RunId),
   kind: Schema.Literals(["subagent", "shell", "monitor", "task"]),
   label: TrimmedNonEmptyString,
   /** Stable identity (turn item or provider task id) so same-named work is not merged. */
