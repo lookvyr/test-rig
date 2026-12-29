@@ -622,6 +622,7 @@ function commandThreadId(command: CommandReceiptLookup): ThreadId {
     case "notification.delivery.accept":
     case "prepared-run.release":
     case "prepared-run.progress":
+    case "prepared-run.claim-branch":
     case "prepared-run.retry":
     case "prepared-run.fail":
     case "run.interrupt":
@@ -7321,6 +7322,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(dispatchMode.type === "defer_start" && dispatchMode.workspaceStrategy !== undefined
             ? {
                 workspacePreparation: dispatchMode.workspaceStrategy,
+                ...(dispatchMode.projectBaseRef === undefined
+                  ? {}
+                  : { workspacePreparationProjectBaseRef: dispatchMode.projectBaseRef }),
                 ...(dispatchMode.runSetupScript === undefined
                   ? {}
                   : {
@@ -10568,7 +10572,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
 
   const loadProjectionForCommand = <K extends ProjectionRecordField>(
-    command: OrchestrationV2Command,
+    command: OrchestrationV2ServerCommand,
     fields: ReadonlyArray<K>,
     filter?: ProjectionRecordFilter,
   ) =>
@@ -10582,11 +10586,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const preparedRunState = (
     command: Extract<
-      OrchestrationV2Command,
+      OrchestrationV2ServerCommand,
       {
         readonly type:
           | "prepared-run.release"
           | "prepared-run.progress"
+          | "prepared-run.claim-branch"
           | "prepared-run.fail"
           | "prepared-run.retry";
       }
@@ -10628,7 +10633,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   };
 
   const dispatchPreparedRunProgress = (
-    command: Extract<OrchestrationV2Command, { readonly type: "prepared-run.progress" }>,
+    command: Extract<
+      OrchestrationV2ServerCommand,
+      { readonly type: "prepared-run.progress" | "prepared-run.claim-branch" }
+    >,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) =>
     Effect.gen(function* () {
@@ -10646,6 +10654,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       const now = yield* DateTime.now;
+      if (command.type === "prepared-run.claim-branch") {
+        if (
+          state.run.workspacePreparation?.type !== "worktree" ||
+          state.run.workspacePreparation.branch !== command.branchClaim.branch
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "The created branch does not match the accepted worktree launch.",
+          });
+        }
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "run.updated",
+          threadId: command.threadId,
+          runId: state.run.id,
+          providerInstanceId: state.run.providerInstanceId,
+          occurredAt: now,
+          payload: { ...state.run, workspaceBranchClaim: command.branchClaim },
+        });
+        return;
+      }
       yield* emit(
         events,
         command,
@@ -13932,6 +13964,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchPreparedRunRelease(command, events, effects);
         break;
       case "prepared-run.progress":
+      case "prepared-run.claim-branch":
         yield* dispatchPreparedRunProgress(command, events);
         break;
       case "prepared-run.retry":

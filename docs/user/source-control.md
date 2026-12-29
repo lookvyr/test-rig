@@ -220,6 +220,10 @@ the composer tries the original worktree settings again. Follow-up messages wait
 in the queue until setup succeeds. This keeps the agent from accidentally running
 in your project checkout.
 
+If a restart left a named checkout behind, Test Rig can reuse it when the branch
+still points to the original commit and the checkout is clean. If you changed
+the checkout, inspect those changes before retrying.
+
 Imported setup scripts retain their configured choice to wait for completion or
 run alongside the agent. Editing a script preserves that choice.
 

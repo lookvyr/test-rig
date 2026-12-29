@@ -119,6 +119,7 @@ interface HarnessOptions {
   ) => ThreadManagement.ThreadManagementService["Service"];
   readonly managedFolders?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
   readonly removeWorktree?: GitWorkflow.GitWorkflowService["Service"]["removeWorktree"];
+  readonly deleteLocalBranch?: GitWorkflow.GitWorkflowService["Service"]["deleteLocalBranch"];
   readonly closeTerminal?: TerminalManager.TerminalManager["Service"]["close"];
   readonly createWorktree?: GitWorkflow.GitWorkflowService["Service"]["createWorktree"];
   readonly hasCommit?: GitWorkflow.GitWorkflowService["Service"]["hasCommit"];
@@ -220,6 +221,8 @@ function makeHarness(options: HarnessOptions = {}) {
       remoteExists: () => Effect.succeed(true),
       remoteBranchExists: () => Effect.succeed(true),
       removeWorktree,
+      deleteLocalBranch:
+        options.deleteLocalBranch ?? (() => Effect.die("Unexpected branch deletion")),
       resolveRemoteTrackingCommit: () =>
         Effect.succeed({ commitSha: "remote-main-sha", remoteRefName: "origin/main" }),
     }),
@@ -2107,8 +2110,9 @@ it.effect(
             command: "launch:retry",
             thread: "thread:retry",
             message: "Run the checks",
-            workspace: { type: "worktree", baseRef: "main" },
+            workspace: { type: "worktree", baseRef: "only-in-child" },
           }),
+          projectBaseRef: "HEAD",
           runSetupScript: false,
         });
         const awaitStatus = (status: "failed" | "starting") =>
@@ -2144,6 +2148,10 @@ it.effect(
           after.turnItems.some((item) => item.type === "error" && item.status === "failed"),
         );
         assert.equal(harness.createWorktree.mock.calls.length, 2);
+        for (const [request] of harness.createWorktree.mock.calls) {
+          assert.equal(request.refName, "HEAD");
+          assert.equal(request.baseRefName, "only-in-child");
+        }
         assert.equal(harness.runSetup.mock.calls.length, 0);
         const starts = yield* outbox.listByCommandId(CommandId.make(`${retry.commandId}:release`));
         assert.deepEqual(
@@ -2939,6 +2947,86 @@ it.effect("shared intake preserves durable attachment bytes after a lost launch 
     }
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, files)));
 });
+
+it.effect("stops and retries a named worktree against a real Git checkout", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "test-rig-named-setup-" });
+    const repo = `${root}/repo`;
+    const checkout = `${root}/checkout`;
+    yield* fs.makeDirectory(repo);
+    const git = (args: ReadonlyArray<string>) =>
+      driver.execute({ operation: "setup-test", cwd: repo, args });
+    yield* git(["init", "-b", "main"]);
+    yield* git([
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "root",
+    ]);
+    const entered = yield* Deferred.make<void>();
+    const harness = makeHarness({
+      workspaceRoot: repo,
+      createWorktree: (input, options) =>
+        driver.createWorktree({ ...input, path: checkout }, options),
+      removeWorktree: driver.removeWorktree,
+      deleteLocalBranch: driver.deleteLocalBranch,
+    });
+    harness.runSetup.mockImplementationOnce(() =>
+      Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
+    );
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const { threadId } = yield* launches.launch(
+        launchInput({
+          command: "launch:named",
+          thread: "thread:named",
+          message: "Check this branch",
+          workspace: { type: "worktree", branch: "named", baseRef: "main" },
+        }),
+      );
+      yield* Deferred.await(entered);
+      assert.isTrue(yield* tracker.cancel(threadId));
+      const failed = yield* threads.getThreadProjection(threadId);
+      assert.equal(failed.runs[0]?.status, "failed");
+      assert.isFalse(yield* fs.exists(checkout));
+      assert.notInclude(yield* driver.listLocalBranchNames(repo), "named");
+      yield* ThreadMessageIntake.dispatchCommand({
+        type: "prepared-run.retry",
+        commandId: CommandId.make("retry:named"),
+        threadId,
+        runId: failed.runs[0]!.id,
+      });
+      yield* threads.streamStoredEventsFrom({ threadId, eventType: "run.updated" }).pipe(
+        Stream.filter(
+          ({ event }) => event.type === "run.updated" && event.payload.status === "starting",
+        ),
+        Stream.runHead,
+      );
+      const retried = yield* threads.getThreadProjection(threadId);
+      assert.lengthOf(retried.runs, 1);
+      assert.equal(retried.thread.worktreePath, checkout);
+      assert.equal(retried.thread.branch, "named");
+      assert.equal(retried.checkpointScopes[0]?.cwd, checkout);
+      assert.include(yield* driver.listLocalBranchNames(repo), "named");
+    }).pipe(Effect.provide(harness.layer));
+  }).pipe(
+    Effect.provide(
+      GitVcsDriver.layer.pipe(
+        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "named-setup-" })),
+        Layer.provide(VcsProcess.layer),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
+);
 
 it.effect("cancels tracked setup before provider work is released", () =>
   Effect.gen(function* () {

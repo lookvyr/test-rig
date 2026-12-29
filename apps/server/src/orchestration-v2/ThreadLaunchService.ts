@@ -52,6 +52,8 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { freeBranchName } from "../workspace/TaskFolders.ts";
+import { hasOtherOwner, sharedCheckoutMessage } from "../workspace/worktreeOwners.ts";
+import type { WorktreeBranchClaim } from "../vcs/GitVcsDriver.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../provider/Services/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -93,7 +95,7 @@ export interface ThreadLaunchInput {
   readonly interactionMode: ProviderInteractionMode;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
   /** When the requested base exists only in a secondary repository. */
-  readonly projectBaseRef?: string;
+  readonly projectBaseRef?: string | undefined;
   readonly runSetupScript?: boolean | undefined;
   readonly initialMessage?: ThreadLaunchInitialMessage | undefined;
   readonly importedNativeThread?: {
@@ -269,6 +271,7 @@ const make = Effect.gen(function* () {
     input: ThreadLaunchInput,
     threadId: ThreadId,
     runId: RunId | null,
+    previousClaim?: WorktreeBranchClaim,
   ) {
     const project = yield* projects.getById(input.projectId).pipe(
       Effect.mapError(mapError(input, "resolve-project", threadId)),
@@ -283,6 +286,7 @@ const make = Effect.gen(function* () {
 
     const tracked = input.workspaceStrategy.type === "worktree";
     let createdWorktreePath: string | null = null;
+    let createdBranch: WorktreeBranchClaim | undefined;
     // Set when the thread's folder is a task folder: its repositories' worktrees go with it.
     let createdTaskFolder: TaskFolder | null = null;
     let setupTerminalId: string | null = null;
@@ -464,6 +468,14 @@ const make = Effect.gen(function* () {
           }));
           yield* setupTracker.stageStatus(threadId, "checkout", "done");
         } else {
+          if (previousClaim) {
+            const owners = yield* taskFolders
+              .checkoutOwners(previousClaim.path)
+              .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
+            if (hasOtherOwner(owners, [threadId])) {
+              return yield* mapError(input, "provision-worktree", threadId)(sharedCheckoutMessage);
+            }
+          }
           const worktree = yield* git
             .createWorktree(
               {
@@ -474,10 +486,41 @@ const make = Effect.gen(function* () {
                 path: null,
               },
               {
+                ...(runId !== null && requestedBranch !== undefined
+                  ? {
+                      branchClaim: {
+                        previous: previousClaim,
+                        record: (claim) =>
+                          threads
+                            .dispatch({
+                              type: "prepared-run.claim-branch",
+                              commandId: CommandId.make(`${input.commandId}:progress:branch`),
+                              threadId,
+                              runId,
+                              branchClaim: claim,
+                            })
+                            .pipe(
+                              Effect.mapError(
+                                (cause) =>
+                                  new GitCommandError({
+                                    operation: "ThreadLaunchService.recordBranch",
+                                    command: "git branch",
+                                    cwd: project.workspaceRoot,
+                                    detail: failureDetail(cause),
+                                  }),
+                              ),
+                              Effect.map(() => {
+                                createdBranch = claim;
+                              }),
+                            ),
+                      },
+                    }
+                  : {}),
                 progress: {
                   onWorktreeClaimed: (path) =>
                     Effect.sync(() => {
                       createdWorktreePath = path;
+                      createdBranch ??= previousClaim;
                     }),
                   onCheckoutProgress: (progress) =>
                     setupTracker.stage(threadId, "checkout", { percent: progress.percent }),
@@ -786,6 +829,17 @@ const make = Effect.gen(function* () {
           }
           // Never remove a checkout after releasing the agent. Failed setup keeps
           // its recorded workspace for inspection; an unbound checkout is ours to remove.
+          const removeCreatedBranch = () =>
+            createdBranch === undefined
+              ? Effect.void
+              : git
+                  .deleteLocalBranch({
+                    cwd: project.workspaceRoot,
+                    refName: createdBranch.branch,
+                    expectedCommit: createdBranch.commitSha,
+                  })
+                  .pipe(Effect.ignore({ log: true }));
+          if (!createdWorktreePath && !workspaceRecorded) yield* removeCreatedBranch();
           if (
             tracked &&
             createdWorktreePath &&
@@ -808,6 +862,7 @@ const make = Effect.gen(function* () {
             )
               return;
             if (removed._tag === "Success") {
+              yield* removeCreatedBranch();
               if (workspaceRecorded && current.worktreePath !== createdWorktreePath) return;
               yield* threads
                 .dispatch({
@@ -908,11 +963,22 @@ const make = Effect.gen(function* () {
     runId: RunId | null,
   ) {
     const preparation = Effect.gen(function* () {
-      const prepare = prepareInBackground(input, threadId, runId);
-      if (runId === null) return yield* prepare;
+      if (runId === null) return yield* prepareInBackground(input, threadId, runId);
       const afterSequence = yield* threads.getThreadEventSequence(threadId);
       const projection = yield* threads.getThreadRecords(threadId, ["runs"]);
-      if (projection.runs.find((run) => run.id === runId)?.status !== "preparing") return;
+      const run = projection.runs.find((run) => run.id === runId);
+      if (run?.status !== "preparing") return;
+      const prepare = prepareInBackground(
+        {
+          ...input,
+          workspaceStrategy: run.workspacePreparation ?? input.workspaceStrategy,
+          projectBaseRef: run.workspacePreparationProjectBaseRef ?? input.projectBaseRef,
+          runSetupScript: run.workspacePreparationRunSetupScript ?? input.runSetupScript,
+        },
+        threadId,
+        runId,
+        run.workspaceBranchClaim,
+      );
       const interruption = threads
         .streamStoredEventsFrom({ threadId, afterSequence, eventType: "run.updated" })
         .pipe(
@@ -1118,6 +1184,9 @@ const make = Effect.gen(function* () {
               dispatchMode: {
                 type: "defer_start",
                 workspaceStrategy,
+                ...(input.projectBaseRef === undefined
+                  ? {}
+                  : { projectBaseRef: input.projectBaseRef }),
                 ...(input.runSetupScript === undefined
                   ? {}
                   : { runSetupScript: input.runSetupScript }),
@@ -1217,6 +1286,7 @@ const make = Effect.gen(function* () {
         runtimeMode: thread.runtimeMode,
         interactionMode: thread.interactionMode,
         workspaceStrategy: run.workspacePreparation,
+        projectBaseRef: run.workspacePreparationProjectBaseRef,
         runSetupScript: run.workspacePreparationRunSetupScript,
         ...(message === undefined
           ? {}

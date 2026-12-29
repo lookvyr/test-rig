@@ -2061,6 +2061,49 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect(
+      "recovers a claimed named checkout after a crash and refuses unrelated or edited work",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const path = (yield* Path.Path).join(yield* makeTmpDir("git-worktrees-"), "named");
+          const input = { cwd, path, refName: initialBranch, newRefName: "named" };
+          const claims: GitVcsDriver.WorktreeBranchClaim[] = [];
+          const record = (claim: GitVcsDriver.WorktreeBranchClaim) =>
+            Effect.sync(() => {
+              claims.push(claim);
+            });
+          const first = { branchClaim: { previous: undefined, record } };
+          const created = yield* driver.createWorktree(input, first);
+          assert.lengthOf(claims, 1);
+          // A different launch asking for the same branch still gets a conflict.
+          yield* driver.createWorktree(input, first).pipe(Effect.flip);
+          const retry = { branchClaim: { previous: claims[0], record } };
+          assert.deepEqual(yield* driver.createWorktree(input, retry), created);
+          assert.lengthOf(claims, 1);
+          yield* writeTextFile(path, "README.md", "local changes\n");
+          yield* driver.createWorktree(input, retry).pipe(Effect.flip);
+          assert.equal(
+            yield* (yield* FileSystem.FileSystem).readFileString(`${path}/README.md`),
+            "local changes\n",
+          );
+          yield* git(path, ["commit", "-am", "work after the crash"]);
+          yield* driver.createWorktree(input, retry).pipe(Effect.flip);
+          yield* driver.removeWorktree({ cwd, path });
+          yield* driver.deleteLocalBranch({
+            cwd,
+            refName: "named",
+            expectedCommit: claims[0]!.commitSha,
+          });
+          assert.equal(
+            yield* git(cwd, ["log", "-1", "--format=%s", "named"]),
+            "work after the crash",
+          );
+        }),
+    );
+
     it.effect("creates new worktrees in the configured worktree location", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

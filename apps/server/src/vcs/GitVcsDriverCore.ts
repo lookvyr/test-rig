@@ -3679,6 +3679,23 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     },
   );
 
+  const registeredWorktree = Effect.fn("registeredWorktree")(function* (
+    cwd: string,
+    branch: string,
+    requestedPath: string,
+  ) {
+    const list = yield* runGitStdout("GitVcsDriver.createWorktree.list", cwd, [
+      "worktree",
+      "list",
+      "--porcelain",
+      "-z",
+    ]);
+    const registered = parseWorktreeBranchPaths(list).get(branch);
+    if (!registered) return false;
+    const actual = yield* fileSystem.realPath(requestedPath).pipe(Effect.orElseSucceed(() => null));
+    return actual !== null && path.normalize(registered) === path.normalize(actual);
+  });
+
   const createWorktree: GitVcsDriver.GitVcsDriver["Service"]["createWorktree"] = Effect.fn(
     "createWorktree",
   )(function* (input, options) {
@@ -3707,15 +3724,62 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
     const checkoutWorkers = (yield* readConfigValue(input.cwd, "checkout.workers")) ?? "0";
     const fastCheckout = checkoutCache !== undefined && options?.fastCheckout === true;
-    // The cache registers a worktree on an existing branch, so a new branch is created first.
-    const branchCreatedFirst = fastCheckout ? input.newRefName : undefined;
-    if (branchCreatedFirst) {
-      yield* executeGit(
-        "GitVcsDriver.createWorktree.createBranch",
-        input.cwd,
-        ["branch", "--", branchCreatedFirst, input.refName],
-        { fallbackErrorDetail: "git worktree add failed" },
-      );
+    // Like the checkout cache, a named launch needs a branch before checkout. A
+    // process can die in a post-checkout hook, before 'worktree add' returns.
+    const claim = options?.branchClaim;
+    const branchCreatedFirst = fastCheckout || claim ? input.newRefName : undefined;
+    const previous = claim?.previous;
+    let reuseCheckout = false;
+    if (
+      branchCreatedFirst &&
+      previous?.branch === branchCreatedFirst &&
+      previous.path === worktreePath &&
+      (yield* branchExists(input.cwd, branchCreatedFirst))
+    ) {
+      const { commitSha } = yield* resolveCommit({
+        cwd: input.cwd,
+        revision: `refs/heads/${branchCreatedFirst}`,
+      });
+      reuseCheckout = yield* registeredWorktree(input.cwd, branchCreatedFirst, worktreePath);
+      if (
+        commitSha !== previous.commitSha ||
+        (reuseCheckout &&
+          (yield* runGitStdout("GitVcsDriver.createWorktree.status", worktreePath, [
+            "status",
+            "--porcelain",
+          ])).trim() !== "")
+      ) {
+        return yield* new GitCommandError({
+          operation: "GitVcsDriver.createWorktree",
+          command: "git worktree add",
+          cwd: input.cwd,
+          detail: `Branch '${branchCreatedFirst}' or its checkout changed after setup stopped. Inspect it before retrying.`,
+        });
+      }
+    } else if (branchCreatedFirst) {
+      yield* Effect.gen(function* () {
+        yield* executeGit(
+          "GitVcsDriver.createWorktree.createBranch",
+          input.cwd,
+          ["branch", "--", branchCreatedFirst, input.refName],
+          { fallbackErrorDetail: "git worktree add failed" },
+        );
+        if (claim) {
+          const { commitSha } = yield* resolveCommit({
+            cwd: input.cwd,
+            revision: `refs/heads/${branchCreatedFirst}`,
+          });
+          yield* claim.record({ branch: branchCreatedFirst, path: worktreePath, commitSha }).pipe(
+            Effect.onError(() =>
+              deleteLocalBranch({
+                cwd: input.cwd,
+                refName: branchCreatedFirst,
+                expectedCommit: commitSha,
+              }).pipe(Effect.ignore),
+            ),
+          );
+        }
+      }).pipe(Effect.uninterruptible);
     }
     const args =
       input.newRefName && !branchCreatedFirst
@@ -3745,20 +3809,39 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       },
     );
     yield* (
-      fastCheckout
-        ? checkoutCache
-            .create({ cwd: input.cwd, worktreePath, refName: targetBranch, checkoutWorkers })
-            .pipe(Effect.flatMap((cloned) => (cloned ? Effect.void : stockCheckout)))
-        : stockCheckout
+      reuseCheckout
+        ? Effect.void
+        : fastCheckout
+          ? checkoutCache
+              .create({ cwd: input.cwd, worktreePath, refName: targetBranch, checkoutWorkers })
+              .pipe(Effect.flatMap((cloned) => (cloned ? Effect.void : stockCheckout)))
+          : stockCheckout
     ).pipe(
       Effect.onError(() =>
-        branchCreatedFirst
-          ? deleteLocalBranch({ cwd: input.cwd, refName: branchCreatedFirst, force: true }).pipe(
-              Effect.catch((cause) =>
-                Effect.logWarning("could not remove the branch of a failed worktree", { cause }),
-              ),
-            )
-          : Effect.void,
+        Effect.gen(function* () {
+          if (!branchCreatedFirst) return;
+          if (claim) {
+            // Git can register the checkout before its child process is interrupted.
+            // The launcher checks for other owners before removing it.
+            if (
+              yield* registeredWorktree(input.cwd, branchCreatedFirst, worktreePath).pipe(
+                Effect.orElseSucceed(() => false),
+              )
+            ) {
+              yield* progress?.onWorktreeClaimed?.(worktreePath) ?? Effect.void;
+            }
+            return;
+          }
+          yield* deleteLocalBranch({
+            cwd: input.cwd,
+            refName: branchCreatedFirst,
+            force: true,
+          }).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("could not remove the branch of a failed worktree", { cause }),
+            ),
+          );
+        }),
       ),
     );
     if (fastCheckout) {
@@ -4174,6 +4257,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const deleteLocalBranch: GitVcsDriver.GitVcsDriver["Service"]["deleteLocalBranch"] = Effect.fn(
     "deleteLocalBranch",
   )(function* (input) {
+    if (input.expectedCommit !== undefined) {
+      const head = yield* resolveCommit({
+        cwd: input.cwd,
+        revision: `refs/heads/${input.refName}`,
+      });
+      if (head.commitSha !== input.expectedCommit) return;
+    }
     yield* executeGit(
       "GitVcsDriver.deleteLocalBranch",
       input.cwd,

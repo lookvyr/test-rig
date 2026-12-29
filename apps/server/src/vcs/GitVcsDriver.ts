@@ -151,6 +151,11 @@ export interface CreateWorktreeProgress {
 
 export interface CreateWorktreeOptions {
   readonly progress?: CreateWorktreeProgress;
+  /** Persist ownership of a named branch before Git starts the interruptible checkout. */
+  readonly branchClaim?: {
+    readonly previous: WorktreeBranchClaim | undefined;
+    readonly record: (claim: WorktreeBranchClaim) => Effect.Effect<void, GitCommandError>;
+  };
   /**
    * The project-over-environment `worktreeSubmodules` setting. Null (or
    * omitted, for callers without settings access) defers to the checkout's
@@ -161,6 +166,12 @@ export interface CreateWorktreeOptions {
   readonly worktreesDirectory?: string;
   /** Clone the checkout from the macOS worktree checkout cache. */
   readonly fastCheckout?: boolean;
+}
+
+export interface WorktreeBranchClaim {
+  readonly branch: string;
+  readonly path: string;
+  readonly commitSha: string;
 }
 
 export interface GitCommitProgress {
@@ -187,6 +198,7 @@ export interface GitDeleteLocalBranchInput {
   readonly cwd: string;
   readonly refName: string;
   readonly force?: boolean;
+  readonly expectedCommit?: string;
 }
 
 export interface GitPushResult {

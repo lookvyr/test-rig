@@ -742,6 +742,13 @@ export const OrchestrationV2ThreadLaunchWorkspaceStrategy = Schema.Union([
 export type OrchestrationV2ThreadLaunchWorkspaceStrategy =
   typeof OrchestrationV2ThreadLaunchWorkspaceStrategy.Type;
 
+/** A branch created for this run before its checkout or setup script can be interrupted. */
+const WorkspaceBranchClaim = Schema.Struct({
+  branch: TrimmedNonEmptyString,
+  path: TrimmedNonEmptyString,
+  commitSha: TrimmedNonEmptyString,
+});
+
 /** What a run returned as data: a value the server accepted against the run's `outputSchema`. */
 export const OrchestrationV2RunOutput = Schema.Struct({
   value: Schema.Json,
@@ -764,6 +771,8 @@ export const OrchestrationV2Run = Schema.Struct({
   /** Durable workspace intent while the initial run waits for preparation. */
   workspacePreparation: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
   workspacePreparationRunSetupScript: Schema.optional(Schema.Boolean),
+  workspacePreparationProjectBaseRef: Schema.optional(TrimmedNonEmptyString),
+  workspaceBranchClaim: Schema.optional(WorkspaceBranchClaim),
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   /** Restart recovery holds the queue until the user explicitly resumes it. */
   queueHeld: Schema.optional(Schema.Boolean),
@@ -3584,6 +3593,7 @@ export const OrchestrationV2Command = Schema.Union([
         type: Schema.Literal("defer_start"),
         workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
         runSetupScript: Schema.optional(Schema.Boolean),
+        projectBaseRef: Schema.optional(TrimmedNonEmptyString),
       }),
       Schema.Struct({ type: Schema.Literal("steer_active"), targetRunId: RunId }),
       Schema.Struct({ type: Schema.Literal("restart_active"), targetRunId: RunId }),
@@ -3786,6 +3796,14 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
  * send them.
  */
 const OrchestrationV2InternalCommand = Schema.Union([
+  // Only a successful server-side Git branch creation can establish ownership.
+  Schema.Struct({
+    type: Schema.Literal("prepared-run.claim-branch"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    branchClaim: WorkspaceBranchClaim,
+  }),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({
     type: Schema.Literal("run.output.submit"),
