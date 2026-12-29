@@ -295,10 +295,11 @@ export interface BackendInstanceSpec {
   // between "fired onReady" and "currentConfig already advanced".
   readonly onReady?: (httpBaseUrl: URL) => Effect.Effect<void>;
   readonly onShutdown?: () => Effect.Effect<void>;
+  /** An existing server owns this home. Stop retrying and surface the conflict. */
+  readonly onStateDirOwned?: (home: DesktopBackendBootstrapValue["t3Home"]) => Effect.Effect<void>;
   // Fired once when a fatal or bounded preflight failure has exhausted its
   // retries. Returns true when the callback changed configuration and the
   // manager should resolve once more; false stops the failed instance.
-  readonly onStateDirOwned?: (run: DesktopBackendStartConfig) => Effect.Effect<void>;
   readonly onPreflightFailed?: (failure: PreflightFailure) => Effect.Effect<boolean>;
 }
 
@@ -921,7 +922,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
               if (isCurrentRun && nextState.desiredRunning) {
                 if (exitCode === SERVER_EXIT_CODE_STATE_DIR_OWNED && !stopRequested) {
                   yield* Ref.update(state, (latest) => ({ ...latest, desiredRunning: false }));
-                  yield* spec.onStateDirOwned?.(config.value) ?? Effect.void;
+                  yield* spec.onStateDirOwned?.(config.value.bootstrap.t3Home) ?? Effect.void;
                   return;
                 }
                 yield* scheduleRestart(reason);

@@ -168,6 +168,13 @@ export const layer = Layer.effect(
           // fallback — Windows is the primary and keeps working.
           onPreflightFailed: (failure) =>
             Ref.set(preflightErrorRef, Option.some(failure.reason)).pipe(Effect.as(false)),
+          onStateDirOwned: () =>
+            Ref.set(
+              preflightErrorRef,
+              Option.some(
+                "Another Test Rig server is already using this WSL home. Stop it and retry.",
+              ),
+            ),
           onReady: () => Ref.set(preflightErrorRef, Option.none()),
         })
         .pipe(

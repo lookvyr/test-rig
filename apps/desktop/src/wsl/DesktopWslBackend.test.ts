@@ -130,6 +130,11 @@ describe("DesktopWslBackend", () => {
 
       yield* clearFailure(new URL("http://127.0.0.1:41773"));
       assert.deepEqual(yield* backend.lastPreflightError, Option.none());
+      assert.isDefined(spec.onStateDirOwned);
+      yield* spec.onStateDirOwned!("/home/user/.test-rig");
+      assert.include(Option.getOrThrow(yield* backend.lastPreflightError), "WSL home");
+      yield* clearFailure(new URL("http://127.0.0.1:41773"));
+      assert.deepEqual(yield* backend.lastPreflightError, Option.none());
     }).pipe(
       Effect.provide(
         DesktopWslBackend.layer.pipe(

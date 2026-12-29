@@ -303,11 +303,11 @@ export const layer = Layer.effect(
         ),
       onShutdown: () => desktopWindow.handleBackendNotReady,
       onPreflightFailed: handlePrimaryPreflightFailure,
-      onStateDirOwned: (run) =>
+      onStateDirOwned: (home) =>
         electronDialog
           .showErrorBox(
             "Test Rig is already running",
-            `Another server is using ${run.bootstrap.t3Home ?? "this Test Rig home"}. Stop that server before opening the desktop app again, or choose a different Test Rig home.`,
+            `Another server is using ${home ?? "this Test Rig home"}. Stop that server before opening the desktop app again, or choose a different Test Rig home.`,
           )
           .pipe(Effect.andThen(electronApp.quit)),
     });
