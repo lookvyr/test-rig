@@ -3,6 +3,7 @@ import {
   detectSourceControlProviderFromGitRemoteUrl,
   normalizeGitRemoteUrl,
 } from "@t3tools/shared/git";
+import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -19,6 +20,17 @@ const DEFAULT_REPOSITORY_IDENTITY_CACHE_CAPACITY = 512;
 const DEFAULT_POSITIVE_CACHE_TTL = Duration.minutes(15);
 // Short, so a folder that gains a repository or a remote shows up quickly.
 const DEFAULT_NEGATIVE_CACHE_TTL = Duration.minutes(1);
+
+// Git hooks can pass the calling repository to the server. All three probes
+// must use the project selected by git -C, including its local gh default.
+const repositoryEnv = {
+  GIT_DIR: undefined,
+  GIT_WORK_TREE: undefined,
+  GIT_COMMON_DIR: undefined,
+  GIT_INDEX_FILE: undefined,
+  GIT_OBJECT_DIRECTORY: undefined,
+  GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
+};
 
 export interface RepositoryIdentityResolverOptions {
   readonly cacheCapacity?: number;
@@ -55,9 +67,51 @@ function parseRemoteFetchUrls(stdout: string): Map<string, string> {
   return remotes;
 }
 
+// SSH ports select the transport. Different HTTPS ports can serve different repositories.
+function remoteHost(url: string) {
+  return isSshRemoteUrl(url)
+    ? normalizeGitRemoteUrl(url).split("/")[0]
+    : URL.parse(url)?.host.toLowerCase();
+}
+
+// `gh repo set-default` marks a remote with "base", or with OWNER/REPO for a
+// parent. A review checkout needs a real fetch remote for the selected repository.
+function pickMarkedRemote(
+  remotes: ReadonlyMap<string, string>,
+  resolved: string,
+): { readonly remoteName: string; readonly remoteUrl: string } | null {
+  const marks = resolved.split("\n").flatMap((line) => {
+    const match = /^remote\.(.+)\.gh-resolved\s+(\S+)$/u.exec(line.trim());
+    const remoteUrl = match?.[1] === undefined ? undefined : remotes.get(match[1]);
+    return match?.[1] && match[2] && remoteUrl
+      ? [{ remoteName: match[1], remoteUrl, value: match[2] }]
+      : [];
+  });
+  const [mark, ...others] = marks;
+  if (!mark || others.length > 0) return null;
+  if (mark.value === "base") return { remoteName: mark.remoteName, remoteUrl: mark.remoteUrl };
+
+  const host = remoteHost(mark.remoteUrl);
+  if (!host) return null;
+  const markedPath = mark.value.toLowerCase();
+  for (const [remoteName, remoteUrl] of remotes) {
+    if (
+      remoteHost(remoteUrl) === host &&
+      repositoryPathOf(normalizeGitRemoteUrl(remoteUrl)) === markedPath
+    ) {
+      return { remoteName, remoteUrl };
+    }
+  }
+  return null;
+}
+
 function pickPrimaryRemote(
   remotes: ReadonlyMap<string, string>,
+  resolved: string,
 ): { readonly remoteName: string; readonly remoteUrl: string } | null {
+  const marked = pickMarkedRemote(remotes, resolved);
+  if (marked) return marked;
+
   for (const preferredRemoteName of ["upstream", "origin"] as const) {
     const remoteUrl = remotes.get(preferredRemoteName);
     if (remoteUrl) {
@@ -125,6 +179,7 @@ const resolveRepositoryIdentityCacheKey = Effect.fn("RepositoryIdentityResolver.
       .run({
         command: "git",
         args: ["-C", cwd, "rev-parse", "--show-toplevel"],
+        env: repositoryEnv,
         timeoutBehavior: "timedOutResult",
       })
       .pipe(Effect.option);
@@ -143,19 +198,29 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
   cacheKey: string,
 ): Effect.fn.Return<RepositoryIdentity | null, never, ProcessRunner.ProcessRunner> {
   const processRunner = yield* ProcessRunner.ProcessRunner;
-  const remoteResult = yield* processRunner
-    .run({
-      command: "git",
-      args: ["-C", cacheKey, "remote", "-v"],
-      timeoutBehavior: "timedOutResult",
-    })
-    .pipe(Effect.option);
+  const runGit = (args: ReadonlyArray<string>) =>
+    processRunner
+      .run({
+        command: "git",
+        args: ["-C", cacheKey, ...args],
+        env: repositoryEnv,
+        timeoutBehavior: "timedOutResult",
+      })
+      .pipe(Effect.option);
+  const remoteResult = yield* runGit(["remote", "-v"]);
   if (remoteResult._tag === "None" || remoteResult.value.code !== 0) {
     return null;
   }
 
   const remotes = parseRemoteFetchUrls(remoteResult.value.stdout);
-  const remote = pickPrimaryRemote(remotes);
+  // A default cannot change the choice for a single remote. Avoid another
+  // process on the common path. Git exits 1 when no key matches.
+  const config =
+    remotes.size > 1
+      ? yield* runGit(["config", "--get-regexp", "^remote\\..*\\.gh-resolved$"])
+      : undefined;
+  const resolved = config?._tag === "Some" && config.value.code === 0 ? config.value.stdout : "";
+  const remote = pickPrimaryRemote(remotes, resolved);
   return remote
     ? buildRepositoryIdentity({ ...remote, originUrl: remotes.get("origin"), rootPath: cacheKey })
     : null;

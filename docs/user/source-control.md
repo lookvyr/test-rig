@@ -68,6 +68,19 @@ Enable an integration before using any of its features. Test Rig scans it after 
 
 Settings belong to the server environment that owns the repository. If you use more than one environment, configure each one separately.
 
+## Choose the GitHub repository for a fork
+
+If your fork is `origin` and its parent is `upstream`, run `gh repo set-default origin`
+in the checkout on the server machine to use the fork for issues, pull requests
+and workflows. Check the selection with `gh repo set-default --view`. Both Git
+remotes stay in place.
+
+Test Rig uses the selected repository when a fetch remote matches it. Without
+a unique matching default, Test Rig prefers `upstream`, then `origin`. Run
+`gh repo set-default --unset` to restore that behavior. If the project is
+already open, the change takes effect when Test Rig refreshes its repository
+information.
+
 ## Corporate certificates
 
 Test Rig's server and desktop app automatically include the operating system's

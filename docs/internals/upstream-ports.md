@@ -1,5 +1,18 @@
 # Selected upstream ports
 
+## GitHub default repository
+
+Adapted [the initial default selection](https://github.com/pingdotgg/t3code/commit/3126806749f82b60a2e5dfab7ed6ccbf390e324d)
+and [parent repository matching](https://github.com/pingdotgg/t3code/commit/56e58a9866528e11119da38e450676947fae6b40)
+from nightly 6978. The project resolver follows a single `gh repo set-default`
+selection. A named parent must have a fetch remote on the same host. Missing
+or conflicting selections retain the existing remote order. Workflow checks
+still require the URL to belong to the selected project repository.
+
+Test Rig reads the local Git configuration only when several fetch remotes
+can change the result. The resolver clears inherited Git repository selectors
+for its probes and keeps its existing cache and refresh behavior.
+
 ## Workflows
 
 Ported from [nightly 6978](https://github.com/pingdotgg/t3code/tree/aeb0d6df6cba49907edc7dab83446dcfb1b85174/apps/server/src/workflows)

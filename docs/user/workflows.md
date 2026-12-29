@@ -119,6 +119,9 @@ name, tag, thread, issue, pull request or URL.
 ## GitHub and Jira
 
 Use the server's configured GitHub integration for issues and pull requests.
+For a fork, [choose the GitHub repository](./source-control.md#choose-the-github-repository-for-a-fork)
+that owns the issues and pull requests your workflow should use.
+
 [Jira Cloud](./jira.md) requires an enabled connection and permission for
 agent operations on the chosen project. Specify `tracker: "jira"` for a
 Jira trigger, list or create operation on a GitHub project. Specify `scope`
