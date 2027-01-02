@@ -3358,7 +3358,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         readonly suppressLocal?: boolean | undefined;
       },
       fields?: ReadonlyArray<ProjectionRecordField>,
-      filter?: ProjectionRecordFilter,
+      filter?: ProjectionRecordFilter & { readonly ancestorThroughRunId?: RunId },
     ) =>
       Effect.gen(function* () {
         const threadRows = yield* sql<PayloadRow>`
@@ -3385,7 +3385,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               ? yield* sql<PayloadRow>`
                 SELECT payload_json
                 FROM orchestration_v2_projection_turn_items
+                ${filter?.ancestorThroughRunId === undefined ? sql`` : sql`INDEXED BY orchestration_v2_projection_turn_items_window_ordinal_idx`}
                 WHERE ${threadColumn(filter?.turnItemIds ?? filter?.turnItemNodeIds)} = ${threadId}
+                  ${
+                    filter?.ancestorThroughRunId === undefined
+                      ? sql``
+                      : // The covering index skips later payloads. Stored fork markers and
+                        // runless imports can belong to the prefix regardless of run order.
+                        sql`AND inline_work_output >= 0 AND (
+                          type = 'fork' OR run_id IS NULL OR run_id IN (
+                            SELECT run_id FROM orchestration_v2_projection_runs
+                            WHERE thread_id = ${threadId} AND ordinal <= (
+                              SELECT ordinal FROM orchestration_v2_projection_runs
+                              WHERE thread_id = ${threadId} AND run_id = ${filter.ancestorThroughRunId}
+                            )
+                          )
+                        )`
+                  }
                   ${
                     filter?.firstUserMessageItemForMessageId === undefined
                       ? sql``
@@ -4186,6 +4202,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           | { readonly threadId: ThreadId; readonly itemId: TurnItemId }
           | undefined;
       },
+      ancestorThroughRunId?: RunId,
     ): Effect.Effect<OrchestrationV2ThreadProjection, ProjectionStoreV2Error> =>
       Effect.gen(function* () {
         const localWindow =
@@ -4198,9 +4215,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         const projection = yield* readCanonicalProjection(
           threadId,
           localWindow,
-          window !== undefined && seenThreadIds.size > 0
-            ? ["runs", "attempts", "turnItems"]
-            : undefined,
+          seenThreadIds.size > 0 ? ["runs", "attempts", "turnItems"] : undefined,
+          ancestorThroughRunId === undefined ? undefined : { ancestorThroughRunId },
         );
         const forkedFrom = projection.thread.forkedFrom;
         if (forkedFrom?.type !== "run" || seenThreadIds.has(forkedFrom.threadId)) {
@@ -4310,6 +4326,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           forkedFrom.threadId,
           new Set([...seenThreadIds, threadId]),
           sourceWindow,
+          window === undefined ? forkedFrom.runId : undefined,
         );
         return {
           ...projection,
