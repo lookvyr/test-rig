@@ -12,6 +12,7 @@ import * as Stream from "effect/Stream";
 import {
   LiveStreamBufferError,
   makeLiveStreamBudget,
+  measureLiveEvent,
   type RetainedLiveItem,
 } from "./LiveStreamBudget.ts";
 
@@ -145,6 +146,7 @@ export const makeThreadLiveEventCoalescer = <E = never>(options?: {
           (input) =>
             Effect.gen(function* () {
               yield* budget.check;
+              if (input.kind === "event") measureLiveEvent(input);
               const startsWindow = pendingUpdates.size === 0;
               const key = input.kind === "event" ? coalescibleUpdateKey(input) : null;
               if (input.kind === "event" && key !== null) {

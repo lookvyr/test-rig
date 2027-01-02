@@ -1,3 +1,5 @@
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import { extendsTextPrefix, threadWireTextField } from "@t3tools/shared/orchestrationV2ThreadWire";
 import * as Schema from "effect/Schema";
 import * as Arr from "effect/Array";
 import type * as Cause from "effect/Cause";
@@ -34,6 +36,80 @@ function serializedSize(value: object): number {
   const bytes = Buffer.byteLength(JSON.stringify(value));
   serializedSizes.set(value, bytes);
   return bytes;
+}
+
+interface SizedText {
+  readonly text: string;
+  readonly bytes: number;
+}
+
+// Only the text field grows. Share its size across replay, coalescing and
+// subscribers, while charging each wrapper and all of its metadata separately.
+const textSizes = new WeakMap<object, number>();
+const latestTexts = new Map<string, SizedText>();
+let latestTextBytes = 0;
+
+function jsonTextBytes(text: string, previous: SizedText | undefined): number {
+  if (!previous || !extendsTextPrefix(text, previous.text)) {
+    return Buffer.byteLength(JSON.stringify(text)) - 2;
+  }
+  const start = previous.text.length;
+  if (start === text.length) return previous.bytes;
+  // JSON escapes lone surrogates as six bytes apiece. Together they take four.
+  const before = text.charCodeAt(start - 1);
+  const after = text.charCodeAt(start);
+  const splitPair = before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff;
+  return (
+    previous.bytes + Buffer.byteLength(JSON.stringify(text.slice(start))) - 2 - (splitPair ? 8 : 0)
+  );
+}
+
+function streamingField(event: OrchestrationV2DomainEvent) {
+  if (event.type !== "plan.updated" || event.payload.kind !== "proposed_plan") {
+    return threadWireTextField(event);
+  }
+  const payload = event.payload;
+  return {
+    key: JSON.stringify([event.threadId, payload.runId, "plan", payload.id]),
+    streaming: payload.status === "draft" || payload.status === "active",
+    text: payload.markdown,
+    replace: (markdown: string) => ({ ...event, payload: { ...payload, markdown } }),
+  };
+}
+
+/** Prime the ordinary budget with the exact JSON size, without serializing an unchanged prefix. */
+export function measureLiveEvent<A extends { readonly event: OrchestrationV2DomainEvent }>(
+  value: A,
+): A {
+  if (serializedSizes.has(value)) return value;
+  const field = streamingField(value.event);
+  if (!field) return value;
+
+  const payload = value.event.payload;
+  let bytes = textSizes.get(payload);
+  if (bytes === undefined) {
+    const previous = latestTexts.get(field.key);
+    if (!previous && !field.streaming) return value;
+    bytes = jsonTextBytes(field.text, previous);
+    textSizes.set(payload, bytes);
+    if (previous) {
+      latestTexts.delete(field.key);
+      latestTextBytes -= previous.bytes;
+    }
+    if (field.streaming && bytes <= LIVE_STREAM_MAX_SERIALIZED_BYTES) {
+      latestTexts.set(field.key, { text: field.text, bytes });
+      latestTextBytes += bytes;
+      // A stream can disappear without a final event. Bound the cache across all subscribers.
+      while (latestTexts.size > 32 || latestTextBytes > LIVE_STREAM_MAX_SERIALIZED_BYTES) {
+        const [key, oldest] = latestTexts.entries().next().value!;
+        latestTexts.delete(key);
+        latestTextBytes -= oldest.bytes;
+      }
+    }
+  }
+  const envelope = { ...value, event: field.replace("") };
+  serializedSizes.set(value, Buffer.byteLength(JSON.stringify(envelope)) + bytes);
+  return value;
 }
 
 /** One budget covers one subscription and its delivery stream, including the batch waiting for an RPC ACK. */

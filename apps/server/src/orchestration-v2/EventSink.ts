@@ -25,7 +25,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
+import { measureLiveEvent, replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
 import type { UnsequencedProjectEvent } from "./Services/OrchestrationEventStore.ts";
 import { projectDomainEventForWire } from "./WireProjection.ts";
 
@@ -1003,7 +1003,8 @@ const baseLayer: Layer.Layer<
               afterSequence,
               filter: matches,
               replay,
-              project: (stored) => ({ ...stored, event: projectDomainEventForWire(stored.event) }),
+              project: (stored) =>
+                measureLiveEvent({ ...stored, event: projectDomainEventForWire(stored.event) }),
             });
           }
           const subscription = yield* PubSub.subscribe(pubsub);

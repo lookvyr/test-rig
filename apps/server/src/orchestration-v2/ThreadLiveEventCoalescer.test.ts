@@ -1,6 +1,7 @@
 import {
   EventId,
   MessageId,
+  NodeId,
   PlanId,
   OrchestrationV2ThreadWireItem,
   OrchestrationV2ThreadStreamItem,
@@ -24,6 +25,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { describe, expect } from "vite-plus/test";
+import { makeLiveStreamBudget, measureLiveEvent } from "./LiveStreamBudget.ts";
 import {
   coalesceLiveUpdatedEvents,
   coalesceThreadLiveStream,
@@ -185,6 +187,90 @@ describe("Thread stream text deltas", () => {
       },
     };
   }
+
+  it.effect(
+    "charges exact JSON bytes for appends, split Unicode, edits and interleaved streams",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const budget = yield* makeLiveStreamBudget();
+          const nodeId = NodeId.make("plan-node");
+          const texts = [prefix + '"\\\n\u0000é漢\ud83d'];
+          for (const delta of ["\ude00", "\udfff", "\ud800", "end"])
+            texts.push(texts.at(-1)! + delta);
+          texts.push(
+            "replaced " + prefix,
+            "short",
+            "short",
+            "shorter",
+            "shØrter",
+            "shØrter!",
+            "a".repeat(200_000),
+            "a".repeat(200_000) + "🌙",
+          );
+          for (const [index, text] of texts.entries()) {
+            const sequence = index + 1;
+            const updates: ThreadEvent[] = [
+              makeStreamingMessage(sequence, { text }),
+              makeTextItem(sequence, { text }),
+              makeTextItem(sequence, { text, type: "reasoning" }),
+              plan(sequence, text),
+              {
+                kind: "event",
+                sequence,
+                event: {
+                  id: EventId.make("plan-" + sequence),
+                  type: "plan.updated",
+                  threadId,
+                  runId,
+                  occurredAt: now,
+                  nodeId,
+                  payload: {
+                    id: PlanId.make("plan"),
+                    threadId,
+                    runId,
+                    nodeId,
+                    kind: "proposed_plan",
+                    markdown: text,
+                    status: "active",
+                  },
+                },
+              },
+            ];
+            for (const update of updates) {
+              // The same payload reaches different envelopes before and after coalescing.
+              for (const value of [{ sequence, commandId: null, event: update.event }, update]) {
+                const retained = yield* budget.retain(measureLiveEvent(value));
+                expect(retained.serializedBytes).toBe(Buffer.byteLength(encodeEvent(value)));
+                budget.release([retained]);
+              }
+            }
+          }
+        }),
+      ),
+  );
+
+  it.effect("allows an exact-size streamed replacement and rejects one extra byte", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const first = makeStreamingMessage(1, { text: prefix + "\ud83d" });
+        const limit = makeStreamingMessage(2, { text: prefix + "🌙abc" });
+        const maxSerializedBytes = Buffer.byteLength(encodeEvent(limit));
+        const coalescer = yield* makeThreadLiveEventCoalescer({ maxSerializedBytes });
+        yield* coalescer.offerAll([first, limit]);
+        expect(yield* coalescer.usage).toEqual({
+          retainedItems: 1,
+          retainedSerializedBytes: maxSerializedBytes,
+        });
+        const overflow = yield* coalescer
+          .offer(makeStreamingMessage(3, { text: prefix + "🌙abcd" }))
+          .pipe(Effect.result);
+        expect(overflow._tag).toBe("Failure");
+        yield* coalescer.closed;
+        expect(yield* coalescer.usage).toEqual({ retainedItems: 0, retainedSerializedBytes: 0 });
+      }),
+    ),
+  );
 
   it("round-trips interleaved appends, corrections, metadata and cancellation through RPC JSON", () => {
     const events = [

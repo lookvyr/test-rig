@@ -10,7 +10,12 @@ const MAX_BASES = 8;
 const MAX_BASE_LENGTH = 128 * 1024;
 const MIN_PREFIX_LENGTH = 96;
 
-function textField(event: OrchestrationV2DomainEvent) {
+// V8 can compare equal slices in bulk, even for long, non-ASCII responses.
+export function extendsTextPrefix(text: string, prefix: string): boolean {
+  return text.length >= prefix.length && text.slice(0, prefix.length) === prefix;
+}
+
+export function threadWireTextField(event: OrchestrationV2DomainEvent) {
   if (event.type === "message.updated" && event.payload.role === "assistant") {
     const payload = event.payload;
     if (event.threadId !== payload.threadId) return;
@@ -42,7 +47,7 @@ function textField(event: OrchestrationV2DomainEvent) {
   };
 }
 
-type Field = NonNullable<ReturnType<typeof textField>>;
+type Field = NonNullable<ReturnType<typeof threadWireTextField>>;
 
 function makeBases() {
   const bases = new Map<string, { sequence: number; text: string }>();
@@ -66,7 +71,7 @@ export function makeThreadWireEncoder() {
       if (item.kind !== "unknown-event") bases.clear();
       return item;
     }
-    const field = textField(item.event);
+    const field = threadWireTextField(item.event);
     if (!field) return item;
     const base = bases.get(field.key);
     remember(field, item.sequence, field.text);
@@ -76,7 +81,7 @@ export function makeThreadWireEncoder() {
       item.sequence <= base.sequence ||
       base.text.length < MIN_PREFIX_LENGTH ||
       base.text.length >= field.text.length ||
-      !field.text.startsWith(base.text)
+      !extendsTextPrefix(field.text, base.text)
     )
       return item;
     return {
@@ -97,7 +102,7 @@ export function makeThreadWireDecoder() {
       if (item.kind !== "unknown-event") bases.clear();
       return item;
     }
-    const field = textField(item.event);
+    const field = threadWireTextField(item.event);
     if (item.kind === "event") {
       if (field) remember(field, item.sequence, field.text);
       return item;
