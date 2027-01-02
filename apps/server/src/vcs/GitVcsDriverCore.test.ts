@@ -2763,6 +2763,43 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect.each(["main", "release/v1.0=stable"])(
+      "pull protects ignored files and preserves merge options on %s",
+      (branch) =>
+        Effect.gen(function* () {
+          const remote = yield* makeTmpDir("git-pull-source-");
+          const cwd = yield* makeTmpDir("git-pull-checkout-");
+          yield* initRepoWithCommit(remote);
+          yield* git(remote, ["branch", "-M", branch]);
+          yield* git(cwd, ["clone", remote, "."]);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const before = yield* git(cwd, ["rev-parse", "HEAD"]);
+          yield* writeTextFile(cwd, ".git/info/exclude", "CLAUDE.md\n.env\n");
+          yield* writeTextFile(cwd, "CLAUDE.md", "private notes\n");
+          yield* writeTextFile(cwd, ".env", "keep\n");
+          yield* writeTextFile(remote, "CLAUDE.md", "shared notes\n");
+          yield* git(remote, ["add", "-f", "CLAUDE.md"]);
+          yield* git(remote, ["commit", "--no-gpg-sign", "-m", "Track shared instructions"]);
+
+          const failure = yield* driver.pullCurrentBranch(cwd).pipe(Effect.flip);
+          assert.include(failure.detail, "Untracked files would be overwritten");
+          assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), before);
+          assert.equal(NodeFS.readFileSync(`${cwd}/CLAUDE.md`, "utf8"), "private notes\n");
+          NodeFS.renameSync(`${cwd}/CLAUDE.md`, `${cwd}/CLAUDE.md.local`);
+
+          const key = `branch.${branch}.mergeOptions`;
+          yield* git(cwd, ["config", key, "--verify-signatures"]);
+          yield* driver.pullCurrentBranch(cwd).pipe(Effect.flip);
+          assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), before);
+          assert.equal(yield* git(cwd, ["config", "--get", key]), "--verify-signatures");
+          yield* git(cwd, ["config", key, "--no-stat"]);
+          assert.equal((yield* driver.pullCurrentBranch(cwd)).status, "pulled");
+          assert.equal(yield* git(cwd, ["config", "--get", key]), "--no-stat");
+          assert.equal(NodeFS.readFileSync(`${cwd}/CLAUDE.md`, "utf8"), "shared notes\n");
+          assert.equal(NodeFS.readFileSync(`${cwd}/.env`, "utf8"), "keep\n");
+        }),
+    );
+
     it.effect("pushes with upstream setup and skips when already up to date", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

@@ -2486,10 +2486,50 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ["rev-parse", "HEAD"],
       true,
     ).pipe(Effect.map((stdout) => stdout.trim()));
-    yield* executeGit("GitVcsDriver.pullCurrentBranch.pull", cwd, ["pull", "--ff-only"], {
-      timeoutMs: 30_000,
-      fallbackErrorDetail: "git pull failed",
+    // Pull has no --no-overwrite-ignore flag. Pass it to the merge for this call
+    // only, preserving branch options such as --verify-signatures. GIT_CONFIG
+    // redirects 'git config' alone, so ignore it to read the same settings as pull.
+    const key = `branch.${refName}.mergeOptions`;
+    const readArgs = ["config", "--get", key];
+    const readOperation = "GitVcsDriver.pullCurrentBranch.mergeOptions";
+    const config = yield* executeGit(readOperation, cwd, readArgs, {
+      env: { GIT_CONFIG: undefined },
+      allowNonZeroExit: true,
     });
+    if (config.exitCode !== 0 && config.exitCode !== 1) {
+      return yield* new GitCommandError({
+        ...gitCommandContext({ operation: readOperation, cwd, args: readArgs }),
+        detail: "Cannot read the branch's merge options.",
+      });
+    }
+    const options = `${config.stdout.trim()} --no-overwrite-ignore`.trimStart();
+    // -c also works with Git before 2.31, but splits on the first '='.
+    const inEnv = refName.includes("=");
+    const index = Number(process.env.GIT_CONFIG_COUNT ?? 0);
+    const args = [...(inEnv ? [] : ["-c", `${key}=${options}`]), "pull", "--ff-only"];
+    const operation = "GitVcsDriver.pullCurrentBranch.pull";
+    const pull = yield* executeGitWithStableDiagnostics(operation, cwd, args, {
+      timeoutMs: 30_000,
+      allowNonZeroExit: true,
+      env: inEnv
+        ? {
+            GIT_CONFIG_COUNT: String(index + 1),
+            [`GIT_CONFIG_KEY_${index}`]: key,
+            [`GIT_CONFIG_VALUE_${index}`]: options,
+          }
+        : {},
+    });
+    if (pull.exitCode !== 0) {
+      return yield* new GitCommandError({
+        ...gitCommandContext({ operation, cwd, args }),
+        detail: pull.stderr.includes("untracked working tree files would be overwritten")
+          ? "Untracked files would be overwritten by the pull. Move them aside and try again."
+          : "git pull failed",
+        ...(pull.exitCode === null ? {} : { exitCode: pull.exitCode }),
+        stdoutLength: pull.stdout.length,
+        stderrLength: pull.stderr.length,
+      });
+    }
     const afterSha = yield* runGitStdout(
       "GitVcsDriver.pullCurrentBranch.afterSha",
       cwd,

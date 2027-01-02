@@ -1,4 +1,4 @@
-import type { VcsStatusResult } from "@t3tools/contracts";
+import { GitCommandError, type VcsStatusResult } from "@t3tools/contracts";
 import { assert, describe, expect, it } from "vite-plus/test";
 import {
   buildGitActionProgressStages,
@@ -7,7 +7,9 @@ import {
   resolveAutoFeatureBranchName,
   resolveDefaultBranchActionDialogCopy,
   resolveLiveThreadBranchUpdate,
+  resolvePullErrorDescription,
   resolveQuickAction,
+  resolveReviewQuickAction,
   resolveThreadBranchUpdate,
   resolveThreadBranchMetadataPatch,
 } from "./GitActionsControl.logic";
@@ -370,9 +372,43 @@ describe("when: ref is clean, up to date, and has no open PR", () => {
 });
 
 describe("when: ref is behind upstream", () => {
+  it("shows the recovery instructions without the Git command and checkout path", () => {
+    const error = new GitCommandError({
+      command: "git pull --ff-only",
+      operation: "GitVcsDriver.pullCurrentBranch.pull",
+      cwd: "/projects/checkout",
+      detail: "Untracked files would be overwritten by the pull. Move them aside and try again.",
+    });
+    assert.equal(resolvePullErrorDescription(error), error.detail);
+    assert.equal(resolvePullErrorDescription(new Error("Disconnected")), "Disconnected");
+  });
+
   it("resolveQuickAction returns pull", () => {
     const quick = resolveQuickAction(status({ behindCount: 2 }), false);
     assert.deepInclude(quick, { kind: "run_pull", label: "Pull", disabled: false });
+  });
+
+  it("offers Pull in Review only for a clean, behind-only checkout", () => {
+    const review = (changes: Partial<VcsStatusResult>, staged = 0, busy = false) => {
+      const current = status({ behindCount: 1, ...changes });
+      return resolveReviewQuickAction(current, staged, busy, buildMenuItems(current, busy));
+    };
+    assert.deepInclude(review({}), { kind: "run_pull", disabled: false });
+    assert.deepInclude(review({ hasWorkingTreeChanges: true }), {
+      action: "commit",
+      disabled: true,
+    });
+    assert.deepInclude(review({ hasWorkingTreeChanges: true }, 1), {
+      action: "commit",
+      label: "Commit 1 file",
+      disabled: false,
+    });
+    assert.deepInclude(review({ aheadCount: 1 }), { action: "push", disabled: true });
+    assert.deepInclude(review({ aheadCount: 1, behindCount: 0 }), {
+      action: "push",
+      disabled: false,
+    });
+    assert.isTrue(review({}, 0, true).disabled);
   });
 
   it("buildMenuItems disables push and create PR", () => {

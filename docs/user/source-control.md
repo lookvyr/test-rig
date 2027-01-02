@@ -135,6 +135,11 @@ remote, Test Rig pulls it, but only on a checkout with no local commits or uncom
 changes. Other branches are never pulled automatically, and a fetch interval of `0`
 turns automatic pulls off along with background fetches.
 
+When your checkout is clean and only behind its upstream, open **Changes**
+and choose **Pull** in the Review panel.
+Manual and automatic pulls stop if an incoming file would replace a local
+ignored file, such as `.env`. Move your local copy aside before pulling again.
+
 Test Rig refreshes remote branch status in the background. The default fetch interval is 30 seconds. Change it in **Settings** → **Maintenance** → **Background activity**: choose **Advanced**, then set **Git fetch interval**. Set the interval to `0` if Git should contact remotes only after an explicit action.
 
 The background-activity policy can pause a scheduled fetch while the machine is locked, on battery, or in another restricted state. The fetch interval controls how often a refresh becomes eligible to run.

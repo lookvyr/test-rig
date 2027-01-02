@@ -53,8 +53,10 @@ import {
   type DefaultBranchConfirmableAction,
   requiresDefaultBranchConfirmation,
   resolveDefaultBranchActionDialogCopy,
+  resolvePullErrorDescription,
   resolveThreadBranchMetadataPatch,
   resolveQuickAction,
+  resolveReviewQuickAction,
   resolveThreadBranchUpdate,
 } from "./GitActionsControl.logic";
 import { AnimatedHeight } from "./AnimatedHeight";
@@ -1171,26 +1173,13 @@ export default function GitActionsControl({
     [activeSourceControlProviderEnabled, gitStatusForActions, hasPrimaryRemote, isGitActionRunning],
   );
   const quickAction = useMemo(() => {
-    if (stagedOnly && (allFiles.length > 0 || !gitStatusForActions?.aheadCount)) {
-      return {
-        label:
-          allFiles.length > 0
-            ? `Commit ${allFiles.length} ${allFiles.length === 1 ? "file" : "files"}`
-            : "Commit",
-        disabled: isGitActionRunning || allFiles.length === 0,
-        kind: "run_action",
-        action: "commit",
-        ...(allFiles.length === 0 ? { hint: "Stage files to commit them." } : {}),
-      } satisfies GitQuickAction;
-    }
     if (stagedOnly) {
-      const pushItem = gitActionMenuItems.find((item) => item.id === "push");
-      return {
-        label: "Push",
-        disabled: !pushItem || pushItem.disabled,
-        kind: "run_action",
-        action: "push",
-      } satisfies GitQuickAction;
+      return resolveReviewQuickAction(
+        gitStatus,
+        allFiles.length,
+        isGitActionRunning,
+        gitActionMenuItems,
+      );
     }
     return resolveQuickAction(
       gitStatusForActions,
@@ -1204,6 +1193,7 @@ export default function GitActionsControl({
     );
   }, [
     activeSourceControlProviderEnabled,
+    gitStatus,
     gitStatusForActions,
     hasEnabledSourceControlProvider,
     hasPrimaryRemote,
@@ -1621,7 +1611,7 @@ export default function GitActionsControl({
             stackedThreadToast({
               type: "error",
               title: "Pull failed",
-              description: error instanceof Error ? error.message : "An error occurred.",
+              description: resolvePullErrorDescription(error),
               ...(threadToastData !== undefined ? { data: threadToastData } : {}),
             }),
           );
@@ -1629,6 +1619,7 @@ export default function GitActionsControl({
         }
 
         const pullResult = result.value;
+        onActionComplete?.();
         toastManager.update(toastId, {
           type: "success",
           title: pullResult.status === "pulled" ? "Pulled" : "Already up to date",

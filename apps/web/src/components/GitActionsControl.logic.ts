@@ -1,9 +1,11 @@
-import type {
-  GitRunStackedActionResult,
-  GitStackedAction,
-  VcsStatusResult,
+import {
+  GitCommandError,
+  type GitRunStackedActionResult,
+  type GitStackedAction,
+  type VcsStatusResult,
 } from "@t3tools/contracts";
 import { isTemporaryWorktreeBranch } from "@t3tools/shared/git";
+import * as Schema from "effect/Schema";
 import {
   DEFAULT_CHANGE_REQUEST_TERMINOLOGY,
   getChangeRequestTerminology,
@@ -170,6 +172,44 @@ export function buildMenuItems(
           dialogAction: "create_pr",
         },
   ];
+}
+
+const isGitCommandError = Schema.is(GitCommandError);
+
+export function resolvePullErrorDescription(error: unknown): string {
+  // The command and checkout path can fill the toast before the recovery instructions.
+  if (isGitCommandError(error)) return error.detail;
+  return error instanceof Error ? error.message : "An error occurred.";
+}
+
+/** The review panel commits only staged files. Pull still needs the real checkout status. */
+export function resolveReviewQuickAction(
+  gitStatus: VcsStatusResult | null,
+  stagedCount: number,
+  isBusy: boolean,
+  menuItems: ReadonlyArray<GitActionMenuItem>,
+): GitQuickAction {
+  if (stagedCount === 0) {
+    const action = resolveQuickAction(gitStatus, isBusy);
+    if (action.kind === "run_pull") return action;
+    if (gitStatus?.aheadCount) {
+      const pushItem = menuItems.find((item) => item.id === "push");
+      return {
+        label: "Push",
+        disabled: !pushItem || pushItem.disabled,
+        kind: "run_action",
+        action: "push",
+      };
+    }
+  }
+  return {
+    label:
+      stagedCount > 0 ? `Commit ${stagedCount} ${stagedCount === 1 ? "file" : "files"}` : "Commit",
+    disabled: isBusy || stagedCount === 0,
+    kind: "run_action",
+    action: "commit",
+    ...(stagedCount === 0 ? { hint: "Stage files to commit them." } : {}),
+  };
 }
 
 export function resolveQuickAction(
