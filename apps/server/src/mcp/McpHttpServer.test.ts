@@ -177,7 +177,7 @@ it.effect(
       for (const target of [
         { modelId: "wrong" },
         { environmentId: "peer" },
-        { projectId: "other" },
+        { projectID: "other" },
       ]) {
         for (const value of [target, encodeJsonText(target)]) {
           const error = yield* reject("delegate_task", { task: "Inspect", target: value });
@@ -200,6 +200,7 @@ it.effect("accepts advertised nulls, provider options and JSON-encoded targets",
   return Effect.gen(function* () {
     const task = "Inspect";
     const target = {
+      projectId: "other",
       providerInstanceId: "codex",
       model: "test-model",
       options: { effort: "high" },

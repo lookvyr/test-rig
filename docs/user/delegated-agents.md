@@ -57,7 +57,7 @@ and Jira actions that need confirmation still ask in Full access.
 
 ## Workspace
 
-App-owned delegated agents share the parent's current checkout by default,
+In the same project, delegated agents share the parent's current checkout by default,
 including its branch, worktree, and uncommitted changes. Edits made by either
 agent are visible to the other immediately. Give parallel agents distinct files
 or tasks when they will edit the same checkout.
@@ -67,6 +67,19 @@ checkout. It starts from the parent's current local Git commit. Uncommitted
 changes are not copied. Project setup runs for a new worktree unless explicitly
 skipped; synchronous setup completes before the child starts. A folder without
 a Git commit cannot create an isolated child.
+
+You can ask the parent to delegate to another project on the same Test Rig
+server. Name the project and say whether you want a separate worktree. For
+example, “Have Claude check the release notes in Docs in its own worktree and
+report back here.”
+
+By default the child uses the other project's root folder, including its
+uncommitted edits. A new worktree starts from that project's default branch
+when available. A Scratch child gets a folder of its own. The parent's branch,
+issue links and pull requests stay with the parent. The child uses the
+destination project's tools and setup. Its questions and results come back
+to the parent as usual. Hover over the agent in the conversation to see its
+project and workspace.
 
 Stopping preparation closes its setup terminal and removes the newly created
 checkout. Once the child has started, Stop preserves its worktree and edits.
@@ -213,9 +226,11 @@ task also removes that task's queued turns, including held requests from its
 parent. An abandoned task without a surviving run can be cancelled too.
 
 Finish or cancel active delegated work before archiving its parent. Deleting
-a parent conversation also deletes its app-owned children, including archived
-descendants. Independent forks stay available. Removing a worktree is a separate
-decision.
+a parent conversation or removing its project also deletes its app-owned
+children, including archived descendants and children in other projects.
+Removing only the child's project cancels its active task and leaves the
+parent conversation available. Independent forks stay available. Removing
+a worktree is a separate decision.
 
 ## Follow-ups
 

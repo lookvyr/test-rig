@@ -927,6 +927,17 @@ describe("OrchestratorMcpService provider resolution", () => {
       );
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const rejected = yield* service
+          .createThreads(scope, {
+            clientRequestId: "mixed-batch",
+            threads: [
+              { prompt: "First" },
+              { prompt: "Second", target: { projectId: ProjectId.make("other") } },
+            ],
+          })
+          .pipe(Effect.flip);
+        assert.equal(rejected.code, "invalid_request");
+        assert.deepEqual(selections, []);
         yield* service.createThreads(scope, {
           clientRequestId: "batch",
           threads: [

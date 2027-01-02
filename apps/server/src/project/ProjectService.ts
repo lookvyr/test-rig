@@ -559,6 +559,7 @@ export const make = Effect.gen(function* () {
   const deleteChildThread = Effect.fn("ProjectService.deleteChildThread")(function* (
     input: ProjectDeleteInput,
     threadId: ThreadId,
+    projectId = input.projectId,
   ) {
     yield* legacyImporter.ensureTranscript(threadId);
     const projection = yield* threadProjections.getThreadRecords(threadId, [
@@ -569,7 +570,7 @@ export const make = Effect.gen(function* () {
       "subagents",
       "providerSessions",
     ]);
-    if (projection.thread.deletedAt !== null || projection.thread.projectId !== input.projectId) {
+    if (projection.thread.deletedAt !== null || projection.thread.projectId !== projectId) {
       return;
     }
     const command = {
@@ -606,6 +607,26 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  // Under the parent's lock, include nested work outside the project's snapshot.
+  // Delete descendants first so a failed removal can find them again on retry.
+  const deleteNestedChildren = Effect.fn("ProjectService.deleteNestedChildren")(function* (
+    input: ProjectDeleteInput,
+    parentId: ThreadId,
+    claimed: Set<ThreadId>,
+  ): Effect.fn.Return<void, Effect.Error<ReturnType<typeof deleteChildThread>>> {
+    for (const child of yield* threadProjections.listNestedChildren(parentId)) {
+      if (claimed.has(child.threadId)) continue;
+      claimed.add(child.threadId);
+      yield* threadCommands.withLock(
+        child.threadId,
+        Effect.andThen(
+          deleteNestedChildren(input, child.threadId, claimed),
+          deleteChildThread(input, child.threadId, child.projectId),
+        ),
+      );
+    }
+  });
+
   /** Refuse a non-empty project without force, else delete its live threads first. */
   const deleteChildThreads = Effect.fn("ProjectService.deleteChildThreads")(function* (
     input: ProjectDeleteInput,
@@ -625,12 +646,24 @@ export const make = Effect.gen(function* () {
     if (projectThreads.length > 0 && input.force !== true) {
       return yield* new ProjectNotEmptyError({ projectId });
     }
-    // Delete children durably before the project so a failed cascade can be retried.
+    // Each listed thread gets its own turn. Also catch children admitted after the snapshot.
+    const claimed = new Set(projectThreads.map((thread) => thread.id));
     yield* Effect.forEach(
       projectThreads,
       (thread) =>
         threadCommands
-          .withDeletionLock(threadCommands.withLock(thread.id, deleteChildThread(input, thread.id)))
+          .withDeletionLock(
+            threadCommands.withLock(
+              thread.id,
+              Effect.gen(function* () {
+                const current = yield* threadProjections.getThread(thread.id);
+                if (current.deletedAt === null && current.projectId === projectId) {
+                  yield* deleteNestedChildren(input, thread.id, claimed);
+                  yield* deleteChildThread(input, thread.id);
+                }
+              }),
+            ),
+          )
           .pipe(
             Effect.mapError(
               (cause) =>
@@ -658,6 +691,7 @@ export const make = Effect.gen(function* () {
       yield* projectEnrichment.invalidate([existing.value.workspaceRoot]);
       return yield* readCommitted(projectId);
     },
+    (effect, input) => threadCommands.withProjectLock(input.projectId, effect),
   );
 
   const enrichShell = Effect.fn("ProjectService.enrichShell")(function* (

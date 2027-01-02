@@ -135,6 +135,11 @@ export const OrchestratorMcpModelSelection = Schema.Union([
 ]);
 
 export const OrchestratorMcpTarget = Schema.Struct({
+  projectId: Schema.optional(
+    ProjectId.annotate({
+      description: "Local project from `t3_project_list`. Defaults to this project.",
+    }),
+  ),
   providerInstanceId: Schema.optional(
     ProviderInstanceId.annotate({
       description: "Provider instance id from `orchestrator_capabilities`.",
@@ -218,7 +223,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   isolation: Schema.optional(
     Schema.Literals(["shared", "worktree"]).annotate({
       description:
-        "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out.",
+        "'shared' (default): parent checkout. 'worktree': new checkout from the parent commit. In another project: its root or a worktree from its default branch. Uncommitted edits stay out of worktrees.",
     }),
   ),
   runSetupScript: Schema.optional(Schema.Boolean).annotate({

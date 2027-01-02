@@ -2102,7 +2102,7 @@ const make = Effect.gen(function* () {
     );
 
   /** The project's default branch, as a bare name: launch fetches it from origin itself. */
-  const resolveScheduledTaskBaseRef = (cwd: string) =>
+  const resolveProjectBaseRef = (cwd: string, fallback: string) =>
     Effect.gen(function* () {
       const conventional = ["main", "master"];
       const remoteName = yield* gitDriver
@@ -2123,7 +2123,7 @@ const make = Effect.gen(function* () {
       for (const branch of conventional) {
         if (yield* refExists(cwd, `refs/heads/${branch}`)) return branch;
       }
-      return "main";
+      return fallback;
     });
 
   /**
@@ -2136,7 +2136,7 @@ const make = Effect.gen(function* () {
       const { workspaceRoot } = yield* requireProject(projectId);
       return {
         type: "worktree",
-        baseRef: yield* resolveScheduledTaskBaseRef(workspaceRoot),
+        baseRef: yield* resolveProjectBaseRef(workspaceRoot, "main"),
         startFromOrigin: true,
       } satisfies ScheduledTask["workspaceStrategy"];
     });
@@ -2747,6 +2747,11 @@ const make = Effect.gen(function* () {
             return yield* finishDelegation(Effect.succeed(previous.value));
           }
         }
+        const otherProject =
+          input.target?.projectId === undefined ||
+          input.target.projectId === parent.thread.projectId
+            ? undefined
+            : yield* requireProject(input.target.projectId);
         const providers = yield* loadProviders;
         const target = yield* resolveTargetRechecking({
           parent,
@@ -2768,6 +2773,7 @@ const make = Effect.gen(function* () {
           creationSource: "mcp",
           commandId,
           parentThreadId: scope.threadId,
+          ...(otherProject === undefined ? {} : { projectId: otherProject.id }),
           parentRunId: parentRun.id,
           parentNodeId: parentRun.rootNodeId,
           task: taskPrompt(input),
@@ -2781,26 +2787,27 @@ const make = Effect.gen(function* () {
           completionWake: input.mode === "wait" ? "settled_only" : "always",
         } satisfies Extract<OrchestrationV2Command, { readonly type: "delegated_task.request" }>;
         let workspaceStrategy: ThreadLaunchService.ThreadLaunchWorkspaceStrategy | undefined;
-        if (input.isolation === "worktree") {
-          const project = yield* projects
-            .getById(parent.thread.projectId)
-            .pipe(
-              Effect.mapError(() =>
-                failure("invalid_request", "Unable to read the parent project."),
-              ),
-            );
-          if (Option.isNone(project))
-            return yield* failure("invalid_request", "The parent project was not found.");
-          const cwd = project.value.workspaceRoot;
+        const ownFolder =
+          otherProject === undefined
+            ? undefined
+            : yield* threadLaunch
+                .admitChild({ commandId, projectId: otherProject.id, text: input.task })
+                .pipe(Effect.mapError((error) => failure("invalid_request", error.message)));
+        if (ownFolder !== undefined) {
+          workspaceStrategy = { type: "existing_worktree", worktreePath: ownFolder };
+        } else if (input.isolation === "worktree") {
+          const project = otherProject ?? (yield* requireProject(parent.thread.projectId));
+          const cwd = project.workspaceRoot;
+          const parentWorktreePath = otherProject === undefined ? parent.thread.worktreePath : null;
           const hasOtherRepositories = yield* taskFolders.covers({
             workspaceRoot: cwd,
-            addedFolders: project.value.addedFolders ?? [],
+            addedFolders: project.addedFolders ?? [],
           });
           const parentTaskFolder =
-            hasOtherRepositories && parent.thread.worktreePath !== null
-              ? Option.getOrUndefined(yield* taskFolders.find(parent.thread.worktreePath))
+            hasOtherRepositories && parentWorktreePath !== null
+              ? Option.getOrUndefined(yield* taskFolders.find(parentWorktreePath))
               : undefined;
-          if (parentTaskFolder !== undefined && parentTaskFolder.projectId !== project.value.id)
+          if (parentTaskFolder !== undefined && parentTaskFolder.projectId !== project.id)
             return yield* failure(
               "invalid_request",
               "The parent task folder belongs to another project. Use shared isolation.",
@@ -2808,11 +2815,11 @@ const make = Effect.gen(function* () {
           const plan = hasOtherRepositories
             ? yield* taskFolders
                 .plan({
-                  projectId: project.value.id,
+                  projectId: project.id,
                   repositories: parentTaskFolder?.repositories.map((repository) => ({
                     path: repository.repositoryPath,
                   })),
-                  includeAllRepositories: parent.thread.worktreePath === null,
+                  includeAllRepositories: parentWorktreePath === null,
                 })
                 .pipe(Effect.mapError((error) => failure("invalid_request", error.detail)))
             : undefined;
@@ -2823,11 +2830,21 @@ const make = Effect.gen(function* () {
             );
           // A plain project folder has no HEAD of its own. Each selected repository
           // uses the parent's branch when available and its own default otherwise.
-          let baseRef = parent.thread.branch ?? "HEAD";
-          if (plan?.projectIsWorktree !== false) {
+          let baseRef = "HEAD";
+          if (otherProject !== undefined && plan?.projectIsWorktree !== false) {
+            baseRef = yield* resolveProjectBaseRef(cwd, "HEAD");
+            if (baseRef === "HEAD" && !(yield* refExists(cwd, baseRef))) {
+              return yield* failure(
+                "invalid_request",
+                "Worktree isolation requires a destination repository with a commit.",
+              );
+            }
+          } else if (otherProject === undefined && plan?.projectIsWorktree === false) {
+            baseRef = parent.thread.branch ?? "HEAD";
+          } else if (otherProject === undefined) {
             const base = yield* gitDriver
               .resolveCommit({
-                cwd: parent.thread.worktreePath ?? cwd,
+                cwd: parentWorktreePath ?? cwd,
                 revision: "HEAD",
               })
               .pipe(
@@ -2838,7 +2855,7 @@ const make = Effect.gen(function* () {
                   ),
                 ),
               );
-            if (parent.thread.worktreePath !== null)
+            if (parentWorktreePath !== null)
               yield* gitDriver
                 .resolveCommit({ cwd, revision: base.commitSha })
                 .pipe(
@@ -2862,7 +2879,7 @@ const make = Effect.gen(function* () {
           workspaceStrategy = {
             type: "worktree",
             baseRef,
-            startFromOrigin: false,
+            startFromOrigin: otherProject !== undefined,
             ...(plan === undefined
               ? {}
               : { repositories: plan.chosen.map(({ path }) => ({ path })) }),
@@ -2877,6 +2894,7 @@ const make = Effect.gen(function* () {
                 : {
                     workspaceStrategy,
                     runSetupScript:
+                      workspaceStrategy.type === "worktree" &&
                       interactionMode === "default" &&
                       isOfferedRuntimeMode(runtimeMode) &&
                       input.runSetupScript !== false,
@@ -3047,6 +3065,18 @@ const make = Effect.gen(function* () {
           return yield* failure(
             "parent_not_active",
             "Thread creation requires an active run owned by this MCP provider session.",
+          );
+        }
+        // Validate every destination before creating the first thread in the batch.
+        if (
+          input.threads.some(
+            ({ target }) =>
+              target?.projectId !== undefined && target.projectId !== parent.thread.projectId,
+          )
+        ) {
+          return yield* failure(
+            "invalid_request",
+            "create_threads uses this project. For another project use delegate_task or t3_thread_launch.",
           );
         }
         const parentNodeId = parentRun.rootNodeId;

@@ -1,5 +1,35 @@
 # Selected upstream ports
 
+## Nightly 7137
+
+Adapted five changes from [nightly 7137](https://github.com/pingdotgg/t3code/releases/tag/v0.1.19-nightly.20270101.7137).
+
+- [Retired Workflow waits](https://github.com/pingdotgg/t3code/pull/68958)
+  and [trigger recovery](https://github.com/pingdotgg/t3code/pull/68959)
+  isolate unavailable definitions during a sweep. Startup retains schedule
+  and issue cursors when a definition cannot load. A successful reload
+  still prunes triggers the author removed. After a restart, a timed wait
+  or durable sleep resumes work once provider recovery has finished.
+- [Fast-forward pulls](https://github.com/pingdotgg/t3code/pull/70736)
+  add Git's `--no-overwrite-ignore` for manual and automatic pulls. The
+  command preserves branch merge options without changing repository config.
+- [Streaming text](https://github.com/pingdotgg/t3code/pull/68853) uses the
+  existing bounded event sink and coalescer. Verify the prefix before sizing
+  the appended JSON string, count split surrogate pairs once, and serialize
+  each envelope separately. The wire format and ACK limits are unchanged.
+- [Fork context](https://github.com/pingdotgg/t3code/pull/70529) resolves the
+  inherited runs from the source run ordinal at each ancestor. The covering
+  index skips later payloads. Stored markers and runless imports still pass
+  through the existing visibility rules for historical forks.
+- [Cross-project delegation](https://github.com/pingdotgg/t3code/pull/70330)
+  accepts `target.projectId` on the same server. Receipt replay precedes
+  destination checks. The child keeps its parent for questions, cancellation
+  and results, and uses its own project for workspace preparation. Project
+  removal and delegation into that project share a lock. Removal follows
+  nested children across project boundaries and leaves independent forks alone.
+  Test Rig keeps its local permission, Jira and PR watch policies. See
+  [delegated agents](../user/delegated-agents.md).
+
 ## GitHub default repository
 
 Adapted [the initial default selection](https://github.com/pingdotgg/t3code/commit/3126806749f82b60a2e5dfab7ed6ccbf390e324d)

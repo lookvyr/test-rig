@@ -8692,6 +8692,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.title === undefined ? {} : { title: command.title }),
         ordinal: parentProjection.subagents.length + 1,
       });
+      const otherProjectId =
+        command.projectId === parentProjection.thread.projectId ? undefined : command.projectId;
+      if (otherProjectId !== undefined) {
+        const destination = yield* projects.get(otherProjectId).pipe(mapDispatchError(command));
+        if (Option.isNone(destination) || destination.value.deletedAt !== null) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: `Project ${otherProjectId} was not found.`,
+          });
+        }
+      }
       const childThread: OrchestrationV2AppThread = {
         ...makeSubagentChildThread({
           parentThread: parentProjection.thread,
@@ -8707,7 +8719,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
-        ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
+        // Lineage stays with the caller. Only a shared, same-project task inherits its checkout.
+        ...(otherProjectId === undefined ? {} : { projectId: otherProjectId }),
+        ...(otherProjectId === undefined && command.workspaceStrategy === undefined
+          ? {}
+          : {
+              branch: null,
+              worktreePath:
+                command.workspaceStrategy?.type === "existing_worktree"
+                  ? command.workspaceStrategy.worktreePath
+                  : null,
+            }),
       };
       const task: OrchestrationV2Subagent = {
         id: taskNodeId,
@@ -14490,7 +14512,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         for (const id of yield* resolveThreadLockPath(command.parentThreadId)) {
           launch = threadDispatch.withLock(id, launch);
         }
-        return yield* launch;
+        return yield* command.projectId === undefined
+          ? launch
+          : threadDispatch.withProjectLock(command.projectId, launch);
       }
       if (command.type === "thread.fork" && command.sideChat !== true) {
         // The first visible fork can update its source. Use the same lock

@@ -102,6 +102,7 @@ const otherProject = {
   ...project,
   id: otherProjectId,
   title: "Other",
+  workspaceRoot: "/elsewhere",
 } as const;
 
 const adapter = {
@@ -114,6 +115,7 @@ const adapter = {
 
 interface HarnessOptions {
   readonly workspaceRoot?: string;
+  readonly cloning?: ProjectId;
   readonly preparationThreads?: (
     service: ThreadManagement.ThreadManagementService["Service"],
   ) => ThreadManagement.ThreadManagementService["Service"];
@@ -192,7 +194,27 @@ function makeHarness(options: HarnessOptions = {}) {
   const closeTerminal = vi.fn(options.closeTerminal ?? (() => Effect.void));
   const externalServices = Layer.mergeAll(
     WorktreeSetupTracker.layer,
-    Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({ get: () => Effect.succeed(null) }),
+    Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({
+      get: (id) =>
+        Effect.succeed(
+          id === options.cloning
+            ? {
+                projectId: id,
+                remoteUrl: "https://example.org/repo.git",
+                destinationPath: "/elsewhere",
+                repository: null,
+                phase: "running",
+                stage: "receiving",
+                percent: null,
+                detail: null,
+                error: null,
+                startedAt: project.createdAt,
+                endedAt: null,
+                sequence: 1,
+              }
+            : null,
+        ),
+    }),
     Layer.mock(TerminalManager.TerminalManager)({ close: closeTerminal }),
     Layer.succeed(ProjectService.ProjectService, {
       create: () => Effect.die("unused"),
@@ -2833,8 +2855,7 @@ it.effect("shared intake preserves durable attachment bytes after a lost launch 
     };
     const failed = yield* ThreadMessageIntake.launchThread(input).pipe(
       Effect.provideService(ThreadLaunch.ThreadLaunchService, {
-        retryPreparation: launches.retryPreparation,
-        prepareRun: launches.prepareRun,
+        ...launches,
         launch: (request) =>
           launches.launch(request).pipe(
             Effect.andThen(
@@ -3753,6 +3774,12 @@ it.effect(
 
 it.effect.each([
   "shared",
+  "other-shared",
+  "other-worktree",
+  "other-scratch",
+  "other-cloning",
+  "other-missing",
+  "other-cancel",
   "root",
   "worktree",
   "skip-setup",
@@ -3772,6 +3799,8 @@ it.effect.each([
     const checkoutEntered = yield* Deferred.make<void>();
     const terminalClosed = yield* Deferred.make<void>();
     const removalAttempted = yield* Deferred.make<void>();
+    const other = scenario.startsWith("other-");
+    const folders: ThreadId[] = [];
     const parentWorktree = scenario === "root" ? null : "/repo-worktrees/parent";
     const resolveCommit = vi.fn((input: { readonly cwd: string; readonly revision: string }) =>
       scenario === "fail-resolve" || (scenario === "foreign-checkout" && input.cwd === "/repo")
@@ -3786,6 +3815,18 @@ it.effect.each([
         : Effect.succeed({ commitSha: "parent-local-commit" }),
     );
     const harness = makeHarness({
+      ...(scenario === "other-cloning" ? { cloning: otherProjectId } : {}),
+      ...(scenario === "other-scratch"
+        ? {
+            managedFolders: Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              folderForThread: ({ threadId }) => {
+                folders.push(threadId);
+                return Effect.succeed(Option.some("/scratch/child"));
+              },
+            }),
+          }
+        : {}),
       providers: [delegationProvider],
       ...(!["cancel-checkout", "partial-cleanup-fails"].includes(scenario)
         ? {}
@@ -3832,7 +3873,13 @@ it.effect.each([
     const serviceLayer = OrchestratorMcpService.layer.pipe(
       Layer.provide(harness.layer),
       Layer.provide(NodeCrypto.layer),
-      Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({ resolveCommit })),
+      Layer.provide(
+        Layer.mock(GitVcsDriver.GitVcsDriver)({
+          resolveCommit,
+          resolvePrimaryRemoteName: () => Effect.succeed("origin"),
+          resolveDefaultBranchName: () => Effect.succeed("release"),
+        }),
+      ),
       Layer.provide(Layer.mock(ProviderInstanceRegistry)({})),
       Layer.provide(Layer.mock(ScheduledTasks.ScheduledTaskService)({})),
       Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
@@ -3840,6 +3887,32 @@ it.effect.each([
     yield* Effect.gen(function* () {
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
       const threads = yield* ThreadManagement.ThreadManagementService;
+      if (other && scenario !== "other-missing") {
+        // The orchestrator checks the durable project again under the destination lock.
+        yield* Effect.flatMap(ProjectStore.ProjectStoreV2, (projects) =>
+          projects.apply({
+            sequence: 0,
+            eventId: EventId.make("seed:destination"),
+            aggregateKind: "project",
+            aggregateId: otherProjectId,
+            occurredAt: otherProject.createdAt,
+            commandId: null,
+            causationEventId: null,
+            correlationId: null,
+            metadata: {},
+            type: "project.created",
+            payload: {
+              projectId: otherProjectId,
+              title: otherProject.title,
+              workspaceRoot: otherProject.workspaceRoot,
+              defaultModelSelection: modelSelection,
+              scripts: [],
+              createdAt: otherProject.createdAt,
+              updatedAt: otherProject.updatedAt,
+            },
+          }),
+        ).pipe(Effect.provide(ProjectStore.layer));
+      }
       const parentThreadId = ThreadId.make("thread:delegated-parent");
       yield* threads.dispatch({
         type: "thread.create",
@@ -3877,18 +3950,55 @@ it.effect.each([
       const input = {
         task: "Implement the child task",
         clientRequestId: "isolated-child",
-        ...(scenario === "shared" ? {} : { isolation: "worktree" as const }),
+        ...(other
+          ? {
+              target: {
+                projectId:
+                  scenario === "other-missing" ? ProjectId.make("missing") : otherProjectId,
+              },
+            }
+          : {}),
+        ...(scenario === "shared" || scenario === "other-shared"
+          ? {}
+          : { isolation: "worktree" as const }),
         ...(scenario === "skip-setup" ? { runSetupScript: false } : {}),
       };
-      if (scenario === "fail-resolve" || scenario === "foreign-checkout") {
+      if (
+        scenario === "fail-resolve" ||
+        scenario === "foreign-checkout" ||
+        scenario === "other-cloning" ||
+        scenario === "other-missing"
+      ) {
         const error = yield* service.delegateTask(scope, input).pipe(Effect.flip);
         assert.equal(error.code, "invalid_request");
+        if (scenario === "other-cloning") assert.include(error.message, "still being cloned");
         assert.isEmpty((yield* threads.getThreadProjection(parentThreadId)).subagents);
         assert.equal(harness.createWorktree.mock.calls.length, 0);
         return;
       }
       const delegated = yield* service.delegateTask(scope, input);
       const childId = delegated.childThreadId;
+      if (other) {
+        const child = yield* threads.getThreadProjection(childId);
+        assert.equal(child.thread.projectId, otherProjectId);
+        assert.equal(child.thread.lineage.parentThreadId, parentThreadId);
+        assert.equal((yield* service.delegateTask(scope, input)).taskId, delegated.taskId);
+        if (scenario === "other-shared") {
+          assert.isNull(child.thread.worktreePath);
+          assert.isNull(child.thread.branch);
+          assert.isEmpty(harness.createWorktree.mock.calls);
+          assert.isEmpty(resolveCommit.mock.calls);
+          assert.equal(child.runs[0]?.status, "starting");
+          return;
+        }
+        if (scenario === "other-scratch") {
+          assert.deepEqual(folders, [childId]);
+          assert.equal(child.thread.worktreePath, "/scratch/child");
+          assert.isEmpty(harness.createWorktree.mock.calls);
+          assert.isEmpty(harness.runSetup.mock.calls);
+          return;
+        }
+      }
       if (scenario === "shared") {
         const child = yield* threads.getThreadProjection(childId);
         assert.equal(child.thread.worktreePath, parentWorktree);
@@ -3934,11 +4044,21 @@ it.effect.each([
       if (scenario === "cancel-async") yield* waitStatus("starting");
       assert.equal((yield* service.delegateTask(scope, input)).taskId, delegated.taskId);
       assert.equal(harness.createWorktree.mock.calls.length, 1);
-      assert.deepEqual(resolveCommit.mock.calls, [
-        [{ cwd: parentWorktree ?? "/repo", revision: "HEAD" }],
-        ...(parentWorktree === null ? [] : [[{ cwd: "/repo", revision: "parent-local-commit" }]]),
-      ]);
-      assert.equal(harness.createWorktree.mock.calls[0]?.[0].refName, "parent-local-commit");
+      if (other) {
+        assert.deepEqual(resolveCommit.mock.calls, [
+          [{ cwd: "/elsewhere", revision: "refs/remotes/origin/release" }],
+        ]);
+        assert.deepInclude(harness.createWorktree.mock.calls[0]?.[0], {
+          cwd: "/elsewhere",
+          refName: "remote-main-sha",
+        });
+      } else {
+        assert.deepEqual(resolveCommit.mock.calls, [
+          [{ cwd: parentWorktree ?? "/repo", revision: "HEAD" }],
+          ...(parentWorktree === null ? [] : [[{ cwd: "/repo", revision: "parent-local-commit" }]]),
+        ]);
+        assert.equal(harness.createWorktree.mock.calls[0]?.[0].refName, "parent-local-commit");
+      }
       assert.equal(
         (yield* threads.getThreadProjection(parentThreadId)).thread.worktreePath,
         parentWorktree,
@@ -3946,6 +4066,7 @@ it.effect.each([
       if (
         [
           "cancel-setup",
+          "other-cancel",
           "cancel-checkout",
           "cancel-async",
           "cleanup-fails",

@@ -586,6 +586,13 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<ThreadId>,
     ProjectionStoreV2Error
   >;
+  /** Undeleted direct subagents and side chats, including archived children. */
+  readonly listNestedChildren: (
+    parentId: ThreadId,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly threadId: ThreadId; readonly projectId: ProjectId }>,
+    ProjectionStoreV2Error
+  >;
   /** Current ownership, including idle children with no outstanding task record. */
   readonly listAppOwnedChildThreadIds: (
     parentId: ThreadId,
@@ -7350,6 +7357,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       Effect.mapError(shellSnapshotReadError),
     );
 
+    const listNestedChildren: ProjectionStoreV2Shape["listNestedChildren"] = (parentId) =>
+      sql<{ readonly thread_id: string; readonly project_id: string }>`
+        SELECT t.thread_id, t.project_id FROM orchestration_v2_projection_threads t
+        WHERE (CASE WHEN json_valid(t.payload_json)
+            THEN json_extract(t.payload_json, '$.lineage.parentThreadId') END) = ${parentId}
+          AND t.deleted_at IS NULL
+          AND (json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+            OR json_extract(t.payload_json, '$.lineage.sideChat') = 1)
+        ORDER BY t.created_at, t.thread_id
+      `.pipe(
+        Effect.map((rows) =>
+          rows.map((row) => ({
+            threadId: ThreadId.make(row.thread_id),
+            projectId: ProjectId.make(row.project_id),
+          })),
+        ),
+        Effect.mapError(controlReadError(parentId)),
+      );
+
     const listAppOwnedChildThreadIds: ProjectionStoreV2Shape["listAppOwnedChildThreadIds"] = (
       parentId,
     ) =>
@@ -7492,6 +7518,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getShellSnapshot,
       listActiveShellIndex,
       listActiveSubagentThreadIds,
+      listNestedChildren,
       listAppOwnedChildThreadIds,
       listOlderSettledThreads,
       readShellSnapshot,
@@ -7720,6 +7747,20 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
                   thread.lineage.relationshipToParent === "subagent",
               )
               .map(({ thread }) => thread.id),
+          ),
+        ),
+      listNestedChildren: (parentId) =>
+        Ref.get(replayState).pipe(
+          Effect.map(({ projections }) =>
+            [...projections.values()]
+              .filter(
+                ({ thread }) =>
+                  thread.deletedAt === null &&
+                  thread.lineage.parentThreadId === parentId &&
+                  (thread.lineage.relationshipToParent === "subagent" ||
+                    thread.lineage.sideChat === true),
+              )
+              .map(({ thread }) => ({ threadId: thread.id, projectId: thread.projectId })),
           ),
         ),
       listAppOwnedChildThreadIds: (parentId) =>

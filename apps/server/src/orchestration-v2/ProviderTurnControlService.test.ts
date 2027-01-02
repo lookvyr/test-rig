@@ -222,6 +222,7 @@ it.effect(
           listOlderSettledThreads: () => Effect.die("unused listOlderSettledThreads"),
           listActiveShellIndex: () => Effect.die("unused listActiveShellIndex"),
           listActiveSubagentThreadIds: () => Effect.die("unused listActiveSubagentThreadIds"),
+          listNestedChildren: () => Effect.die("unused listNestedChildren"),
           listAppOwnedChildThreadIds: () => Effect.die("unused listAppOwnedChildThreadIds"),
           getDelegatedChildControls: () => Effect.die("unused getDelegatedChildControls"),
           hasRunForDelegatedTask: () => Effect.die("unused hasRunForDelegatedTask"),
