@@ -43,6 +43,7 @@ import {
 } from "./workflow.ts";
 import { type AgentResult, WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
 import WorkflowsMigration from "../persistence/Migrations/059_Workflows.ts";
+import { ServerActivation } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import {
@@ -708,6 +709,7 @@ const fakeAgents = () => {
         }),
     }),
     interrupted,
+    newThreadCount: () => threads,
     /** The next read of a turn with this key fails. */
     unreadableResult: (key: string) => {
       unreadable.add(key);
@@ -1465,6 +1467,111 @@ it.effect.each(["stays live", "expires", "is delivered concurrently"] as const)(
           assert.equal(done.result, `2 checks, merge: ${how !== "expires"}`);
         }).pipe(Effect.ensuring(clock.open)),
       );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a retired run past its timeout stops no schedule, and ends once it is restored", () =>
+  Effect.gen(function* () {
+    const { boot } = yield* harness();
+    const hourly = workflow(
+      "hourly",
+      { version: 1, payload: Tick, triggers: [every("1 hour")] },
+      () => Effect.void,
+    );
+    const approval = workflow("approval", { version: 1, payload: Schema.Struct({}) }, () =>
+      Effect.map(
+        wait("approved", { returns: Schema.Boolean, timeout: "30 minutes" }),
+        Option.match({ onNone: () => "nobody answered", onSome: String }),
+      ),
+    );
+    const runId = yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.sweep;
+        const { runId } = yield* workflows.start("approval", {}, { idempotencyKey: "a1" });
+        yield* workflows.waitFor(runId, status("waiting"));
+        // Long enough for the engine to note that the run is suspended.
+        yield* TestClock.adjust("1 minute");
+        return runId;
+      }),
+      [hourly, approval] as never,
+    );
+    yield* TestClock.adjust("2 hours");
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        // The engine waits a while for a workflow to register before it gives up on its runs.
+        yield* TestClock.adjust("5 minutes");
+        yield* workflows.sweep;
+        yield* TestClock.adjust("61 minutes");
+        yield* workflows.sweep;
+        const ticked = (yield* workflows.list()).filter((run) => run.workflow === "hourly");
+        assert.lengthOf(ticked, 2);
+        assert.equal((yield* workflows.get(runId)).run.status, "waiting");
+      }),
+      [hourly] as never,
+    );
+    yield* TestClock.adjust("1 hour");
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.sweep;
+        const done = yield* workflows.waitFor(runId, status("completed"));
+        assert.equal(done.result, "nobody answered");
+      }),
+      [hourly, approval] as never,
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect.each(["sleep", "wait"] as const)(
+  "a %s that expired offline starts its agent only after provider recovery",
+  (kind) =>
+    Effect.gen(function* () {
+      const { boot, agents } = yield* harness();
+      const delayed = workflow("delayed", { version: 1, payload: Schema.Struct({}) }, () =>
+        Effect.gen(function* () {
+          if (kind === "sleep") yield* sleep("later", "30 minutes");
+          else yield* wait("later", { returns: Schema.Null, timeout: "30 minutes" });
+          return (yield* agent("read", { brief: "Check the build.", project: "p1" })).value;
+        }),
+      );
+      const runId = yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start("delayed", {}, { idempotencyKey: "d1" });
+          yield* workflows.waitFor(runId, status("waiting"));
+          yield* TestClock.adjust("1 minute");
+          return runId;
+        }),
+        [delayed],
+      );
+      yield* TestClock.adjust("2 hours");
+      // A failed server startup must leave the pending wake for a later boot.
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* TestClock.adjust("1 minute");
+          assert.equal(agents.newThreadCount(), 0);
+          assert.equal((yield* workflows.get(runId)).run.status, "waiting");
+        }),
+        [delayed],
+      ).pipe(Effect.provideService(ServerActivation, Effect.die("startup aborted")));
+      const activated = yield* Deferred.make<void>();
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* TestClock.adjust("1 minute");
+          assert.equal(agents.newThreadCount(), 0);
+          yield* Deferred.succeed(activated, undefined);
+          yield* agents.started(runId, "read/0");
+          yield* agents.end(runId, "read/0", { reply: "ready" });
+          const done = yield* workflows.waitFor(runId, status("completed"));
+          assert.equal(done.result, "ready");
+          assert.equal(agents.newThreadCount(), 1);
+        }),
+        [delayed],
+      ).pipe(Effect.provideService(ServerActivation, Deferred.await(activated)));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 

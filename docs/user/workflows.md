@@ -140,6 +140,10 @@ file fails to load. Use letters, numbers, dots, underscores and dashes in
 while their runs are unfinished. Give changed step sequences a new version.
 Removing an active version retires its runs until you restore it.
 
+If a file fails to load at startup, its schedules and issue and pull request
+triggers keep their progress. Other workflows continue to run. When you restore
+a retired version, its waiting runs receive any timeouts that came due.
+
 **Resume** retries the failed step. By default failed code steps can resume
 after 5, 20 and 80 minutes. An exhausted agent step needs a manual resume.
 

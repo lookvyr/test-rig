@@ -18,6 +18,7 @@ import * as DurableDeferred from "effect/workflow/DurableDeferred";
 import * as Workflow from "effect/workflow/Workflow";
 import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 
+import { ServerActivation } from "../serverActivation.ts";
 import { checkOptions, durationOf } from "./options.ts";
 import {
   EngineLink,
@@ -1148,6 +1149,10 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
   const encodeResult = Schema.encodeUnknownEffect(returnsCodec);
   return engine.toLayer((payload, runId) =>
     Effect.gen(function* () {
+      // A sweep or durable sleep can replay this body before provider recovery finishes
+      // cancelling old turns. On startup failure let scope shutdown return it for redelivery.
+      const activation = yield* ServerActivation;
+      if (activation) yield* activation.pipe(Effect.catchDefect(() => Effect.never));
       const store = yield* WorkflowStore.WorkflowStore;
       const keyValues = yield* KeyValues;
       const link = yield* EngineLink;
