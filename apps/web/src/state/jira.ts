@@ -1,7 +1,7 @@
 import { createJiraEnvironmentAtoms } from "@t3tools/client-runtime/state/jira";
 import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, canManageIssueLinks } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import type {
@@ -65,8 +65,13 @@ export function useThreadJira(ref: ScopedThreadRef) {
   const enabled = useJiraEnabled(ref.environmentId);
   const thread = useQuietThreadShell(enabled ? ref : null);
   const config = useJiraConfiguration(ref.environmentId);
+  const parentId =
+    thread?.lineage.relationshipToParent === "subagent" ? thread.lineage.parentThreadId : null;
+  const parent = useQuietThreadShell(
+    parentId === null ? null : { environmentId: ref.environmentId, threadId: parentId },
+  );
   const connection =
-    thread?.lineage.relationshipToParent === "subagent"
+    thread && !canManageIssueLinks(thread.source, parent)
       ? null
       : connectionFor(ref.environmentId, config.data, thread?.projectId);
   const links = enabled ? (thread?.issues ?? []).filter((i) => i.tracker === "jira") : [];

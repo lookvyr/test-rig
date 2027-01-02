@@ -134,6 +134,7 @@ import {
   claudeSignedOutMessage,
   claudeProcessEnvironment,
   makeClaudeEnvironment,
+  hasClaudeManagedMcpConfig,
 } from "../../provider/Drivers/ClaudeHome.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
@@ -1050,6 +1051,10 @@ export function makeClaudeQueryOptions(input: {
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
   readonly skillCatalogue?: string | undefined;
   readonly toolScope?: RuntimeToolScope | undefined;
+  /** A captain only gets Test Rig's tools, and its brief comes with its messages. */
+  readonly captain?: boolean;
+  /** `hasClaudeManagedMcpConfig`: it already keeps other servers out and forbids the strict flag. */
+  readonly managedMcpConfig?: boolean;
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
@@ -1072,10 +1077,14 @@ export function makeClaudeQueryOptions(input: {
   if (requestThinkingSummaries && extraArgs["thinking-display"] === undefined) {
     extraArgs["thinking-display"] = "summarized";
   }
+  // Launch arguments would give a captain back what it goes without.
+  if (input.captain) {
+    for (const flag of ["tools", "mcp-config", "plugin-dir"]) delete extraArgs[flag];
+  }
   const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
     ? { resume: input.nativeThreadId }
     : { sessionId: input.nativeThreadId };
-  const selectedTools = input.tools ?? CLAUDE_CODE_PRESET_TOOLS;
+  const selectedTools = input.captain ? [] : (input.tools ?? CLAUDE_CODE_PRESET_TOOLS);
   const selectionSettings =
     Object.keys(compiledSelection.settings).length === 0
       ? undefined
@@ -1093,14 +1102,21 @@ export function makeClaudeQueryOptions(input: {
           ...(typeof querySettings === "object" && querySettings !== null ? querySettings : {}),
           autoCompactWindow: Number(input.settings.autoCompactWindow),
         } as ClaudeSdkSettings);
+  // A captain has no ToolSearch tool. Unless the setting is off, Claude tells the fork of a chat
+  // that had it that the captain's tools are gone.
+  const toolSearchOverride = input.captain ? "false" : input.toolSearchOverride;
   // A settings file path cannot take extra keys, so it goes through unchanged.
   const effectiveQuerySettings =
-    input.toolSearchOverride === undefined || typeof compactQuerySettings === "string"
+    toolSearchOverride === undefined || typeof compactQuerySettings === "string"
       ? compactQuerySettings
       : ({
           ...compactQuerySettings,
-          env: { ...compactQuerySettings?.env, ENABLE_TOOL_SEARCH: input.toolSearchOverride },
+          env: { ...compactQuerySettings?.env, ENABLE_TOOL_SEARCH: toolSearchOverride },
         } as ClaudeSdkSettings);
+  // Claude account connectors are discovered separately from the supplied MCP servers.
+  const environment = input.captain
+    ? { ...input.environment, ENABLE_CLAUDEAI_MCP_SERVERS: "false" }
+    : input.environment;
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
     tools: claudeAgentSdkQueryToolsForSdk(selectedTools),
@@ -1145,25 +1161,26 @@ export function makeClaudeQueryOptions(input: {
     ...(input.settings?.binaryPath
       ? { pathToClaudeCodeExecutable: input.settings.binaryPath }
       : {}),
-    ...(input.environment === undefined ? {} : { env: input.environment }),
+    ...(environment === undefined ? {} : { env: environment }),
     ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
+    ...(input.captain && input.managedMcpConfig !== true ? { strictMcpConfig: true } : {}),
     systemPrompt: {
       type: "preset" as const,
       preset: "claude_code" as const,
       append:
         buildRuntimeInstructions({
           harness: "Claude Code",
-          tools: input.mcpServers === undefined ? undefined : input.toolScope,
+          tools: input.captain || input.mcpServers === undefined ? undefined : input.toolScope,
           runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
         }) +
-        (input.mcpServers === undefined
+        (input.captain || input.mcpServers === undefined
           ? ""
           : T3_CODE_ORCHESTRATION_INSTRUCTIONS +
             (input.toolScope?.browser ? T3_CODE_BROWSER_TOOL_INSTRUCTIONS : "") +
             (input.toolScope?.backgroundWait === false
               ? ""
               : CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS)) +
-        (input.skillCatalogue === undefined ? "" : `\n\n${input.skillCatalogue}`),
+        (input.captain || input.skillCatalogue === undefined ? "" : `\n\n${input.skillCatalogue}`),
     },
     ...(Object.keys(extraArgs).length === 0 ? {} : { extraArgs }),
   };
@@ -3458,6 +3475,8 @@ const CLAUDE_BOOKKEEPING_TOOL_NAMES = new Set([
   "TodoWrite",
   "ToolSearch",
   "SendUserMessage",
+  "mcp__test_rig__message_user",
+  "mcp__test_rig__user_status_update",
   `mcp__test_rig__${SEND_TO_USER_TOOL_NAME}`,
 ]);
 const decodeClaudeTaskFile = Schema.decodeUnknownOption(
@@ -9292,6 +9311,7 @@ export function makeClaudeAdapterV2(
               }),
             );
           const mcpSession = McpProviderSession.readMcpProviderSession(turnInput.threadId);
+          const captain = McpProviderSession.isCaptainSession(mcpSession);
           const toolScope = runtimeToolScope(mcpSession);
           const mcpOverrides = claudeMcpQueryOverrides({
             threadId: turnInput.threadId,
@@ -9398,6 +9418,12 @@ export function makeClaudeAdapterV2(
                   ),
                   ...mcpOverrides.mcpEnvironment,
                 },
+                captain,
+                managedMcpConfig:
+                  captain &&
+                  (yield* hasClaudeManagedMcpConfig().pipe(
+                    Effect.provideService(FileSystem.FileSystem, fileSystem),
+                  )),
                 tools: queryPolicy.tools ?? CLAUDE_CODE_PRESET_TOOLS,
                 ...(mcpOverrides.allowedTools === undefined
                   ? {}

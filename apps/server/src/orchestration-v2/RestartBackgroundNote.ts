@@ -536,7 +536,7 @@ export function restartContinuationBlockReason(
   projection: {
     readonly thread: Pick<
       OrchestrationV2AppThread,
-      "archivedAt" | "deletedAt" | "settledOverride" | "snoozedUntil"
+      "archivedAt" | "deletedAt" | "settledOverride" | "snoozedUntil" | "captain"
     >;
     readonly runtimeRequests: ReadonlyArray<
       Pick<
@@ -559,7 +559,7 @@ export function restartContinuationBlockReason(
   const { thread } = projection;
   if (thread.archivedAt !== null) return "archived";
   if (thread.deletedAt !== null) return "deleted";
-  if (thread.settledOverride === "settled") return "settled";
+  if (thread.settledOverride === "settled" && thread.captain == null) return "settled";
   if (thread.snoozedUntil != null && DateTime.isGreaterThan(thread.snoozedUntil, now))
     return "snoozed";
   const turn = latestProviderTurnForAttempt(projection.providerTurns, source.activeAttemptId);

@@ -405,6 +405,34 @@ describe("live thread notifications", () => {
     emit([row({ ...done, latestRunRequestedAt: at }), child]);
     expect(client.show).toHaveBeenCalledWith(expect.objectContaining({ title: "Input needed" }));
   });
+  it("alerts for an unanswered worker question at 30s without another shell update", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(DateTime.toEpochMillis(at));
+      client.inApp = true;
+      const { emit } = harness();
+      const captain = row({
+        captain: { promotedAt: DateTime.formatIso(at) },
+        activityRunStatus: "running",
+      });
+      const child = row({
+        id: "child",
+        lineage: { relationshipToParent: "subagent", parentThreadId: threadId },
+        pendingRuntimeRequest: { ...requests, kind: "user_input" },
+      });
+      emit([captain]);
+      emit([captain, child]);
+      vi.advanceTimersByTime(29_999);
+      expect(client.show).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(client.show).toHaveBeenCalledWith(expect.objectContaining({ title: "Input needed" }));
+      emit([{ ...captain }, child]);
+      expect(client.show).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("immediately surfaces a delegated secret and a later asynchronous question", () => {
     client.inApp = true;
     const { emit } = harness();

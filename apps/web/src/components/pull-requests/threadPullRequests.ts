@@ -21,7 +21,7 @@ export function projectForPullRequest(
   );
 }
 
-/** The server refuses new watches on settled, archived, and subagent threads. */
+/** Workers manage watches through their own tools. Users can still stop an existing watch. */
 export function canStartThreadPullRequestWatch(
   thread: Pick<EnvironmentThreadShell, "archivedAt" | "settledAt" | "settledOverride" | "lineage">,
 ): boolean {

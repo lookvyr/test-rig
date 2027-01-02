@@ -1,3 +1,5 @@
+import { cleanupSchedulesTest } from "./testkit/ScheduledTaskCleanup.ts";
+import { layerTest as worktreeRestoreTest } from "../workspace/restoreMissingWorktree.ts";
 import { delegatedDeliveryStartRetry } from "./DelegatedDeliveryRetry.ts";
 import * as ProviderContinuationRequests from "./ProviderContinuationRequests.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
@@ -113,7 +115,12 @@ const TestProviderInstanceRegistry = Layer.succeed(
   },
 );
 
-const TestLayer = Layer.mergeAll(OrchestrationV2LayerLive, OrchestrationV2EventSinkLayerLive).pipe(
+const TestLayer = Layer.mergeAll(
+  OrchestrationV2LayerLive.pipe(
+    Layer.provide(Layer.merge(worktreeRestoreTest, cleanupSchedulesTest)),
+  ),
+  OrchestrationV2EventSinkLayerLive,
+).pipe(
   Layer.provideMerge(ProjectServiceLayerLive),
   Layer.provide(
     Layer.mock(WorkspacePaths.WorkspacePaths)({
@@ -975,6 +982,38 @@ const reconcileCommandId = (name: string) => CommandId.make(`command:runtime-rec
 const parentProviderThreadId = (threadId: ThreadId) =>
   ProviderThreadId.make(`provider-thread:${String(threadId).replace("thread:", "")}`);
 
+const busyStartFailure = (threadId: ThreadId, runId: RunId, now: DateTime.Utc) =>
+  ({
+    id: EventId.make("event:busy-error:" + runId),
+    type: "turn-item.updated",
+    threadId,
+    runId: runId,
+    occurredAt: now,
+    payload: {
+      id: TurnItemId.make("item:busy-error:" + runId),
+      type: "error",
+      threadId,
+      runId: runId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "failed",
+      title: "Failed to start",
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+      failure: {
+        class: "provider_error",
+        message: "The provider has background work.",
+        code: ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
+        retryable: null,
+      },
+    },
+  }) as const;
+
 const runEvent = (input: {
   readonly threadId: ThreadId;
   readonly runId: RunId;
@@ -1308,36 +1347,7 @@ it.layer(Layer.merge(TestLayer, ProviderContinuationRequests.layer))(
                 }),
               ];
             }),
-            {
-              id: EventId.make("event:busy-error"),
-              type: "turn-item.updated",
-              threadId,
-              runId: lastRunId,
-              occurredAt: now,
-              payload: {
-                id: TurnItemId.make("item:busy-error"),
-                type: "error",
-                threadId,
-                runId: lastRunId,
-                nodeId: null,
-                providerThreadId: null,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
-                ordinal: 1,
-                status: "failed",
-                title: "Failed to start",
-                startedAt: now,
-                completedAt: now,
-                updatedAt: now,
-                failure: {
-                  class: "provider_error",
-                  message: "The provider has background work.",
-                  code: ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
-                  retryable: null,
-                },
-              },
-            },
+            busyStartFailure(threadId, lastRunId, now),
           ],
         });
         const offers = vi.spyOn(requests, "offer");
@@ -1792,6 +1802,7 @@ it.layer(Layer.merge(TestLayer, ProviderContinuationRequests.layer))(
     const outcomes = [
       "completed",
       "failed",
+      "refused",
       "interrupted",
       "restarted",
       "stopped",
@@ -1981,10 +1992,26 @@ it.layer(Layer.merge(TestLayer, ProviderContinuationRequests.layer))(
                 },
               ],
             });
-          // Reconciliation skips the live terminal listener; recovery must finish this recorded task.
+          // The provider's refusal omits the task id. Its stored run still owns delivery.
+          const terminal = { ...run };
+          if (outcome === "refused") delete terminal.delegatedTaskId;
+          const status =
+            outcome === "stopped"
+              ? "interrupted"
+              : outcome === "refused"
+                ? "failed"
+                : outcome === "restarted" || outcome === "overlapping" || outcome === "nested"
+                  ? "completed"
+                  : outcome;
           yield* eventSink.write({
-            commandId: reconcileCommandId(`followup-finish-${outcome}`),
+            commandId:
+              outcome === "refused"
+                ? CommandId.make("command:refused-followup")
+                : reconcileCommandId(`followup-finish-${outcome}`),
             events: [
+              ...(outcome === "refused"
+                ? [busyStartFailure(child.childThreadId, run.id, now)]
+                : []),
               {
                 id: EventId.make(`event:followup-finish-${outcome}`),
                 type: "run.updated",
@@ -1992,14 +2019,9 @@ it.layer(Layer.merge(TestLayer, ProviderContinuationRequests.layer))(
                 runId: run.id,
                 occurredAt: now,
                 payload: {
-                  ...run,
-                  status:
-                    outcome === "stopped"
-                      ? "interrupted"
-                      : outcome === "restarted" || outcome === "overlapping" || outcome === "nested"
-                        ? "completed"
-                        : outcome,
-                  startedAt: now,
+                  ...terminal,
+                  status,
+                  startedAt: outcome === "refused" ? null : now,
                   completedAt: now,
                 },
               },
@@ -2053,14 +2075,13 @@ it.layer(Layer.merge(TestLayer, ProviderContinuationRequests.layer))(
             assert.equal(later.status, "pending");
             assert.isNull(later.result);
           }
-          assert.equal(
-            followup.status,
-            outcome === "stopped"
-              ? "interrupted"
-              : outcome === "restarted" || outcome === "overlapping" || outcome === "nested"
-                ? "completed"
-                : outcome,
-          );
+          assert.equal(followup.status, status);
+          if (outcome === "refused") {
+            assert.equal(followup.status, "failed");
+            assert.isFalse(
+              finished.messages.some((message) => message.text.includes("was not delivered")),
+            );
+          }
           assert.equal(
             followup.completionDelivery?.state,
             outcome === "stopped" ? "disposed" : "claimed",

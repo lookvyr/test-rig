@@ -1,3 +1,4 @@
+import { layerTest as worktreeRestoreTest } from "../workspace/restoreMissingWorktree.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -378,6 +379,7 @@ it.effect("preserves failed legacy materialization when reading checkpoint conte
     cause: new Error("checkpoint import failed"),
   });
   const testLayer = ThreadManagementService.layerWithLegacyImporter.pipe(
+    Layer.provide(worktreeRestoreTest),
     Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
     Layer.provide(workspaceTestLayer),
     Layer.provide(
@@ -521,6 +523,7 @@ it.effect(
             Layer.mock(Orchestrator.OrchestratorV2)({
               getThreadEventSequence: () => Effect.succeed(0),
               restartContinuationPending: () => Effect.succeed(false),
+              delegatedTaskResultPending: () => Effect.succeed(false),
               streamStoredEventsFrom: () => Stream.empty,
               getThreadRecords: () =>
                 Effect.succeed({
@@ -572,6 +575,26 @@ it.effect(
         resultRun: { id: first.id },
         timedOut: false,
       });
+      // A provider's wake still belongs to this task after a second message steers it.
+      control.runs = [
+        first,
+        { ...second, status: "completed", completedAt: DateTime.makeUnsafe(101) },
+      ];
+      control.messages = [
+        {
+          ...promoted,
+          runId: second.id,
+          notification: {
+            source: { kind: "command" },
+            outcome: "completed",
+            summary: "Command completed",
+          },
+        },
+        { id: "steer", runId: second.id, role: "user" },
+      ];
+      expect((yield* wait(first.id, { untilDelegatedWorkSettled: true })).resultRun?.id).toBe(
+        second.id,
+      );
     }),
 );
 

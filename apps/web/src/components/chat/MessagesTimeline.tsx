@@ -29,7 +29,7 @@ import {
   COMPOSER_CONTEXT_KINDS,
   type AssistantCitation,
   type EnvironmentId,
-  type MessageId,
+  MessageId,
   type OrchestrationV2TurnItem,
   type RunAttemptId,
   type ScopedThreadRef,
@@ -74,6 +74,7 @@ const NOOP_USE_ARTIFACT_TEMPLATE = () => {};
 const NOOP_OPEN_ATTACHMENT = (_attachment: ChatFileAttachment) => {};
 
 import { resolveChatListAnchoredEndSpace } from "@t3tools/shared/chatList";
+import { CAPTAIN_ROLE_ITEM_PREFIX } from "@t3tools/shared/toolOutput";
 import { toolActivityFaviconUrl } from "@t3tools/shared/favicon";
 import { formatDuration } from "@t3tools/shared/orchestrationTiming";
 import { getProjectFaviconCacheKey } from "@t3tools/shared/projectFavicon";
@@ -368,6 +369,7 @@ interface TimelineRowActivityState {
   liveAnswerPreview: string | null;
 }
 
+const CaptainTimelineContext = createContext(false);
 const TimelineRowCtx = createContext<TimelineRowSharedState>(null!);
 const TimelineRowActivityCtx = createContext<TimelineRowActivityState>(null!);
 
@@ -451,6 +453,8 @@ export interface MessagesTimelineHistoryControls {
 interface MessagesTimelineProps {
   findRequest?: number;
   onFindClose?: () => void;
+  captain?: boolean;
+  skipCaptainWork?: boolean;
   onSearchHistory?: (projection: OrchestrationV2ThreadProjection | null) => void;
   /** Reports while the find bar is open, so the thread details card can move below it. */
   onFindOpenChange?: (open: boolean) => void;
@@ -551,6 +555,8 @@ interface MessagesTimelineProps {
 export const MessagesTimeline = memo(function MessagesTimeline({
   findRequest = 0,
   onFindClose,
+  captain = false,
+  skipCaptainWork = false,
   onSearchHistory,
   onFindOpenChange,
   showingSearchHistory = false,
@@ -1542,103 +1548,106 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   }
 
   return (
-    <TimelineRowCtx value={sharedState}>
-      <TimelineRowActivityCtx value={activityState}>
-        <div
-          ref={setTimelineViewportElement}
-          className={cn("relative h-full min-h-0", measureWhileLoading && "bg-background")}
-          data-assistant-citation-viewport="true"
-          data-timeline-loading={measureWhileLoading ? "true" : undefined}
-        >
-          {!measureWhileLoading && citationThreadRef && onSearchHistory && (
-            <ThreadFind
-              key={`find:${listIdentityKey}`}
-              markdownCwd={markdownCwd}
-              onSearchHistory={onSearchHistory}
-              request={findRequest}
-              threadRef={citationThreadRef}
-              viewport={timelineViewportElement}
-              listRef={listRef}
-              rows={rows}
-              onSelectMessage={setSearchMessageId}
-              onManualNavigation={onManualNavigation}
-              onClose={() => onFindClose?.()}
-              onOpenChange={handleFindOpenChange}
-            />
-          )}
-          {!measureWhileLoading && onCiteAssistantText && citationThreadRef ? (
-            <AssistantSelectionToolbar
-              key={listIdentityKey}
-              viewport={timelineViewportElement}
-              threadRef={citationThreadRef}
-              onCite={onCiteAssistantText}
-            />
-          ) : null}
-          <LegendList<MessagesTimelineRow>
-            ref={setTimelineList}
-            data={rows}
-            dataKey={listIdentityKey}
-            extraData={`${listIdentityKey}:${rows.length}`}
-            keyExtractor={keyExtractor}
-            getItemType={getItemType}
-            renderItem={renderItem}
-            estimatedItemSize={90}
-            initialScrollAtEnd={citationRequest === null && rememberedPosition?.atEnd !== false}
-            // Legend needs a data refresh to mount new pins without a scroll event.
-            dataVersion={`${readyCitationRequest?.key ?? listIdentityKey}:${fullscreenRowId ?? ""}`}
-            {...(alwaysRender ? { alwaysRender } : {})}
-            onLoad={onCitationListLoad}
-            {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
-            contentInsetEndAdjustment={anchoredEndSpace ? contentInsetEndAdjustment : 0}
-            maintainScrollAtEnd={
-              citationPositioning ||
-              (restoringThreadPosition && rememberedPosition?.atEnd === false) ||
-              anchoredEndSpace ||
-              !liveFollowEnabled ||
-              disclosureToggleSettling
-                ? false
-                : isWorking && !prefersReducedMotion && settlingListIdentity === null
-                  ? TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH
-                  : TIMELINE_MAINTAIN_SCROLL_AT_END
-            }
-            maintainVisibleContentPosition={
-              citationPositioning ||
-              (restoringThreadPosition && rememberedPosition?.atEnd === false)
-                ? false
-                : maintainVisibleContentPosition
-            }
-            maintainScrollAtEndThreshold={1}
-            onScroll={handleScroll}
-            onItemSizeChanged={reportTimelineLayout}
-            onMetricsChange={reportTimelineLayout}
-            className={cn(
-              "messages-timeline-scroll scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]",
-              measureWhileLoading && "invisible",
-              topFadeEnabled && "topbar-scroll-fade",
+    <CaptainTimelineContext value={captain}>
+      <TimelineRowCtx value={sharedState}>
+        <TimelineRowActivityCtx value={activityState}>
+          <div
+            ref={setTimelineViewportElement}
+            className={cn("relative h-full min-h-0", measureWhileLoading && "bg-background")}
+            data-assistant-citation-viewport="true"
+            data-timeline-loading={measureWhileLoading ? "true" : undefined}
+          >
+            {!measureWhileLoading && citationThreadRef && onSearchHistory && (
+              <ThreadFind
+                skipCaptainWork={skipCaptainWork}
+                key={`find:${listIdentityKey}`}
+                markdownCwd={markdownCwd}
+                onSearchHistory={onSearchHistory}
+                request={findRequest}
+                threadRef={citationThreadRef}
+                viewport={timelineViewportElement}
+                listRef={listRef}
+                rows={rows}
+                onSelectMessage={setSearchMessageId}
+                onManualNavigation={onManualNavigation}
+                onClose={() => onFindClose?.()}
+                onOpenChange={handleFindOpenChange}
+              />
             )}
-            ListHeaderComponent={listHeader}
-            ListFooterComponent={measureWhileLoading ? null : timelineListFooter}
-          />
-          {measureWhileLoading && paneFooter}
-          <TimelineMinimap
-            key={`minimap:${listIdentityKey}`}
-            items={minimapItems}
-            hasPersistentGutter={minimapHasPersistentGutter}
-            hitStripWidth={minimapHitStripWidth}
-            currentIndex={minimapCurrentIndex}
-            stripMap={minimapStripMap}
-            onSelect={(item) => {
-              onManualNavigation();
-              void listRef.current?.scrollToIndex({
-                index: item.rowIndex,
-                animated: true,
-                viewOffset: 24,
-              });
-            }}
-          />
-        </div>
-      </TimelineRowActivityCtx>
-    </TimelineRowCtx>
+            {!measureWhileLoading && onCiteAssistantText && citationThreadRef ? (
+              <AssistantSelectionToolbar
+                key={listIdentityKey}
+                viewport={timelineViewportElement}
+                threadRef={citationThreadRef}
+                onCite={onCiteAssistantText}
+              />
+            ) : null}
+            <LegendList<MessagesTimelineRow>
+              ref={setTimelineList}
+              data={rows}
+              dataKey={listIdentityKey}
+              extraData={`${listIdentityKey}:${rows.length}`}
+              keyExtractor={keyExtractor}
+              getItemType={getItemType}
+              renderItem={renderItem}
+              estimatedItemSize={90}
+              initialScrollAtEnd={citationRequest === null && rememberedPosition?.atEnd !== false}
+              // Legend needs a data refresh to mount new pins without a scroll event.
+              dataVersion={`${readyCitationRequest?.key ?? listIdentityKey}:${fullscreenRowId ?? ""}`}
+              {...(alwaysRender ? { alwaysRender } : {})}
+              onLoad={onCitationListLoad}
+              {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
+              contentInsetEndAdjustment={anchoredEndSpace ? contentInsetEndAdjustment : 0}
+              maintainScrollAtEnd={
+                citationPositioning ||
+                (restoringThreadPosition && rememberedPosition?.atEnd === false) ||
+                anchoredEndSpace ||
+                !liveFollowEnabled ||
+                disclosureToggleSettling
+                  ? false
+                  : isWorking && !prefersReducedMotion && settlingListIdentity === null
+                    ? TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH
+                    : TIMELINE_MAINTAIN_SCROLL_AT_END
+              }
+              maintainVisibleContentPosition={
+                citationPositioning ||
+                (restoringThreadPosition && rememberedPosition?.atEnd === false)
+                  ? false
+                  : maintainVisibleContentPosition
+              }
+              maintainScrollAtEndThreshold={1}
+              onScroll={handleScroll}
+              onItemSizeChanged={reportTimelineLayout}
+              onMetricsChange={reportTimelineLayout}
+              className={cn(
+                "messages-timeline-scroll scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]",
+                measureWhileLoading && "invisible",
+                topFadeEnabled && "topbar-scroll-fade",
+              )}
+              ListHeaderComponent={listHeader}
+              ListFooterComponent={measureWhileLoading ? null : timelineListFooter}
+            />
+            {measureWhileLoading && paneFooter}
+            <TimelineMinimap
+              key={`minimap:${listIdentityKey}`}
+              items={minimapItems}
+              hasPersistentGutter={minimapHasPersistentGutter}
+              hitStripWidth={minimapHitStripWidth}
+              currentIndex={minimapCurrentIndex}
+              stripMap={minimapStripMap}
+              onSelect={(item) => {
+                onManualNavigation();
+                void listRef.current?.scrollToIndex({
+                  index: item.rowIndex,
+                  animated: true,
+                  viewOffset: 24,
+                });
+              }}
+            />
+          </div>
+        </TimelineRowActivityCtx>
+      </TimelineRowCtx>
+    </CaptainTimelineContext>
   );
 });
 
@@ -2003,6 +2012,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
     row.kind === "work-live" ||
     row.kind === "work-toggle" ||
     row.kind === "thinking";
+  const isCaptainMarker = row.id.startsWith(CAPTAIN_ROLE_ITEM_PREFIX);
   const isExpandedToolGroupHeader =
     (row.kind === "work-toggle" && row.expanded) || (row.kind === "work-live" && row.expanded);
 
@@ -2011,7 +2021,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       className={cn(
         // Commentary (non-terminal assistant) rows carry no metadata row, so
         // they sit closer to the work that follows them.
-        isWorkLogRow || isSubagentGroup
+        (isWorkLogRow || isSubagentGroup) && !isCaptainMarker
           ? undefined
           : row.kind === "turn-fold" || row.kind === "working"
             ? "pb-1.5"
@@ -2209,6 +2219,7 @@ function MessageAuthorHeading({ children }: { children: string }) {
 
 function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
+  const isCaptain = use(CaptainTimelineContext);
   const { onImageExpand, onFileOpen } = ctx;
   const senderThreadId = row.message.senderThreadId;
   const resources = useMemo(
@@ -2417,7 +2428,8 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           )}
         </p>
       ) : null}
-      {row.message.inputIntent &&
+      {!isCaptain &&
+      row.message.inputIntent &&
       row.message.inputIntent !== "turn_start" &&
       !row.sentAfterCompaction ? (
         <UserMessageIntentMarker intent={row.message.inputIntent} />
@@ -2951,19 +2963,47 @@ export function SentMessageTimelineRow({
   row: Extract<TimelineRow, { kind: "sent-message" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const isReply = use(CaptainTimelineContext);
 
   return (
-    <div className="min-w-0 px-1 py-0.5">
+    <div className={cn("min-w-0 px-1 py-0.5", isReply && "group/assistant pb-2.5")}>
       <MessageAuthorHeading>Test Rig</MessageAuthorHeading>
-      <ChatMarkdown
-        text={row.text}
-        cwd={ctx.markdownCwd}
-        threadRef={ctx.threadRef ?? undefined}
-        lineBreaks={shouldPreserveAssistantLineBreaks(row.text)}
-        skills={ctx.skills}
-        headingLevelOffset={MESSAGE_HEADING_LEVEL}
-        onImageExpand={ctx.onImageExpand}
-      />
+      <div data-thread-find-text="true">
+        {/* Sent messages have no message id; citations name their turn item instead. */}
+        <AssistantCitationSource
+          messageId={MessageId.make(row.id)}
+          {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
+          itemKey={row.id}
+          request={ctx.citationRequest}
+          listRef={ctx.listRef}
+        >
+          <ChatMarkdown
+            text={row.text}
+            cwd={ctx.markdownCwd}
+            threadRef={ctx.threadRef ?? undefined}
+            lineBreaks={shouldPreserveAssistantLineBreaks(row.text)}
+            skills={ctx.skills}
+            headingLevelOffset={MESSAGE_HEADING_LEVEL}
+            onImageExpand={ctx.onImageExpand}
+          />
+        </AssistantCitationSource>
+      </div>
+      {isReply ? (
+        <AssistantMessageMeta
+          className="mt-1.5"
+          message={{
+            id: MessageId.make(row.id),
+            role: "assistant",
+            text: row.text,
+            runId: null,
+            streaming: false,
+            createdAt: row.createdAt,
+            updatedAt: row.createdAt,
+          }}
+          showCopyButton
+          copyStreaming={false}
+        />
+      ) : null}
     </div>
   );
 }

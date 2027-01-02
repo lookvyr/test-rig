@@ -3782,7 +3782,6 @@ it.effect.each([
   "other-cancel",
   "root",
   "worktree",
-  "skip-setup",
   "fail-resolve",
   "foreign-checkout",
   "fail-setup",
@@ -3961,7 +3960,6 @@ it.effect.each([
         ...(scenario === "shared" || scenario === "other-shared"
           ? {}
           : { isolation: "worktree" as const }),
-        ...(scenario === "skip-setup" ? { runSetupScript: false } : {}),
       };
       if (
         scenario === "fail-resolve" ||
@@ -3994,6 +3992,8 @@ it.effect.each([
         if (scenario === "other-scratch") {
           assert.deepEqual(folders, [childId]);
           assert.equal(child.thread.worktreePath, "/scratch/child");
+          assert.isEmpty(harness.currentBranch.mock.calls);
+          assert.isEmpty(resolveCommit.mock.calls);
           assert.isEmpty(harness.createWorktree.mock.calls);
           assert.isEmpty(harness.runSetup.mock.calls);
           return;
@@ -4039,7 +4039,6 @@ it.effect.each([
         );
       if (["cancel-checkout", "partial-cleanup-fails"].includes(scenario))
         yield* Deferred.await(checkoutEntered);
-      else if (scenario === "skip-setup") yield* waitStatus("starting");
       else yield* Deferred.await(setupEntered);
       if (scenario === "cancel-async") yield* waitStatus("starting");
       assert.equal((yield* service.delegateTask(scope, input)).taskId, delegated.taskId);
@@ -4138,7 +4137,7 @@ it.effect.each([
       yield* waitStatus(scenario === "fail-setup" ? "failed" : "starting");
       const prepared = yield* threads.getThreadProjection(childId);
       assert.equal(prepared.thread.worktreePath, "/repo-worktrees/feature");
-      assert.equal(harness.runSetup.mock.calls.length, scenario === "skip-setup" ? 0 : 1);
+      assert.equal(harness.runSetup.mock.calls.length, 1);
       if (scenario === "fail-setup") {
         yield* assertCannotBypassPreparation;
         assert.isEmpty(prepared.checkpointScopes);
@@ -4235,7 +4234,6 @@ it.effect(
         const task = yield* service.delegateTask(scope, {
           task: "Inspect files",
           isolation: "worktree",
-          runSetupScript: false,
           clientRequestId: "git:child",
         });
         yield* threads
@@ -4258,7 +4256,7 @@ it.effect(
           "uncommitted parent edit\n",
         );
         assert.equal(yield* fs.readFileString(`${parent}/untracked.txt`), "parent only\n");
-        assert.equal(harness.runSetup.mock.calls.length, 0);
+        assert.equal(harness.runSetup.mock.calls.length, 1);
         yield* service.cancelTask(scope, { taskId: task.taskId });
         assert.isTrue(yield* fs.exists(child));
         yield* threads.dispatch({

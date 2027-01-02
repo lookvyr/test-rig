@@ -21,7 +21,7 @@ import {
   rememberPreviewUrl,
   updatePreviewServerSnapshot,
 } from "~/previewStateStore";
-import { useRightPanelStore } from "~/rightPanelStore";
+import { rightPanelHostRef, useRightPanelStore } from "~/rightPanelStore";
 
 import { resolveBrowserDefaults } from "./browserDefaults";
 
@@ -55,6 +55,7 @@ export async function openUrlInPreview<E>(input: {
   /** Opens without taking focus, as for a link a page opened in the background. */
   readonly background?: boolean;
 }): Promise<AtomCommandResult<void, E | BrowserSettingsReadError>> {
+  const threadRef = rightPanelHostRef(input.threadRef);
   // New tabs open at the user's default size and profile rather than resizing after load.
   const defaults = await resolveBrowserDefaults().catch(
     (cause: unknown) => new BrowserSettingsReadError({ cause }),
@@ -62,11 +63,11 @@ export async function openUrlInPreview<E>(input: {
   if (defaults instanceof BrowserSettingsReadError) {
     return AsyncResult.failure(Cause.fail(defaults));
   }
-  const runtime = previewRuntimeFor(input.threadRef.environmentId);
+  const runtime = previewRuntimeFor(threadRef.environmentId);
   const result = await input.openPreview({
-    environmentId: input.threadRef.environmentId,
+    environmentId: threadRef.environmentId,
     input: {
-      threadId: input.threadRef.threadId,
+      threadId: threadRef.threadId,
       url: input.url,
       viewport: defaults.viewport,
       profileId: input.profileId ?? defaults.profileId,
@@ -75,13 +76,13 @@ export async function openUrlInPreview<E>(input: {
   });
   return mapAtomCommandResult(result, (snapshot) => {
     if (input.background) {
-      updatePreviewServerSnapshot(input.threadRef, snapshot);
-      rememberPreviewUrl(input.threadRef, input.url);
+      updatePreviewServerSnapshot(threadRef, snapshot);
+      rememberPreviewUrl(threadRef, input.url);
       return;
     }
-    applyPreviewServerSnapshot(input.threadRef, snapshot);
-    rememberPreviewUrl(input.threadRef, input.url);
-    useRightPanelStore.getState().openBrowser(input.threadRef, snapshot.tabId);
+    applyPreviewServerSnapshot(threadRef, snapshot);
+    rememberPreviewUrl(threadRef, input.url);
+    useRightPanelStore.getState().openBrowser(threadRef, snapshot.tabId);
   });
 }
 
@@ -109,6 +110,7 @@ export async function openFileInPreview<AssetError, PreviewError>(input: {
       ),
     );
   }
+  const hostRef = rightPanelHostRef(input.threadRef);
   const assetResult = await input.createAssetUrl({
     environmentId: input.threadRef.environmentId,
     input: {
@@ -129,7 +131,7 @@ export async function openFileInPreview<AssetError, PreviewError>(input: {
     );
   }
   return openUrlInPreview({
-    threadRef: input.threadRef,
+    threadRef: hostRef,
     url: assetUrl,
     openPreview: input.openPreview,
   });

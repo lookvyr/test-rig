@@ -379,6 +379,7 @@ export type ChangeRequestStateLike = "open" | "closed" | "merged";
 export function canSettle(
   shell: Pick<
     EnvironmentThreadShell,
+    | "captain"
     | "hasPendingApprovals"
     | "hasPendingUserInput"
     | "pendingSubagentRequest"
@@ -388,6 +389,8 @@ export function canSettle(
   >,
   options: { readonly now: string },
 ): boolean {
+  // Captains keep working and return to the active list when there is news for the user.
+  if (shell.captain != null) return true;
   if (
     shell.hasPendingApprovals ||
     shell.hasPendingUserInput ||

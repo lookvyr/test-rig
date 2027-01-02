@@ -163,12 +163,24 @@ const make = Effect.gen(function* () {
     );
     const input = yield* resolve;
     const { caller, thread, guard, target, confirmBranch, watching } = input;
-    if (
-      ((watching || caller.id !== thread.id) &&
-        caller.lineage.relationshipToParent === "subagent") ||
-      (watching && thread.lineage.relationshipToParent === "subagent")
-    ) {
-      return yield* new PullRequestWatchFromSubagentError();
+    // Check the live parent even if an earlier provider session advertised the tool.
+    for (const subject of caller.id === thread.id
+      ? watching
+        ? [thread]
+        : []
+      : watching
+        ? [caller, thread]
+        : [caller]) {
+      if (subject.lineage.relationshipToParent !== "subagent") continue;
+      const parentId = subject.lineage.parentThreadId;
+      const parent =
+        parentId === null
+          ? null
+          : yield* engine
+              .getThreadShell(parentId)
+              .pipe(Effect.mapError((cause) => new PullRequestWatchFailedError({ cause })));
+      if (parent?.captain == null || parent.deletedAt !== null)
+        return yield* new PullRequestWatchFromSubagentError();
     }
     const visibleLinks = visibleThreadPullRequests(threadPullRequestsOf(thread));
     // A link made before a repository rename keeps the old name, while its URL names the new one.

@@ -107,8 +107,9 @@ includes the PR URL and revision. Switching PRs keeps saved feedback attached
 to its original PR.
 
 The linked-PR list shows check and review status, stack relationships, and
-change counts. Each PR's actions menu offers **Watch for changes**, **Stop
-watching**, and individual unlinking. Use the back arrow to return from a PR's
+change counts. Use each PR's actions menu to unlink it or stop a watch.
+**Watch for changes** is available on independent threads. A captain’s
+worker starts watches through its agent. Use the back arrow to return from a PR's
 details to the linked list, or the selector to switch directly to another PR.
 
 Browsing a PR does not switch the thread's checkout. **Work on PR** prepares a
@@ -121,13 +122,18 @@ the dismissal; explicitly linking the PR again restores it. **Automatically link
 branch and stack PRs** controls discovery separately. Manual and agent links
 still work while discovery is disabled.
 
-An open linked PR, or one whose state is unknown, keeps a thread active.
+An open linked PR, or one whose state is unknown, keeps an ordinary thread active.
+A new delegated worker can settle after reporting its result if it has no
+remaining work or watches, even while a linked PR is open.
 When all links are closed or merged, Test Rig checks whether the thread owns
 the completed work. A PR created here, linked manually, associated with this
 branch or designated as the target of a review thread can settle the thread
 and its related stack, subject to settlement settings and active work. An
 agent's passing reference to a different PR cannot settle your conversation.
-You can still settle the thread manually.
+When you ask the agent to merge and keep working, it can leave the PR
+linked and skip settlement for that merge. You can still settle the thread
+manually. [Captains](./captains.md#pull-requests-and-settling)
+are exempt from automatic settlement, including when every linked PR has merged.
 
 Type `@` in a review field to find a GitHub user, or `#` to find an issue or pull request in the same repository.
 
@@ -263,8 +269,11 @@ comments. Deployment is a separate step after the PR watch ends. The agent
 needs access to the deployment run for the merged commit to verify it.
 
 Settling or archiving the conversation ends its watches. Restoring it leaves
-them off. Delegated agents report PR work to their parent, which owns the
-watch. Stop watching when handing the work back.
+them off. A [captain’s direct workers](./captains.md#pull-requests-and-settling)
+own their watches and report back. You can stop an existing watch on a worker,
+including a conversation you moved in. While attached, the worker starts new
+watches through the agent. Other delegated agents report PR work to their
+parent, which owns the watch. Stop watching when handing the work back.
 
 Snoozing the conversation keeps its watch active, including when a watch update
 is already queued. Wake it early through the conversation's actions menu.

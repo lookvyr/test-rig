@@ -7,6 +7,7 @@ import {
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { Atom, AtomRegistry } from "effect/reactivity";
@@ -423,4 +424,259 @@ it("uses the foreground count when supplied and falls back to older task rosters
     presentThreadShell(environment, { ...v2ThreadShell, runningSubagentCount: 2 })
       .runningSubagentCount,
   ).toBe(2);
+});
+
+it("lets the captain answer a worker for up to 30 seconds, without hiding user-only requests", () => {
+  const lead = {
+    ...v2ThreadShell,
+    captain: { promotedAt: DateTime.formatIso(v2Now) },
+    status: "running" as const,
+    activityRunStatus: "running" as const,
+  };
+  const request = {
+    id: RuntimeRequestId.make("decide"),
+    kind: "user_input" as const,
+    createdAt: v2Now,
+  };
+  const worker = {
+    ...v2ThreadShell,
+    id: ThreadId.make("worker"),
+    lineage: {
+      ...lead.lineage,
+      parentThreadId: lead.id,
+      relationshipToParent: "subagent" as const,
+    },
+    pendingRuntimeRequest: request,
+    activityRunStatus: null,
+  };
+  const start = DateTime.toEpochMillis(v2Now);
+  const deadlines: number[] = [];
+  expect(
+    pendingSubagentRequestsByThread([lead, worker], start, (at) => deadlines.push(at)).get(lead.id),
+  ).toBeUndefined();
+  expect(deadlines).toEqual([start + 30_000]);
+  expect(
+    pendingSubagentRequestsByThread([lead, worker], start + 30_000).get(lead.id)?.[0]?.id,
+  ).toBe(request.id);
+  expect(
+    pendingSubagentRequestsByThread(
+      [lead, { ...worker, pendingRuntimeRequest: { ...request, userOnly: true } }],
+      start,
+    ).get(lead.id)?.[0]?.id,
+  ).toBe(request.id);
+  expect(
+    pendingSubagentRequestsByThread(
+      [
+        { ...lead, activityRunStatus: null, status: "completed", latestRunCompletedAt: v2Now },
+        worker,
+      ],
+      start,
+    ).get(lead.id)?.[0]?.id,
+  ).toBe(request.id);
+});
+
+it("shows a nested worker's question to its captain after the direct parent's grace period", () => {
+  const captain = {
+    ...v2ThreadShell,
+    captain: { promotedAt: DateTime.formatIso(v2Now) },
+    activityRunStatus: "running" as const,
+  };
+  const owner = {
+    ...v2ThreadShell,
+    id: ThreadId.make("owner"),
+    activityRunStatus: "running" as const,
+    lineage: {
+      ...captain.lineage,
+      parentThreadId: captain.id,
+      relationshipToParent: "subagent" as const,
+    },
+  };
+  const asking = {
+    ...owner,
+    id: ThreadId.make("nested"),
+    lineage: { ...owner.lineage, parentThreadId: owner.id },
+    pendingRuntimeRequest: {
+      id: RuntimeRequestId.make("choice"),
+      createdAt: v2Now,
+      kind: "user_input" as const,
+    },
+  };
+  const now = DateTime.toEpochMillis(v2Now);
+  const deadlines: number[] = [];
+  const threads = [captain, owner, asking];
+  expect(pendingSubagentRequestsByThread(threads, now, (at) => deadlines.push(at)).size).toBe(0);
+  expect(deadlines).toEqual([now + 30_000]);
+  const visible = pendingSubagentRequestsByThread(threads, now + 30_000);
+  expect(visible.get(captain.id)?.[0]?.threadId).toBe(asking.id);
+  expect(visible.has(owner.id)).toBe(false);
+  // If the immediate parent already had a chance, the captain's own turn doesn't delay the card.
+  const done = {
+    ...owner,
+    activityRunStatus: null,
+    status: "completed" as const,
+    latestRunRequestedAt: v2Now,
+  };
+  expect(
+    pendingSubagentRequestsByThread([captain, done, asking], now).get(captain.id)?.[0]?.threadId,
+  ).toBe(asking.id);
+  expect(
+    pendingSubagentRequestsByThread(
+      [
+        captain,
+        owner,
+        {
+          ...asking,
+          activityRunStatus: null,
+          pendingRuntimeRequest: { ...asking.pendingRuntimeRequest, blocking: false },
+        },
+      ],
+      now + 30_000,
+    ).get(captain.id)?.[0]?.threadId,
+  ).toBe(asking.id);
+});
+
+it("lists the captain's direct workers and only nested work that is live or needs attention", () => {
+  const captain = { ...v2ThreadShell, captain: { promotedAt: DateTime.formatIso(v2Now) } };
+  const worker = (
+    key: string,
+    parentThreadId: ThreadId,
+    status: OrchestrationV2ThreadShell["status"],
+  ): OrchestrationV2ThreadShell => ({
+    ...v2ThreadShell,
+    id: ThreadId.make(key),
+    creationSource: "mcp",
+    status,
+    lineage: { rootThreadId: captain.id, parentThreadId, relationshipToParent: "subagent" },
+  });
+  const own = worker("own", captain.id, "completed");
+  const nested = { ...worker("native", own.id, "running"), creationSource: "provider" as const };
+  const failed = worker("failed", own.id, "failed");
+  const done = worker("old", own.id, "completed");
+  const asking = {
+    ...worker("asking", done.id, "idle"),
+    pendingRuntimeRequest: {
+      id: RuntimeRequestId.make("approval"),
+      kind: "command" as const,
+      createdAt: v2Now,
+    },
+  };
+  const sideChat = {
+    ...nested,
+    id: ThreadId.make("chat"),
+    lineage: { ...nested.lineage, sideChat: true as const },
+  };
+  const unrelated = worker("unrelated", sideChat.id, "running");
+  const threads = [captain, own, failed, done, asking, sideChat, unrelated];
+  const snapshot = Atom.make<OrchestrationV2ShellSnapshot | null>({
+    ...v2ShellSnapshot,
+    threads: [...threads, nested],
+  });
+  const atoms = createEnvironmentThreadShellAtoms({
+    catalogValueAtom: Atom.make({ isReady: true, entries: new Map() }),
+    snapshotAtom: () => snapshot,
+  });
+  const roster = atoms.captainWorkersAtom({
+    environmentId: EnvironmentId.make("local"),
+    threadId: captain.id,
+  });
+  const registry = AtomRegistry.make();
+  const ids = () => registry.get(roster).map((t) => t.id);
+  try {
+    registry.mount(roster);
+    expect(ids()).toEqual([own.id, failed.id, asking.id, nested.id]);
+    registry.set(snapshot, {
+      ...v2ShellSnapshot,
+      threads: [...threads, { ...nested, status: "completed" }],
+    });
+    expect(ids()).toEqual([own.id, failed.id, asking.id]);
+  } finally {
+    registry.dispose();
+  }
+});
+
+it("keeps the current card through a captain wake and puts a new approval last", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(DateTime.toEpochMillis(v2Now));
+  const registry = AtomRegistry.make();
+  try {
+    const captain = {
+      ...v2ThreadShell,
+      captain: { promotedAt: DateTime.formatIso(v2Now) },
+      status: "completed" as const,
+      latestRunCompletedAt: v2Now,
+      activityRunStatus: null,
+    };
+    const first = {
+      ...v2ThreadShell,
+      id: ThreadId.make("first-worker"),
+      lineage: {
+        ...captain.lineage,
+        parentThreadId: captain.id,
+        relationshipToParent: "subagent" as const,
+      },
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("question"),
+        kind: "user_input" as const,
+        createdAt: v2Now,
+      },
+    };
+    const second = {
+      ...first,
+      id: ThreadId.make("second-worker"),
+      activityRunStatus: "running" as const,
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("approval"),
+        kind: "command" as const,
+        createdAt: v2Now,
+      },
+    };
+    const snapshot = Atom.make<OrchestrationV2ShellSnapshot | null>({
+      ...v2ShellSnapshot,
+      threads: [captain, first],
+    });
+    const atoms = createEnvironmentThreadShellAtoms({
+      catalogValueAtom: Atom.make({ isReady: true, entries: new Map() }),
+      snapshotAtom: () => snapshot,
+    });
+    const ref = { environmentId: EnvironmentId.make("local"), threadId: captain.id };
+    const cards = atoms.childThreadInputsAtom(ref);
+    registry.mount(cards);
+    const badge = atoms.quietThreadShellAtom(ref);
+    const ids = () => registry.get(cards).map((t) => t.id);
+    expect(ids()).toEqual([first.id]);
+    const busy = { ...captain, status: "running" as const, activityRunStatus: "running" as const };
+    registry.set(snapshot, { ...v2ShellSnapshot, threads: [busy, second, first] });
+    expect(ids()).toEqual([first.id, second.id]);
+    expect(registry.get(badge)?.pendingSubagentRequest).toBe("approval");
+    const next = {
+      ...first,
+      pendingRuntimeRequest: { ...first.pendingRuntimeRequest, id: RuntimeRequestId.make("next") },
+    };
+    registry.set(snapshot, { ...v2ShellSnapshot, threads: [busy, second, next] });
+    expect(ids()).toEqual([first.id, second.id]);
+    vi.advanceTimersByTime(30_000);
+    expect(ids()).toEqual([first.id, second.id]);
+
+    // After the worker has no requests, a fresh one starts a new grace period.
+    registry.set(snapshot, {
+      ...v2ShellSnapshot,
+      threads: [busy, second, { ...next, pendingRuntimeRequest: null }],
+    });
+    expect(ids()).toEqual([second.id]);
+    const fresh = {
+      ...next,
+      pendingRuntimeRequest: {
+        ...next.pendingRuntimeRequest,
+        id: RuntimeRequestId.make("fresh"),
+        createdAt: DateTime.add(v2Now, { seconds: 30 }),
+      },
+    };
+    registry.set(snapshot, { ...v2ShellSnapshot, threads: [busy, second, fresh] });
+    expect(ids()).toEqual([second.id]);
+    vi.advanceTimersByTime(30_000);
+    expect(ids()).toEqual([second.id, first.id]);
+  } finally {
+    registry.dispose();
+    vi.useRealTimers();
+  }
 });

@@ -10,7 +10,7 @@ type OrderRow = Pick<EnvironmentThreadShell, "id" | "environmentId" | "createdAt
   Partial<
     Pick<
       EnvironmentThreadShell,
-      "unsettledAt" | "latestRun" | "activeOrderKey" | "activeOrderAt" | "pinOrderKey"
+      "captain" | "unsettledAt" | "latestRun" | "activeOrderKey" | "activeOrderAt" | "pinOrderKey"
     >
   >;
 
@@ -64,7 +64,7 @@ export function sidebarOrder<T extends OrderRow>(
   const entries = threads.map((thread) => {
     const created = timestamp(thread.createdAt);
     const returned =
-      section === "active" && returnedAt
+      section === "active" && !thread.captain && returnedAt
         ? Math.max(
             timestamp(thread.latestRun?.requestedAt),
             timestamp(thread.latestRun?.completedAt),
@@ -87,6 +87,8 @@ export function sidebarOrder<T extends OrderRow>(
   const keyOf = ({ thread }: Entry) =>
     scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
   entries.sort((a, b) => {
+    if (section === "active" && !!a.thread.captain !== !!b.thread.captain)
+      return a.thread.captain ? -1 : 1;
     if (!a.manual && !b.manual && a.anchor !== b.anchor) return b.anchor - a.anchor;
     const x = slot(a);
     const y = slot(b);
@@ -100,7 +102,14 @@ export function sidebarOrder<T extends OrderRow>(
   return {
     rows: entries.map((entry) => entry.thread),
     move(source, destination, now, include) {
-      const peers = include ? entries.filter(({ thread }) => include(thread)) : entries;
+      const moving = entries.find((entry) => keyOf(entry) === source);
+      if (!moving) return null;
+      // Active captains keep their own order above normal cards. Pins are always manual.
+      const peers = entries.filter(
+        ({ thread }) =>
+          (section === "pinned" || !!thread.captain === !!moving.thread.captain) &&
+          (!include || include(thread)),
+      );
       const from = peers.findIndex((row) => keyOf(row) === source);
       if (from < 0) return null;
       const other = peers.filter((_, index) => index !== from);

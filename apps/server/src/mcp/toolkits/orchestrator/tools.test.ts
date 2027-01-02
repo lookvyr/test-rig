@@ -26,7 +26,7 @@ describe("orchestrator MCP tool guidance", () => {
 
   it("sends follow-ups to a finished child as a fresh task", () => {
     const send = OrchestratorToolkit.tools.t3_thread_send.description ?? "";
-    assert.include(send, "A send to a finished child thread starts a fresh task");
+    assert.include(send, "A send to a finished child thread starts a new task");
     assert.include(send, "`link` verbatim");
   });
 
@@ -48,6 +48,7 @@ describe("orchestrator MCP tool guidance", () => {
         .filter((value) => typeof value === "string")
         .join(" ");
     };
+    assert.notProperty(schema.properties ?? {}, "runSetupScript");
     assert.include(text("mode"), "Default 'async'");
     assert.include(text("mode"), "A question or approval ends the wait");
     assert.include(text("timeoutMs"), "does not cancel the child");
@@ -77,10 +78,7 @@ describe("orchestrator MCP tool guidance", () => {
     ]);
     assert.notInclude(schema.required ?? [], "prompt");
     assert.notInclude(schema.required ?? [], "schedule");
-    assert.include(
-      ScheduleTaskTool.description ?? "",
-      "`scheduledTaskId` updates only given fields",
-    );
+    assert.include(ScheduleTaskTool.description ?? "", "`scheduledTaskId` updates given fields");
     assert.notProperty(OrchestratorToolkit.tools, "update_scheduled_task");
   });
 

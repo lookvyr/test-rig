@@ -492,7 +492,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         DEFAULT_SERVER_SETTINGS.sidebarAutoSettleAfterDays,
       );
       assert.isTrue(settings.sidebarAutoSettleOnMerge);
-      assert.equal(settings.storageCleanup.worktreeSettledAfterDays, 0);
+      assert.isNull(settings.storageCleanup.worktreeSettledAfterDays);
     }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
 

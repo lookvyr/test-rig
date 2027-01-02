@@ -468,7 +468,15 @@ export function delegatedTaskProgress(
       backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []),
     );
   const resultRun = workRuns
-    .filter((run) => terminal(run.status) && (run.startedAt !== null || run.ordinal === 1))
+    // An assigned follow-up can fail while opening the provider session, before
+    // it gets a start time. Its parent still needs the failure to close the task.
+    .filter(
+      (run) =>
+        terminal(run.status) &&
+        (run.startedAt !== null ||
+          run.ordinal === 1 ||
+          (run.status === "failed" && run.delegatedTaskId !== undefined)),
+    )
     .toSorted((a, b) => (runRanAfter(a, b) ? -1 : runRanAfter(b, a) ? 1 : 0))[0];
   return {
     state:
@@ -490,12 +498,12 @@ export function delegatedTaskProgress(
  */
 export function isQuietFollowup(
   task: Pick<OrchestrationV2Subagent, "id" | "completionWake">,
-  child: Pick<OrchestrationV2AppThread, "forkedFrom">,
+  child: Pick<OrchestrationV2AppThread, "forkedFrom" | "takenOver">,
 ): boolean {
   return (
     task.completionWake === undefined &&
-    child.forkedFrom?.type === "node" &&
-    task.id !== child.forkedFrom.nodeId
+    (child.takenOver != null ||
+      (child.forkedFrom?.type === "node" && task.id !== child.forkedFrom.nodeId))
   );
 }
 

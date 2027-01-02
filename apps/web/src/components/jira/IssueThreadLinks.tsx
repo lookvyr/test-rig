@@ -1,5 +1,10 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { JiraIssue, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import {
+  canManageIssueLinks,
+  type JiraIssue,
+  type ScopedThreadRef,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import {
   CheckIcon,
@@ -39,11 +44,15 @@ export function IssueThreadLinks({
       c.account.id === connection.account.id &&
       c.binding.projects.some((p) => p.key === issue.project),
   );
-  const threads = useQuietThreadShells().filter(
+  const local = useQuietThreadShells().filter((t) => t.environmentId === environmentId);
+  const byId = new Map(local.map((t) => [t.id, t]));
+  const threads = local.filter(
     (t) =>
-      t.environmentId === environmentId &&
-      t.lineage.relationshipToParent !== "subagent" &&
-      t.archivedAt === null,
+      t.archivedAt === null &&
+      canManageIssueLinks(
+        t.source,
+        t.lineage.parentThreadId ? byId.get(t.lineage.parentThreadId) : null,
+      ),
   );
   const linked = (id: ThreadId) =>
     threads.find((t) => t.id === id)?.issues?.some((i) => i.url === issue.url);

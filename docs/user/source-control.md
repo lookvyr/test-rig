@@ -249,7 +249,8 @@ run alongside the agent. Editing a script preserves that choice.
 
 An action marked **Run when a thread settles** runs in the thread's own
 worktree, for example to delete build output. Test Rig skips the project
-checkout. Only one action per project can hold this role.
+checkout and captains, which can keep working after settlement. Only one
+action per project can hold this role.
 
 If threads share a worktree or task folder, the action waits for the last
 active thread and runs once for the shared checkout. Forks, side chats and
@@ -302,18 +303,18 @@ The first worktree of a repository uses Git's normal checkout and fills the cach
 
 ## Worktree cleanup
 
-**Settings** → **Worktrees** → **Cleanup** decides when Test Rig removes unused managed worktrees. By default, **Delete settled worktrees** is set to 0 days: a worktree is removed as soon as every thread using it settles, including after a pull request is merged or closed. Existing settled threads are eligible too. If you turned automatic worktree cleanup off in an earlier version, all rules start off.
+**Settings** → **Worktrees** → **Cleanup** decides when Test Rig removes unused managed worktrees. **Delete settled worktrees** is off by default. If you enable it, choose how many days to keep a settled checkout. Zero days makes it eligible immediately. Previously saved cleanup rules still apply.
 
 Each rule can be turned on separately:
 
-- **Delete settled worktrees** removes a worktree this many days after its threads settle.
+- **Delete settled worktrees** removes a worktree after the selected number of days. An idle worker can follow the settlement of its parent. Active work and pinned threads protect their checkouts.
 - **Delete merged worktrees** removes a worktree once its pull request is merged and its commits reached the remote.
 - **Delete inactive worktrees** removes a worktree after its threads have been inactive for this many days, settled or not.
 - **Delete unchanged worktrees**, under **Advanced**, removes a worktree with no commits beyond the default branch, once every thread using it has settled.
 
 Settled and inactive rules apply within about a minute. Merged and unchanged worktrees are checked about once an hour, and when you press **Delete now** in **Settings** → **Maintenance**.
 
-The branch and conversation stay available. Sending a new prompt recreates the checkout from its branch and launches the project's setup script, when configured.
+The branch and conversation stay available. Sending a new prompt or assigning more work to the same worker recreates the checkout from its branch. The project’s setup script runs again when permissions allow. If a setup script that must finish before the agent starts fails, the next turn retries it.
 
 **Keep worktrees with local changes**, under **Advanced**, decides which files protect a worktree:
 

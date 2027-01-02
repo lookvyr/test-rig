@@ -118,6 +118,8 @@ export class ScheduledTaskService extends Context.Service<
     readonly setEnabled: (
       input: ScheduledTaskSetEnabledInput,
     ) => Effect.Effect<ScheduledTaskMutationResult, ScheduledTaskError>;
+    /** Only tasks still bound to the deleted thread are removed. */
+    readonly deleteForThread: (threadId: ThreadId) => Effect.Effect<void, ScheduledTaskError>;
     readonly delete: (
       input: ScheduledTaskDeleteInput,
     ) => Effect.Effect<ScheduledTaskDeleteResult, ScheduledTaskError>;
@@ -1742,6 +1744,35 @@ export const layer = Layer.effect(
         };
       });
 
+    const deleteForThread = Effect.fn("ScheduledTaskService.deleteForThread")(function* (
+      threadId: ThreadId,
+    ) {
+      // A schedule that creates a fresh thread each time survives. Its in-flight run ended.
+      const affected = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const removed = yield* sql<{ task_id: ScheduledTaskId }>`
+          DELETE FROM scheduled_tasks WHERE thread_id = ${threadId} RETURNING task_id
+        `;
+            const cancelled = yield* sql<{ task_id: ScheduledTaskId }>`
+          UPDATE scheduled_tasks SET last_run_status = 'failed', last_run_queued = 0,
+            last_run_error = CASE last_run_status WHEN 'succeeded' THEN ${UNSUCCESSFUL_RUN_ERRORS.cancelled}
+              ELSE last_run_error END,
+            pending_outcome_thread_id = NULL, pending_outcome_message_id = NULL
+          WHERE pending_outcome_thread_id = ${threadId} RETURNING task_id
+        `;
+            return [...removed, ...cancelled];
+          }),
+        )
+        .pipe(
+          Effect.mapError((cause) =>
+            taskError("Could not clean up the deleted thread's scheduled tasks.", { cause }),
+          ),
+        );
+      for (const row of affected) yield* FiberMap.remove(outcomeWatches, row.task_id);
+      if (affected.length > 0) yield* notifyChanged;
+    });
+
     const deleteTask: ScheduledTaskService["Service"]["delete"] = (input) =>
       deleteRow(input.id).pipe(
         Effect.andThen(FiberMap.remove(outcomeWatches, input.id)),
@@ -1767,6 +1798,7 @@ export const layer = Layer.effect(
       upsert,
       setEnabled,
       delete: deleteTask,
+      deleteForThread,
       runNow,
     });
   }),

@@ -75,7 +75,11 @@ const issue = () => ({
 const decodeJson = Schema.decodeSync(Schema.fromJsonString(Schema.Unknown));
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
-function fixture(options: Options = {}, shortText = false, writeFailure?: number) {
+function fixture(
+  options: Options & { captainId?: ThreadId } = {},
+  shortText = false,
+  writeFailure?: number,
+) {
   const github = dependencies(options);
   const data = issue();
   const fieldSchema = shortText
@@ -173,7 +177,8 @@ function fixture(options: Options = {}, shortText = false, writeFailure?: number
       Layer.mock(ThreadManagementService)({
         getThreadShell: (id) =>
           Effect.succeed({
-            ...caller,
+            ...(options.caller ?? caller),
+            ...(id === options.captainId ? { captain: { promotedAt: now } } : {}),
             id,
             issues: options.issues,
             projectId: id === caller.id ? caller.projectId : ProjectId.make("wrong"),
@@ -350,6 +355,40 @@ describe("Jira Cloud", () => {
       }).pipe(Effect.provide(h.services));
     },
   );
+  for (const isCaptain of [false, true]) {
+    it.effect("allows direct worker Jira links only under a captain (" + isCaptain + ")", () => {
+      const parent = ThreadId.make("captain");
+      const h = fixture({
+        ...(isCaptain ? { captainId: parent } : {}),
+        caller: {
+          ...caller,
+          creationSource: "mcp",
+          lineage: {
+            rootThreadId: parent,
+            parentThreadId: parent,
+            relationshipToParent: "subagent",
+          },
+        },
+      });
+      return Effect.gen(function* () {
+        const { jira, bind } = yield* h.run;
+        const binding = yield* bind();
+        const link = jira.link({ bindingId: binding.id, key, threadId: caller.id, linked: true });
+        if (isCaptain) {
+          yield* link;
+          expect(h.commands[0]).toMatchObject({
+            type: "thread.issue.set",
+            threadId: caller.id,
+            linked: true,
+            issue: { projectId, tracker: "jira" },
+          });
+        } else {
+          yield* Effect.flip(link);
+          expect(h.commands).toHaveLength(0);
+        }
+      }).pipe(Effect.provide(h.services));
+    });
+  }
   it.effect(
     "validates a manual link in the thread's project and removes it while disconnected",
     () => {

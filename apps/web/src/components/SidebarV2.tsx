@@ -1,3 +1,14 @@
+import {
+  captainOfMenu,
+  captainCounts,
+  captainCountsText,
+} from "@t3tools/client-runtime/state/captain";
+import {
+  useMoveToCaptain,
+  captainMenuItem,
+  readCaptainsFor,
+  threadRefsOf,
+} from "../hooks/useMoveToCaptain";
 import { isListedThreadLineage } from "@t3tools/contracts";
 import { useJiraEnabled } from "../state/jira";
 import { SidebarIssueBadge } from "./jira/SidebarIssues";
@@ -78,6 +89,8 @@ import {
   SquarePenIcon,
   TerminalIcon,
   Trash2Icon,
+  ShipWheelIcon,
+  BotIcon,
   Undo2Icon,
   XIcon,
 } from "lucide-react";
@@ -180,6 +193,7 @@ import {
   resolveFirstSidebarShelf,
   resolveSettledTimestamp,
   resolveSidebarV2Status,
+  resolveCaptainSidebarStatus,
   resolveWorkingStartedAt,
   shouldNavigateAfterProjectRemoval,
   sortLogicalProjectsForSidebar,
@@ -618,7 +632,28 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
   // flag must not light up every historical thread as unread.
   const visitedThread = { ...thread, lastVisitedAt };
   const isUnread = hasUnseenCompletion(visitedThread);
-  const status = resolveSidebarV2Status(visitedThread);
+  const resolvedStatus = resolveSidebarV2Status(visitedThread);
+  const captainRef = thread.captain ? threadRef : null;
+  const needsYou = useAtomValue(environmentThreadShells.childThreadInputsAtom(captainRef));
+  const captainWorkers = useAtomValue(environmentThreadShells.captainWorkersAtom(captainRef));
+  const { status, workingSince } = thread.captain
+    ? resolveCaptainSidebarStatus(resolvedStatus, thread, captainWorkers, needsYou)
+    : { status: resolvedStatus, workingSince: null };
+  const counts = thread.captain ? captainCounts(thread, needsYou) : null;
+  const countsLabel = counts && captainCountsText(counts);
+  const captainLine = thread.captain?.status ?? countsLabel;
+  const captainBadge =
+    countsLabel && counts?.working && thread.captain?.status ? (
+      <span
+        role="img"
+        aria-label={countsLabel}
+        title={countsLabel}
+        className="inline-flex shrink-0 items-center gap-1 text-secondary-label text-xs tabular-nums"
+      >
+        <BotIcon aria-hidden className="size-3.5 text-icon-muted" />
+        {counts.working}
+      </span>
+    ) : null;
   const needsAttention = status === "approval" || status === "input" || status === "action";
   // A woken thread reappears at its original position (the sort is
   // deliberately static), so the pill has to carry the weight. Snoozing is
@@ -638,6 +673,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
   // Background work recedes; approvals and questions keep their prominence.
   const isBackgroundWorking = status === "working" || status === "waiting";
   const shouldRecede =
+    (!thread.captain || variant === "slim") &&
     (status === "ready" || isBackgroundWorking) &&
     !isUnread &&
     !isWoke &&
@@ -881,10 +917,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
     [openPrLink, pr],
   );
 
-  // All Sidebar V2 rows share one surface model. Live threads used to look
-  // like elevated cards while settled threads were plain rows, leaving neither
-  // a useful hierarchy nor a reliable hover cue. Status now lives in the row
-  // content; surface is reserved for interaction (hover, multi-select, route).
+  const isCaptainCard = !!thread.captain && variant === "card";
   const rowSurfaceClassName = cn(
     "group/v2-row relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-none select-none",
     props.isActive
@@ -894,6 +927,13 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
         : shouldRecede
           ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
           : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
+    isCaptainCard &&
+      "rounded-lg bg-sidebar bg-linear-to-b ring-1 ring-inset ring-sidebar-foreground/10 hover:bg-sidebar",
+    // Opaque, or the cards under it show through: row colors are translucent, so they tint this one.
+    isCaptainCard &&
+      (props.isActive || isSelected
+        ? "from-sidebar-row-active to-sidebar-row-active"
+        : "from-sidebar-row-hover/70 to-sidebar-row-hover/70 hover:from-sidebar-row-hover hover:to-sidebar-row-hover"),
     status === "working" &&
       shouldRecede &&
       "opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none",
@@ -957,6 +997,12 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
         isRegeneratingTitle && "opacity-[0.55]",
       )}
     >
+      {thread.captain ? (
+        <ShipWheelIcon
+          aria-label="Captain"
+          className="mr-1 inline-block size-3.5 -translate-y-px text-primary"
+        />
+      ) : null}
       {thread.title}
     </span>
   );
@@ -1243,7 +1289,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
               <span role="status">{topStatus.label}</span>
               {status === "working" ? (
                 <span aria-hidden>
-                  <WorkingDuration startedAt={resolveWorkingStartedAt(thread)} />
+                  <WorkingDuration startedAt={workingSince ?? resolveWorkingStartedAt(thread)} />
                 </span>
               ) : status === "waiting" ? (
                 <span aria-hidden>
@@ -1291,21 +1337,24 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
       ) : null}
     </span>
   );
-  const branchLabel =
-    status === "working" && thread.planProgress ? (
-      <span className="min-w-0 flex-1 truncate whitespace-nowrap">
-        {thread.planProgress.step}
-        {/* Completed count, matching the transcript chip's n/m. */}
-        <span className="text-icon-muted tabular-nums">
-          {" "}
-          {thread.planProgress.completedSteps}/{thread.planProgress.totalSteps}
-        </span>
+  const branchLabel = captainLine ? (
+    <span className="min-w-0 flex-1 truncate whitespace-nowrap" title={captainLine}>
+      {captainLine}
+    </span>
+  ) : status === "working" && thread.planProgress ? (
+    <span className="min-w-0 flex-1 truncate whitespace-nowrap">
+      {thread.planProgress.step}
+      {/* Completed count, matching the transcript chip's n/m. */}
+      <span className="text-icon-muted tabular-nums">
+        {" "}
+        {thread.planProgress.completedSteps}/{thread.planProgress.totalSteps}
       </span>
-    ) : thread.branch ? (
-      <span className="min-w-0 flex-1 truncate whitespace-nowrap">{thread.branch}</span>
-    ) : (
-      <span className="flex-1" />
-    );
+    </span>
+  ) : thread.branch ? (
+    <span className="min-w-0 flex-1 truncate whitespace-nowrap">{thread.branch}</span>
+  ) : (
+    <span className="flex-1" />
+  );
   const diffBadge = diff ? (
     <span className="shrink-0 font-mono">
       <span className="text-diff-addition-foreground">+{diff.insertions}</span>{" "}
@@ -1326,7 +1375,8 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
       />
     </span>
   ) : null;
-  const layout = props.rowLayout;
+  // A Captain’s team status is part of the card even when a custom layout hides the branch.
+  const layout = thread.captain ? undefined : props.rowLayout;
   const hasForm = (value: string) =>
     layout && visibleCardLines.some((line) => layout[line]?.includes(value));
   const subagents = thread.runningSubagentCount ?? 0;
@@ -1334,6 +1384,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
   const metaLineEmpty =
     !thread.branch &&
     !thread.worktreePath &&
+    !captainLine &&
     !thread.planProgress &&
     !prBadge &&
     !issueBadge &&
@@ -1344,16 +1395,32 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
   return (
     <li
       data-thread-item
+      data-captain-key={thread.captain ? threadKey : undefined}
       data-order-group={props.groupId}
       data-order-key={props.orderSection ? threadKey : undefined}
       data-order-section={props.orderSection ?? undefined}
       className={cn(
+        "data-[placement=captain]:rounded-xl data-[placement=captain]:ring-2 data-[placement=captain]:ring-primary",
         "data-[placement=before]:shadow-[inset_0_2px_var(--primary)] data-[placement=after]:shadow-[inset_0_-2px_var(--primary)]",
         props.groupId && "ml-3 border-l border-sidebar-border pl-1",
         "list-none py-0.5 [content-visibility:auto] [contain-intrinsic-size:auto_96px]",
         metaLineEmpty && "redesign:[contain-intrinsic-size:auto_58px]",
+        isCaptainCard && "relative isolate pb-3 [contain-intrinsic-size:auto_106px]",
       )}
     >
+      {isCaptainCard ? (
+        // The threads it runs, tucked under its card: more is in here, and it opens from here.
+        <>
+          <span
+            aria-hidden
+            className="absolute inset-x-3.5 bottom-1 -z-1 h-4 rounded-b-lg border border-sidebar-foreground/10 bg-sidebar opacity-70"
+          />
+          <span
+            aria-hidden
+            className="absolute inset-x-1.5 bottom-2 -z-1 h-4 rounded-b-lg border border-sidebar-foreground/10 bg-sidebar"
+          />
+        </>
+      ) : null}
       <Tooltip>
         <TooltipTrigger
           render={
@@ -1412,8 +1479,8 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                     </span>
                   ),
                   branch:
-                    thread.branch || thread.worktreePath || thread.planProgress ? (
-                      hasForm("branch:compact") ? (
+                    thread.branch || thread.worktreePath || thread.planProgress || captainLine ? (
+                      !captainLine && hasForm("branch:compact") ? (
                         <GitBranchIcon
                           aria-label={thread.branch ?? "Worktree"}
                           className="size-3.5 shrink-0"
@@ -1434,7 +1501,9 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                     </>
                   ) : null,
                   agents: providerIcon,
-                  subagents: subagents ? (
+                  subagents: thread.captain ? (
+                    captainBadge
+                  ) : subagents ? (
                     <span className="shrink-0 tabular-nums">
                       {subagents} {subagents === 1 ? "agent" : "agents"}
                     </span>
@@ -1488,6 +1557,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                   {/* While working, the current plan step outranks the branch:
                   it's the one line that says what the thread is doing. */}
                   {branchLabel}
+                  {captainBadge}
                   {terminalStatusIcon}
                   {issueBadge}
                   {prBadge}
@@ -2181,6 +2251,7 @@ export default function SidebarV2() {
     timestampFormat,
   });
   const { membership, collapsed } = groups;
+  const moveToCaptain = useMoveToCaptain();
   const reorderHandlers = useSidebarReorder(
     { pinned: pinnedOrder, active: activeOrder },
     groupEnvironmentId,
@@ -2822,8 +2893,10 @@ export default function SidebarV2() {
       const threadKeys = [...rows.keys()];
       const groupMembers = threadKeys.map((key) => threadByKeyRef.current.get(key)!);
       const groupMenu = membership?.menu(groupMembers);
+      const captainMenu = captainMenuItem(readCaptainsFor(groupMembers));
       const targets = bulkThreadActionTargets(rows);
-      if (!targets.remove.length && !targets.markUnread.length && !groupMenu) return;
+      if (!targets.remove.length && !targets.markUnread.length && !groupMenu && !captainMenu)
+        return;
       const titleRegenerationMenuItem = buildBulkTitleRegenerationContextMenuItem({
         supportedCount: targets.titleSupportedCount,
         actionableCount: targets.regenerate.length,
@@ -2848,6 +2921,7 @@ export default function SidebarV2() {
                 ]
               : []),
             ...(groupMenu ? [groupMenu] : []),
+            ...(captainMenu ? [captainMenu] : []),
             ...(titleRegenerationMenuItem ? [titleRegenerationMenuItem] : []),
             ...(targets.markUnread.length
               ? [{ id: "mark-unread", label: `Mark unread (${targets.markUnread.length})` }]
@@ -2860,6 +2934,19 @@ export default function SidebarV2() {
         ),
       );
       if (clicked._tag === "Failure") return;
+      if (captainMenu && clicked.value?.startsWith("captain:")) {
+        const current = threadKeys.flatMap((key) => threadByKeyRef.current.get(key) ?? []);
+        const target = captainOfMenu(clicked.value, readCaptainsFor(current));
+        if (
+          !target ||
+          current.length !== threadKeys.length ||
+          threadKeys.some((key) => !useThreadSelectionStore.getState().selectedThreadKeys.has(key))
+        )
+          return;
+        await moveToCaptain(threadRefsOf(current), { to: target.id });
+        removeFromSelection(threadKeys);
+        return;
+      }
       if (groupMenu && clicked.value?.startsWith("group:")) {
         if (
           threadKeys.some(
@@ -3077,6 +3164,7 @@ export default function SidebarV2() {
       confirmThreadUnpin,
       deleteThread,
       markThreadUnread,
+      moveToCaptain,
       membership,
       performSnooze,
       removeFromSelection,

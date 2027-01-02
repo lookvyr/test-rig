@@ -225,9 +225,44 @@ export function LabsSettingsPanel() {
         />
         <WorkflowsRows />
         <ThreadGroupsRow />
+        <CaptainsRow />
         <FastWorktreeCheckoutRow />
       </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+function CaptainsRow() {
+  const enabled = useScopedSettings((settings) => settings.captainsEnabled);
+  const update = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      {...searchableSetting("captains")}
+      serverScoped
+      settingKeys={["captainsEnabled"]}
+      description={
+        <>
+          Let one thread coordinate work across projects on this machine. Inspired by{" "}
+          <a
+            href="https://docs.capy.ai/captains"
+            className="underline underline-offset-2 hover:text-foreground"
+            target="_blank"
+            rel="noreferrer noopener"
+          >
+            Captains in Capy
+          </a>
+          .
+        </>
+      }
+      control={
+        <ScopedSwitch
+          settingKeys={["captainsEnabled"]}
+          checked={enabled}
+          onCheckedChange={(value) => update({ captainsEnabled: Boolean(value) })}
+          aria-label="Captains"
+        />
+      }
+    />
   );
 }
 

@@ -15,7 +15,11 @@ import {
 } from "~/browser/openFileInPreview";
 import * as previewRuntime from "~/browser/previewRuntime";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
-import { selectActiveRightPanelSurface, useRightPanelStore } from "~/rightPanelStore";
+import {
+  hostRightPanel,
+  selectActiveRightPanelSurface,
+  useRightPanelStore,
+} from "~/rightPanelStore";
 import {
   applyPreviewServerSnapshot,
   readThreadPreviewState,
@@ -96,6 +100,30 @@ describe("openPreviewSession", () => {
 });
 
 describe("openUrlInPreview from a link", () => {
+  it("keeps the browser session and tab with the captain if the worker pane closes mid-open", async () => {
+    const worker = { ...threadRef, threadId: "worker" as ScopedThreadRef["threadId"] };
+    const unhost = hostRightPanel(worker, threadRef);
+    try {
+      const result = openUrlInPreview({
+        threadRef: worker,
+        url: "https://t3.chat/",
+        openPreview: async ({ input }) => {
+          expect(input.threadId).toBe(threadRef.threadId);
+          return AsyncResult.success(snapshot);
+        },
+      });
+      unhost();
+      await result;
+      const panels = useRightPanelStore.getState().byThreadKey;
+      expect(selectActiveRightPanelSurface(panels, threadRef)?.kind).toBe("preview");
+      expect(selectActiveRightPanelSurface(panels, worker)).toBeNull();
+      expect(readThreadPreviewState(threadRef).activeTabId).toBe(snapshot.tabId);
+      expect(readThreadPreviewState(worker).activeTabId).toBeNull();
+    } finally {
+      unhost();
+    }
+  });
+
   it("keeps the current tab active for a background open", async () => {
     applyPreviewServerSnapshot(threadRef, { ...snapshot, tabId: "tab-current" });
 

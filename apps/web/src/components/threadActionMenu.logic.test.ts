@@ -271,3 +271,20 @@ it("counts eligible rows per bulk action and keeps snooze all-or-none", () => {
   selection.delete("three:viewer");
   expect(bulkThreadActionTargets(selection).canSnoozeAll).toBe(true);
 });
+
+it.each(["sidebar", "palette", "header"] as const)(
+  "offers only available captain actions in the %s",
+  (surface) => {
+    const allowed = (
+      state: Partial<ThreadActionMenuState>,
+      id: "make-captain" | "end-captain" | "leave-captain",
+    ) =>
+      hasEnabledThreadAction(buildThreadActionMenuItems({ ...baseState, surface, ...state }), id);
+    expect(allowed({}, "make-captain")).toBe(false);
+    expect(allowed({ captain: false }, "make-captain")).toBe(true);
+    expect(allowed({ captain: true }, "end-captain")).toBe(true);
+    expect(allowed({ captain: true, captainBusy: true }, "end-captain")).toBe(false);
+    expect(allowed({ canLeaveCaptain: true }, "leave-captain")).toBe(true);
+    expect(allowed({ canLeaveCaptain: true, canOperate: false }, "leave-captain")).toBe(false);
+  },
+);

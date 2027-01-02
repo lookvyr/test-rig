@@ -17,6 +17,8 @@ interface PendingUserInputPanelProps {
   questionIndex: number;
   onToggleOption: (questionId: string, optionValue: string) => void;
   onAdvance: () => void;
+  showHeader?: boolean;
+  disabled?: boolean;
   autoAdvance?: boolean;
   globalShortcuts?: boolean;
 }
@@ -28,6 +30,8 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
   questionIndex,
   onToggleOption,
   onAdvance,
+  showHeader = true,
+  disabled = false,
   autoAdvance = true,
   globalShortcuts = true,
 }: PendingUserInputPanelProps) {
@@ -45,6 +49,8 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
       onToggleOption={onToggleOption}
       onAdvance={onAdvance}
       autoAdvance={autoAdvance}
+      showHeader={showHeader}
+      disabled={disabled}
       globalShortcuts={globalShortcuts}
     />
   );
@@ -58,6 +64,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   onToggleOption,
   onAdvance,
   autoAdvance,
+  showHeader,
+  disabled,
   globalShortcuts,
 }: {
   prompt: PendingUserInput;
@@ -66,12 +74,15 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   questionIndex: number;
   onToggleOption: (questionId: string, optionValue: string) => void;
   onAdvance: () => void;
+  showHeader: boolean;
+  disabled: boolean;
   autoAdvance: boolean;
   globalShortcuts: boolean;
 }) {
   const background = useContext(BackgroundThreadContext);
+  const panelRef = useRef<HTMLDivElement>(null);
   const canRespond = prompt.responseCapability !== "not_resumable";
-  const responseDisabled = isResponding || !canRespond;
+  const responseDisabled = disabled || isResponding || !canRespond;
   const progress = derivePendingUserInputProgress(prompt.questions, answers, questionIndex);
   const activeQuestion = progress.activeQuestion;
   const [collapsedQuestionId, setCollapsedQuestionId] = useState<string | null>(null);
@@ -153,6 +164,12 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     const handler = (event: globalThis.KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target;
+      const pane = target instanceof Element ? target.closest("[data-side-chat]") : null;
+      if (
+        event.defaultPrevented ||
+        (panelRef.current?.closest("[data-side-chat]") ?? null) !== pane
+      )
+        return;
       if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
         return;
       }
@@ -182,42 +199,46 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const customAnswerActive = progress.customAnswer.trim().length > 0;
 
   return (
-    <div className="px-4 py-3 sm:px-5">
+    <div ref={panelRef} className={showHeader ? "px-4 py-3 sm:px-5" : "px-4 pb-1"}>
       <Collapsible
         open={!isCollapsed}
         onOpenChange={(open) => setCollapsedQuestionId(open ? null : activeQuestion.id)}
       >
-        <CollapsibleTrigger
-          title={
-            isCollapsed ? "Show the question and its options" : "Hide the question and its options"
-          }
-          data-pending-user-input-toggle={isCollapsed ? "collapsed" : "expanded"}
-          className="flex w-full items-center gap-3 text-left"
-        >
-          <span className="text-secondary-label text-[11px] font-semibold tracking-widest uppercase">
-            {activeQuestion.header}
-          </span>
-          {prompt.questions.length > 1 ? (
-            <span className="flex h-5 items-center rounded-md bg-muted/60 px-1.5 text-secondary-label text-[10px] font-medium tabular-nums">
-              {questionIndex + 1}/{prompt.questions.length}
+        {showHeader ? (
+          <CollapsibleTrigger
+            title={
+              isCollapsed
+                ? "Show the question and its options"
+                : "Hide the question and its options"
+            }
+            data-pending-user-input-toggle={isCollapsed ? "collapsed" : "expanded"}
+            className="flex w-full items-center gap-3 text-left"
+          >
+            <span className="text-secondary-label text-[11px] font-semibold tracking-widest uppercase">
+              {activeQuestion.header}
             </span>
-          ) : null}
-          {isCollapsed ? (
-            <span className="min-w-0 flex-1 truncate text-xs text-secondary-label">
-              {activeQuestion.question}
-            </span>
-          ) : null}
-          <ChevronDownIcon
-            className={cn("ml-auto size-3.5 shrink-0", !isCollapsed && "rotate-180")}
-          />
-        </CollapsibleTrigger>
-        {!canRespond ? (
+            {prompt.questions.length > 1 ? (
+              <span className="flex h-5 items-center rounded-md bg-muted/60 px-1.5 text-secondary-label text-[10px] font-medium tabular-nums">
+                {questionIndex + 1}/{prompt.questions.length}
+              </span>
+            ) : null}
+            {isCollapsed ? (
+              <span className="min-w-0 flex-1 truncate text-xs text-secondary-label">
+                {activeQuestion.question}
+              </span>
+            ) : null}
+            <ChevronDownIcon
+              className={cn("ml-auto size-3.5 shrink-0", !isCollapsed && "rotate-180")}
+            />
+          </CollapsibleTrigger>
+        ) : null}
+        {showHeader && !canRespond ? (
           <p role="status" className="mt-2 text-xs text-secondary-label">
             Provider process is gone — interrupt or restart the run to respond.
           </p>
         ) : null}
         <CollapsiblePanel animate={false}>
-          <div className="mt-2 max-h-72 overflow-y-auto">
+          <div ref={panelRef} className={showHeader ? "mt-2 max-h-72 overflow-y-auto" : "pb-1"}>
             <p className="text-sm text-foreground/90">{activeQuestion.question}</p>
             {activeQuestion.multiSelect ? (
               <p className="mt-1 text-secondary-label text-xs">
@@ -275,6 +296,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                   <button
                     key={`${activeQuestion.id}:${option.value ?? option.label}`}
                     type="button"
+                    aria-pressed={isSelected}
                     disabled={responseDisabled}
                     onClick={() => {
                       handleOptionSelection(activeQuestion.id, option.value ?? option.label);

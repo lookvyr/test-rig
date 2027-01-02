@@ -1,11 +1,13 @@
 import {
   legacyThreadPullRequestKey,
+  threadPullRequestKeyOf,
   resolveThreadPullRequestChains,
   threadPullRequestKeysEqual,
   threadPullRequestsOf,
   visibleThreadPullRequests,
   threadPullRequestAutoLinkEnabled,
 } from "@t3tools/shared/threadPullRequests";
+import { parseChangeRequestUrl } from "@t3tools/shared/changeRequestUrl";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
@@ -39,13 +41,14 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 export interface SettlementPullRequest {
+  readonly key?: string | null;
   readonly state: "open" | "closed" | "merged";
   readonly closedAt?: string | null;
   readonly mergedAt?: string | null;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
-export const QUEUED_TURN_START_GRACE_MS = 2 * 60 * 1_000;
+export const QUEUED_TURN_START_GRACE_MS = Orchestrator.QUEUED_TURN_START_GRACE_MS;
 
 function toMillis(value: DateTime.Utc | null | undefined): number | null {
   return value == null ? null : DateTime.toEpochMillis(value);
@@ -116,6 +119,20 @@ export function threadHasQueuedTurnStart(
   ].every((value) => value === null || value < messageAtMs);
 }
 
+function branchPullRequestKey(pullRequest: GitManager.GitBranchPullRequest): string | null {
+  const parsed = parseChangeRequestUrl(pullRequest.url);
+  if (parsed !== null && parsed.number === pullRequest.number) {
+    return threadPullRequestKeyOf(parsed);
+  }
+  const separator = pullRequest.repositoryKey?.indexOf("/") ?? -1;
+  if (pullRequest.repositoryKey == null || separator <= 0) return null;
+  return threadPullRequestKeyOf({
+    host: pullRequest.repositoryKey.slice(0, separator),
+    repository: pullRequest.repositoryKey.slice(separator + 1),
+    number: pullRequest.number,
+  });
+}
+
 type SettlementPullRequestLink = NonNullable<
   ProjectionStore.ProjectionSettlementCandidate["pullRequests"]
 >[number];
@@ -146,6 +163,8 @@ function threadOwnsPullRequest(thread: ProjectionStore.ProjectionSettlementCandi
   return (link: SettlementPullRequestLink) =>
     link.source === "created" ||
     link.source === "manual" ||
+    (link.snapshot?.state === "merged" &&
+      thread.settleOnMerge?.[threadPullRequestKeyOf(link)] === true) ||
     ("reviewTarget" in link && link.reviewTarget === true) ||
     thread.pullRequestAssociation?.mode === "linked" ||
     (branch != null && threadPullRequestKeysEqual(link, branch));
@@ -162,9 +181,10 @@ function latestOwnedPullRequest(
     : resolveThreadPullRequestChains(links).flatMap(({ layers }) =>
         layers.some(owns) ? layers : [],
       );
-  return candidates.reduce((current, candidate) =>
+  const latest = candidates.reduce((current, candidate) =>
     linkTerminalAtMs(candidate) > linkTerminalAtMs(current) ? candidate : current,
-  ).snapshot;
+  );
+  return latest.snapshot && { ...latest.snapshot, key: threadPullRequestKeyOf(latest) };
 }
 
 function needsPullRequestLookup(thread: ProjectionStore.ProjectionSettlementCandidate): boolean {
@@ -182,8 +202,8 @@ function needsPullRequestLookup(thread: ProjectionStore.ProjectionSettlementCand
 
 function pullRequestSettles(
   thread: Pick<
-    OrchestrationV2ThreadShell,
-    "createdAt" | "latestUserMessageAt" | "latestRunRequestedAt"
+    ProjectionStore.ProjectionSettlementCandidate,
+    "createdAt" | "latestUserMessageAt" | "latestRunRequestedAt" | "settleOnMerge"
   >,
   pullRequest: SettlementPullRequest,
   autoSettleOnMerge: boolean,
@@ -191,6 +211,12 @@ function pullRequestSettles(
   if (pullRequest.state !== "closed" && (pullRequest.state !== "merged" || !autoSettleOnMerge)) {
     return false;
   }
+  if (
+    pullRequest.state === "merged" &&
+    pullRequest.key != null &&
+    thread.settleOnMerge?.[pullRequest.key] === false
+  )
+    return false;
   const terminalAt = pullRequest.state === "merged" ? pullRequest.mergedAt : pullRequest.closedAt;
   if (terminalAt == null) return false;
   const userAnchorMs = latestMillis([
@@ -209,7 +235,8 @@ export function isAutoSettlementCandidate(
   thread: ProjectionStore.ProjectionSettlementCandidate,
   nowMs: number,
 ): boolean {
-  if (thread.archivedAt !== null || thread.settledOverride !== null) return false;
+  if (thread.captain != null || thread.archivedAt !== null || thread.settledOverride !== null)
+    return false;
   if (thread.pinnedAt != null || thread.autoSettleDisabledAt != null) return false;
   // Blocked-on-you work must never park behind a settled override.
   if (thread.pendingRuntimeRequest !== null) return false;
@@ -268,6 +295,7 @@ export function resolveAutoSettlementAt(input: {
     const latest = latestOwnedPullRequest(thread, links);
     if (latest !== null) {
       pullRequest = {
+        key: latest.key,
         state: latest.state,
         mergedAt: latest.mergedAt ?? null,
         closedAt: latest.closedAt ?? null,
@@ -364,9 +392,10 @@ export const make = Effect.gen(function* () {
     threadId?: ThreadId,
   ) {
     const settings = yield* settingsService.getSettings;
-    if (!autoSettlementConfigured(settings)) {
-      return;
-    }
+    const configured = autoSettlementConfigured(settings);
+    // A worker the user brought in keeps the ordinary settlement rules.
+    const finishedWorker = (thread: ProjectionStore.ProjectionSettlementCandidate) =>
+      thread.lineage.relationshipToParent === "subagent" && thread.takenOver == null;
     // A sweep for one thread reads only that thread's candidate row.
     const threads = yield* projections.getSettlementCandidates(threadId);
     if (threads.length === 0) return;
@@ -377,10 +406,25 @@ export const make = Effect.gen(function* () {
     // the merged pull request: most threads carry no link and settle from
     // their branch lookup, which would otherwise wait for the next minute's
     // sweep on a possibly stale cached answer.
-    const candidates = threads.filter((thread) => isAutoSettlementCandidate(thread, nowMs));
+    const candidates = threads.filter(
+      (thread) =>
+        (configured || finishedWorker(thread)) && isAutoSettlementCandidate(thread, nowMs),
+    );
 
     const settleThread = Effect.fn("ThreadSettlementServiceV2.settleThread")(
       function* (thread: (typeof candidates)[number], pullRequest: SettlementPullRequest | null) {
+        if (finishedWorker(thread)) {
+          // The projection holds the worker until delivery. A long-lived captain may never settle.
+          if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+          const uuid = yield* crypto.uuidV4();
+          yield* orchestrator.dispatch({
+            type: "thread.auto-settle",
+            commandId: CommandId.make("server:auto-settle:" + thread.id + ":" + uuid),
+            threadId: thread.id,
+            snapshotAt: thread.updatedAt,
+          });
+          return null;
+        }
         const currentSettings = resolveProjectSettings(
           yield* settingsService.getSettings,
           thread.projectId,
@@ -566,6 +610,7 @@ export const make = Effect.gen(function* () {
               { recoverTransientFailure: false },
             );
         const terminal = {
+          key: threadPullRequestKeyOf(legacyThreadPullRequestKey(reference)),
           state: summary.state,
           closedAt: summary.closedAt ?? null,
           mergedAt: summary.mergedAt ?? null,
@@ -592,7 +637,8 @@ export const make = Effect.gen(function* () {
       if (cwd === undefined) {
         return yield* Effect.die(new Error("thread project not found"));
       }
-      return yield* branchPullRequestOf(cwd, thread.branch);
+      const found = yield* branchPullRequestOf(cwd, thread.branch);
+      return found === null ? null : { ...found, key: branchPullRequestKey(found) };
     });
 
     yield* Effect.forEach(
@@ -680,6 +726,18 @@ export const make = Effect.gen(function* () {
       case "thread.pull-request-synced":
       case "provider-session.detached":
         return worker.enqueue(event.threadId);
+      case "subagent.updated": {
+        const task = event.payload;
+        if (task.status === "pending" || task.status === "running" || task.status === "waiting")
+          return Effect.void;
+        return task.childThreadId === null
+          ? worker.enqueue(event.threadId)
+          : worker.enqueue(event.threadId).pipe(Effect.andThen(worker.enqueue(task.childThreadId)));
+      }
+      case "provider-thread.updated":
+        return backgroundWorkHoldsCompletion(event.payload.pendingBackgroundTasks ?? [])
+          ? Effect.void
+          : worker.enqueue(event.threadId);
       case "provider-session.updated":
         return event.payload.status !== "starting" && event.payload.status !== "running"
           ? worker.enqueue(event.threadId)

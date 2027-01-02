@@ -13,6 +13,7 @@ import { useCallback, useMemo, useRef } from "react";
 import {
   markPromotedDraftThreadByRef,
   type DraftThreadEnvMode,
+  type DraftId,
   type DraftThreadState,
   useComposerDraftStore,
 } from "../composerDraftStore";
@@ -51,6 +52,7 @@ export function useNewThreadHandler() {
         envMode?: DraftThreadEnvMode;
         startFromOrigin?: boolean;
         initialGroup?: ThreadGroup;
+        captain?: boolean;
         replace?: boolean;
       },
     ): Promise<void> => {
@@ -71,6 +73,11 @@ export function useNewThreadHandler() {
         setDraftThreadContext,
         setLogicalProjectDraftThreadId,
       } = useComposerDraftStore.getState();
+      const seedCaptain = (draftId: DraftId, alreadyOpen: boolean) => {
+        if (alreadyOpen && options?.captain === undefined) return;
+        if (!!getDraftSession(draftId)?.captain === (options?.captain === true)) return;
+        setDraftThreadContext(draftId, { captain: options?.captain === true });
+      };
       const currentRouteTarget = getCurrentRouteTarget();
       // Interaction mode can carry from the viewed thread. Model and effort
       // come from the last launched thread; workspace choices use project defaults.
@@ -220,6 +227,7 @@ export function useNewThreadHandler() {
               ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
             },
           );
+          seedCaptain(reusableStoredDraftThread.draftId, isDraftAlreadyOpen);
           if (
             currentRouteTarget?.kind === "draft" &&
             currentRouteTarget.draftId === reusableStoredDraftThread.draftId
@@ -264,6 +272,7 @@ export function useNewThreadHandler() {
           ...(hasEnvModeOption ? { envMode: options?.envMode } : {}),
           ...(hasStartFromOriginOption ? { startFromOrigin: options?.startFromOrigin } : {}),
         });
+        seedCaptain(currentRouteTarget.draftId, true);
         return Promise.resolve();
       }
 
@@ -288,6 +297,7 @@ export function useNewThreadHandler() {
           runtimeMode: projectDefaults.defaultRuntimeMode,
           ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
         });
+        seedCaptain(draftId, false);
         applyStickyState(
           draftId,
           projectDefaults.defaultModelSelection,

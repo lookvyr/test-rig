@@ -87,6 +87,40 @@ describe("app-owned provider MCP configuration", () => {
     );
     assert.lengthOf(Object.keys(result.environment), 4);
   });
+  it("disables unrelated Codex servers even when their names contain dots", () => {
+    const threadId = ThreadId.make("captain-mcp-isolation");
+    McpProviderSession.setMcpProviderSession({
+      environmentId: EnvironmentId.make("app-mcp-env"),
+      threadId,
+      providerSessionId: "captain-mcp",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      endpoint: "http://localhost/mcp",
+      authorizationHeader: "Bearer builtin",
+      browserToolsAvailable: false,
+      capabilities: new Set(["captain"]),
+      appMcpServers: servers,
+    });
+    try {
+      const { config } = codexThreadRuntimeParams({
+        threadId,
+        configuredServers: ["other", "local.docs", "test_rig"],
+      });
+      assert.deepEqual(config.mcp_servers, {
+        other: { enabled: false },
+        "local.docs": { enabled: false },
+        test_rig: {
+          enabled: true,
+          url: "http://localhost/mcp",
+          tool_timeout_sec: 65 * 60,
+          default_tools_approval_mode: "approve",
+          http_headers: { Authorization: "Bearer builtin" },
+        },
+      });
+      assert.isFalse(Object.keys(config).some((key) => key.startsWith("mcp_servers.")));
+    } finally {
+      McpProviderSession.clearMcpProviderSession(threadId);
+    }
+  });
   it("injects app configuration alongside built-in tools using the live session snapshot", () => {
     const threadId = ThreadId.make("app-mcp-injection");
     McpProviderSession.setMcpProviderSession({

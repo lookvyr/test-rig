@@ -1,3 +1,7 @@
+import { cleanupSchedulesTest } from "./testkit/ScheduledTaskCleanup.ts";
+import { layerTest as worktreeRestoreTest } from "../workspace/restoreMissingWorktree.ts";
+import * as CaptainReply from "./CaptainReplyReactor.ts";
+import { markMovesTold, readUntoldMoves } from "./captain.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
 import * as Environment from "../environment/ServerEnvironment.ts";
@@ -94,6 +98,7 @@ import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryServic
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as PullRequestWatchReactor from "./PullRequestWatchReactor.ts";
+import { evaluatePullRequestWatch } from "./pullRequestWatch.ts";
 import * as GitHubApi from "../sourceControl/GitHubApi.ts";
 import * as GitHubPullRequestProvider from "../pullRequest/GitHubPullRequestProvider.ts";
 import * as GitHubPullRequestCli from "../pullRequest/GitHubPullRequestCli.ts";
@@ -260,7 +265,9 @@ const makeTestLayer = (
   refreshDependencies: typeof runFinalizationDependenciesTestLayer = runFinalizationDependenciesTestLayer,
 ) =>
   Layer.mergeAll(
-    OrchestrationV2LayerLive,
+    OrchestrationV2LayerLive.pipe(
+      Layer.provide(Layer.merge(worktreeRestoreTest, cleanupSchedulesTest)),
+    ),
     OrchestrationV2EventSinkLayerLive,
     ProjectionStore.layer,
     EffectOutbox.layer,
@@ -524,6 +531,7 @@ it.effect(
 );
 
 const LegacyImportTestLayer = OrchestrationV2LayerLive.pipe(
+  Layer.provide(Layer.merge(worktreeRestoreTest, cleanupSchedulesTest)),
   Layer.provide(runFinalizationDependenciesTestLayer),
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provideMerge(ProjectStore.layer),
@@ -538,7 +546,10 @@ const LegacyImportTestLayer = OrchestrationV2LayerLive.pipe(
 );
 
 const ProjectDeletionTestLayer = Layer.mergeAll(
-  OrchestrationV2LayerLive.pipe(Layer.provide(ProjectServiceLayerLive)),
+  OrchestrationV2LayerLive.pipe(
+    Layer.provide(Layer.merge(worktreeRestoreTest, cleanupSchedulesTest)),
+    Layer.provide(ProjectServiceLayerLive),
+  ),
   ProjectServiceLayerLive,
   OrchestrationV2EventSinkLayerLive,
   ProjectionStore.layer,
@@ -576,7 +587,7 @@ const ProjectDeletionTestLayer = Layer.mergeAll(
     ),
   ),
   Layer.provideMerge(ServerConfigLayer),
-  Layer.provide(ServerSettings.layerTest()),
+  Layer.provideMerge(ServerSettings.layerTest()),
   Layer.provide(TestProviderInstanceRegistry),
   Layer.provide(GitWorkflowTestLayer),
   Layer.provideMerge(PlatformTestLayer),
@@ -788,6 +799,106 @@ it.layer(ProjectDeletionTestLayer)("project deletion during thread commands", (i
       );
     }),
   );
+  for (const removal of ["thread", "project"] as const) {
+    it.effect(
+      "deletes all attached conversations and descendants when deleting a captain's " + removal,
+      () =>
+        Effect.gen(function* () {
+          const projects = yield* ProjectService.ProjectService;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+            captainsEnabled: true,
+          });
+          let serial = 0;
+          const id = () => CommandId.make("return-" + removal + "-" + ++serial);
+          const home = ProjectId.make(id());
+          const away = ProjectId.make(id());
+          const captain = ThreadId.make(id());
+          const worker = ThreadId.make(id());
+          for (const [projectId, threadId] of [
+            [home, captain],
+            [away, worker],
+          ] as const) {
+            yield* projects.create({
+              commandId: id(),
+              projectId,
+              title: projectId,
+              workspaceRoot: "/work/" + projectId,
+            });
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: id(),
+              threadId,
+              projectId,
+              title: threadId,
+              modelSelection,
+              runtimeMode: "auto",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              createdBy: "user",
+              creationSource: "web",
+              captain: threadId === captain,
+            });
+          }
+          const read = (threadId: ThreadId) => orchestrator.getThreadProjection(threadId);
+          const delegate = Effect.fnUntraced(function* (threadId: ThreadId) {
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: id(),
+              threadId,
+              messageId: MessageId.make(id()),
+              text: "Check the release",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "user",
+              creationSource: "web",
+            });
+            const run = (yield* read(threadId)).runs[0]!;
+            const receipt = yield* orchestrator.dispatch({
+              type: "delegated_task.request",
+              commandId: id(),
+              parentThreadId: threadId,
+              parentRunId: run.id,
+              parentNodeId: run.rootNodeId!,
+              projectId: away,
+              task: "Check the release",
+              modelSelection,
+              runtimeMode: "auto",
+              interactionMode: "default",
+              createdBy: "agent",
+              creationSource: "mcp",
+            });
+            return receipt.storedEvents.find(({ event }) => event.type === "thread.created")!.event
+              .threadId;
+          });
+          const nested = yield* delegate(worker);
+          const owned = yield* delegate(captain);
+          yield* orchestrator.dispatch({
+            type: "thread.captain.assign",
+            commandId: id(),
+            threadId: worker,
+            captainThreadId: captain,
+          });
+          assert.equal((yield* read(nested)).thread.lineage.rootThreadId, captain);
+          const remove =
+            removal === "thread"
+              ? orchestrator
+                  .dispatch({ type: "thread.delete", commandId: id(), threadId: captain })
+                  .pipe(Effect.asVoid)
+              : projects
+                  .delete({ commandId: id(), projectId: home, force: true })
+                  .pipe(Effect.asVoid);
+          yield* remove;
+          yield* remove;
+          assert.isNotNull((yield* read(captain)).thread.deletedAt);
+          assert.isNotNull((yield* read(owned)).thread.deletedAt);
+          assert.isNotNull((yield* read(worker)).thread.deletedAt);
+          assert.isNotNull((yield* read(nested)).thread.deletedAt);
+        }),
+    );
+  }
+
   it.effect("a task in another project starts clean there and goes with its parent's project", () =>
     Effect.gen(function* () {
       const projects = yield* ProjectService.ProjectService;
@@ -1144,7 +1255,10 @@ it.layer(ProjectDeletionTestLayer)("project deletion during thread commands", (i
 });
 
 const SharedApplicationDataPlaneTestLayer = Layer.mergeAll(
-  OrchestrationV2LayerLive.pipe(Layer.provide(ProjectServiceLayerLive)),
+  OrchestrationV2LayerLive.pipe(
+    Layer.provide(Layer.merge(worktreeRestoreTest, cleanupSchedulesTest)),
+    Layer.provide(ProjectServiceLayerLive),
+  ),
   ProjectServiceLayerLive,
   OrchestrationV2EventSinkLayerLive,
   OrchestrationEventInfrastructureLayerLive,
@@ -1572,7 +1686,7 @@ it.layer(TestLayer)("OrchestrationV2LayerLive", (it) => {
     }).pipe(Effect.provide(Layer.fresh(TestLayer))),
   );
 
-  const seedActiveToolTurn = (key: string) =>
+  const seedActiveToolTurn = (key: string, captain = false) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const eventSink = yield* EventSink.EventSinkV2;
@@ -1586,6 +1700,7 @@ it.layer(TestLayer)("OrchestrationV2LayerLive", (it) => {
         threadId,
         projectId: ProjectId.make(`${key}-project`),
         title: "Delivery intent",
+        captain,
         modelSelection,
         runtimeMode: "full-access",
         interactionMode: "default",
@@ -2061,6 +2176,65 @@ it.layer(TestLayer)("OrchestrationV2LayerLive", (it) => {
     });
     return { requestId, nodeId, itemId };
   });
+
+  it.effect("settles a running captain without ending its turn or losing queued updates", () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({ captainsEnabled: true });
+      const { threadId, orchestrator, providerSession, outbox, run } = yield* seedActiveToolTurn(
+        "captain-mid-turn",
+        true,
+      );
+      const { requestId } = yield* seedPendingQuestion(threadId, run.id, {
+        type: "live",
+        providerSessionId: providerSession.id,
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(threadId + "-queue"),
+        messageId: MessageId.make(threadId + "-queue"),
+        threadId,
+        createdBy: "agent",
+        creationSource: "server",
+        text: "Background work finished",
+        attachments: [],
+        notification: {
+          source: { kind: "background_task" },
+          outcome: "updated",
+          summary: "Work finished",
+        },
+        dispatchMode: { type: "queue_after_active" },
+      });
+      yield* Effect.flip(
+        orchestrator.dispatch({
+          type: "thread.auto-settle",
+          commandId: CommandId.make(threadId + "-auto"),
+          threadId,
+          snapshotAt: yield* DateTime.now,
+        }),
+      );
+      const commandId = CommandId.make(threadId + "-settle");
+      yield* orchestrator.dispatch({ type: "thread.settle", commandId, threadId });
+      const result = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(result.thread.settledOverride, "settled");
+      assert.deepEqual(
+        result.runs.map((item) => item.status),
+        ["running", "queued"],
+      );
+      assert.deepEqual(
+        (yield* outbox.listByCommandId(commandId)).map(({ request }) => request),
+        [
+          {
+            type: "runtime-request.respond",
+            providerSessionId: providerSession.id,
+            requestId,
+            decision: "decline",
+          },
+        ],
+      );
+      assert.equal(result.providerSessions[0]?.status, "running");
+    }),
+  );
 
   it.effect.each(["live", "message"] as const)(
     "never turns a lost %s secret callback into chat history",
@@ -2994,6 +3168,103 @@ it.layer(LegacyImportTestLayer)("OrchestrationV2 legacy import", (it) => {
 });
 
 it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
+  it.effect("startup recovery cancels a task whose thread was deleted right before the stop", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parentThreadId = ThreadId.make("delegate-deleted-before-stop");
+      yield* seedProject({
+        projectId: ProjectId.make(`${parentThreadId}:project`),
+        title: "Delegation recovery",
+        workspaceRoot: process.cwd(),
+        defaultModelSelection: modelSelection,
+        createdAt: "2026-11-02T01:00:00.000Z",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${parentThreadId}:create`),
+        threadId: parentThreadId,
+        projectId: ProjectId.make(`${parentThreadId}:project`),
+        title: "Delegating parent",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${parentThreadId}:message`),
+        threadId: parentThreadId,
+        messageId: MessageId.make(`${parentThreadId}:message`),
+        text: "Delegate a review",
+        attachments: [],
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+      });
+      const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make(`${parentThreadId}:delegate`),
+        parentThreadId,
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId!,
+        task: "Review the diff",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        completionWake: "always",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const childThreadId = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0]!
+        .childThreadId!;
+      // The task's own delegate is deleted with it and must not hold its result back.
+      const childRun = (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]!;
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make(`${childThreadId}:delegate`),
+        parentThreadId: childThreadId,
+        parentRunId: childRun.id,
+        parentNodeId: childRun.rootNodeId!,
+        task: "Review the tests",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        completionWake: "always",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      // Startup recovery's command prefix skips the reaction that tells the parent, as a stop does.
+      yield* orchestrator.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make(`command:runtime-reconcile:${childThreadId}:delete`),
+        threadId: childThreadId,
+      });
+      const child = yield* orchestrator.getThreadProjection(childThreadId);
+      assert.isNotNull(child.thread.deletedAt);
+      assert.deepEqual(
+        child.runs.map((run) => run.status),
+        ["cancelled"],
+      );
+
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const waiting = yield* projections.getRecoveryThreadIds("subagent-results");
+      assert.include(waiting, childThreadId);
+      assert.notInclude(waiting, child.subagents[0]!.childThreadId!);
+      yield* orchestrator.recoverDelegatedTasks;
+      const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+      assert.deepEqual(
+        parent.subagents.map((task) => task.status),
+        ["cancelled"],
+      );
+      assert.notInclude(yield* projections.getRecoveryThreadIds("subagent-results"), childThreadId);
+    }),
+  );
+
   it.effect("applies lifecycle commands idempotently and emits archive/removal shell deltas", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -4469,6 +4740,64 @@ it.layer(TestLayer)("OrchestrationV2LayerLive lifecycle", (it) => {
     }
     return { threadId, key, watch, snapshotSyncedAt };
   });
+
+  it.effect.each([0, 1_000])(
+    "reports each comment once across a rewatch when GitHub is %i ms ahead",
+    (aheadMs) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        // Start and rewatch partway through the same GitHub timestamp.
+        yield* TestClock.adjust(1_200 - (DateTime.toEpochMillis(yield* DateTime.now) % 1_000));
+        const { threadId, key, watch } = yield* createWatchedThread(`rewatch-comments-${aheadMs}`);
+        const detail = watchedPullRequestDetail({
+          projectId: ProjectId.make(`${threadId}-project`),
+          number: key.number,
+          at: watch.startedAt,
+        });
+        const second = DateTime.startOf(yield* DateTime.now, "second");
+        const comment = (id: string, offset = aheadMs) => ({
+          id,
+          kind: "issue-comment" as const,
+          author: { login: "reviewer", name: null, avatarUrl: null },
+          body: id,
+          createdAt: DateTime.formatIso(DateTime.add(second, { milliseconds: offset })),
+          url: null,
+          path: null,
+          reviewState: null,
+        });
+        const seen = comment("seen");
+        const first = evaluatePullRequestWatch(watch, detail, [seen]);
+        assert.deepEqual(first.changes, [{ kind: "remarks", remarks: [seen] }]);
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request-watch.sync",
+          commandId: CommandId.make(`${threadId}-record`),
+          threadId,
+          ...key,
+          startedAt: watch.startedAt,
+          watch: first.next,
+        });
+        const toggle = (watching: boolean) =>
+          orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make(`${threadId}-${watching}`),
+            threadId,
+            ...key,
+            watching,
+          });
+        yield* toggle(false);
+        yield* TestClock.adjust("100 millis");
+        yield* toggle(true);
+        const restarted = (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch;
+        assert.isDefined(restarted);
+        const other = comment("other");
+        const next = evaluatePullRequestWatch(restarted, detail, [
+          comment("older", -1_000),
+          seen,
+          other,
+        ]);
+        assert.deepEqual(next.changes, [{ kind: "remarks", remarks: [other] }]);
+      }),
+  );
 
   it.effect("batches approvals and failures separately per watched head", () =>
     Effect.gen(function* () {
@@ -9123,6 +9452,996 @@ it.layer(Layer.fresh(SharedApplicationDataPlaneTestLayer))("compact PR events", 
         after?.pullRequests,
       );
     }),
+  );
+});
+
+it.layer(Layer.merge(TestLayer, SqlitePersistenceMemory))("Captains", (it) => {
+  const setup = Effect.fnUntraced(function* (key: string) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const settings = yield* ServerSettings.ServerSettingsService;
+    yield* settings.updateSettings({ captainsEnabled: true, threadGroupsEnabled: true });
+    const projectId = ProjectId.make(key);
+    yield* seedProject({
+      projectId,
+      title: key,
+      workspaceRoot: "/tmp/" + key,
+      defaultModelSelection: modelSelection,
+      createdAt: "2026-11-02T01:00:00.000Z",
+    });
+    let n = 0;
+    const id = () => CommandId.make(key + "-" + ++n);
+    const create = (name: string, captain = false) => {
+      const threadId = ThreadId.make(key + "-" + name);
+      return orchestrator
+        .dispatch({
+          type: "thread.create",
+          commandId: id(),
+          threadId,
+          projectId,
+          title: name,
+          modelSelection,
+          runtimeMode: "auto",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+          captain,
+        })
+        .pipe(Effect.as(threadId));
+    };
+    const set = (threadId: ThreadId, captain: boolean) =>
+      orchestrator.dispatch({
+        type: "thread.captain.set",
+        commandId: id(),
+        threadId,
+        captain,
+      });
+    const move = (
+      threadId: ThreadId,
+      captainThreadId: ThreadId | null,
+      expectedCaptainThreadId?: ThreadId,
+    ) =>
+      orchestrator.dispatch({
+        type: "thread.captain.assign",
+        commandId: id(),
+        threadId,
+        captainThreadId,
+        ...(expectedCaptainThreadId === undefined ? {} : { expectedCaptainThreadId }),
+      });
+    const send = (threadId: ThreadId, queue = false) =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: id(),
+        threadId,
+        messageId: MessageId.make(id()),
+        text: "Organize the release",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+        dispatchMode: queue ? { type: "queue_after_active" } : { type: "start_immediately" },
+      });
+    const read = (threadId: ThreadId) => orchestrator.getThreadProjection(threadId);
+    return { orchestrator, settings, id, create, set, move, send, read };
+  });
+
+  it.effect.each(["checks", "stop", "silent", "unlink"] as const)(
+    "holds the worker result until its PR watch ends via %s and reports once",
+    (end) =>
+      Effect.gen(function* () {
+        const { settings, orchestrator, id, create, send, read } = yield* setup(
+          "captain-pr-result-" + end,
+        );
+        yield* settings.updateSettings({ sourceControlProviders: { github: true } });
+        const captain = yield* create("lead", true);
+        yield* send(captain);
+        const parent = (yield* read(captain)).runs[0]!;
+        const launch = yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          commandId: id(),
+          parentThreadId: captain,
+          parentRunId: parent.id,
+          parentNodeId: parent.rootNodeId!,
+          task: "Prepare release notes",
+          modelSelection,
+          runtimeMode: "auto",
+          interactionMode: "default",
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        const threadId = launch.storedEvents.find(({ event }) => event.type === "thread.created")!
+          .event.threadId;
+        const key = { host: "github.com", repository: "owner/test", number: 1 };
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.link",
+          commandId: id(),
+          threadId,
+          ...key,
+          url: "https://github.com/owner/test/pull/1",
+          source: "manual",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: id(),
+          threadId,
+          ...key,
+          watching: true,
+        });
+        const watch = (yield* read(threadId)).thread.pullRequests![0]!.watch!;
+        const sink = yield* EventSink.EventSinkV2;
+        const finish = Effect.fnUntraced(function* (target: ThreadId) {
+          const run = (yield* read(target)).runs.at(-1)!;
+          const now = yield* DateTime.now;
+          yield* sink.write({
+            events: [
+              {
+                type: "run.updated",
+                id: EventId.make(id()),
+                threadId: target,
+                occurredAt: now,
+                payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+              },
+            ],
+          });
+        });
+        yield* finish(captain);
+        yield* finish(threadId);
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.isTrue(yield* orchestrator.delegatedTaskResultPending(threadId));
+        const waiting = yield* read(captain);
+        assert.lengthOf(waiting.runs, 1);
+        assert.lengthOf(waiting.subagents, 1);
+        assert.notEqual(waiting.subagents[0]!.status, "completed");
+        if (end === "unlink") {
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.unlink",
+            commandId: id(),
+            threadId,
+            ...key,
+          });
+        } else if (end === "stop") {
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: id(),
+            threadId,
+            ...key,
+            watching: false,
+          });
+        } else {
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request-watch.sync",
+            commandId: id(),
+            threadId,
+            ...key,
+            startedAt: watch.startedAt,
+            watch: {
+              ...watch,
+              checksPending: false,
+              passed: true,
+              wakes: end === "checks" ? 1 : 0,
+            },
+            ...(end === "checks"
+              ? {
+                  wake: {
+                    messageId: MessageId.make(id()),
+                    text: "Checks passed",
+                    notification: {
+                      source: { kind: "monitor" as const },
+                      outcome: "updated" as const,
+                      summary: "#1",
+                    },
+                  },
+                }
+              : {}),
+          });
+          if (end === "checks") {
+            assert.lengthOf((yield* read(captain)).runs, 1);
+            assert.lengthOf((yield* read(threadId)).runs, 2);
+            yield* finish(threadId);
+            yield* orchestrator.recoverDelegatedTasks;
+          }
+        }
+        const done = yield* read(captain);
+        assert.lengthOf(done.subagents, 1);
+        assert.equal(done.subagents[0]!.status, "completed");
+        // The continuation worker consumes this single delivery to start the Captain turn.
+        assert.equal(done.subagents[0]!.completionDelivery?.state, "claimed");
+        assert.deepEqual(done.runs[0]!.delegatedCompletion?.delivery?.taskIds, [
+          done.subagents[0]!.id,
+        ]);
+        assert.isFalse(yield* orchestrator.delegatedTaskResultPending(threadId));
+      }),
+  );
+
+  it.effect.each(["armed", "automatic", "stopped-first"] as const)(
+    "honors Stop around a rate-limited worker’s pending recovery (%s)",
+    (resume) =>
+      Effect.gen(function* () {
+        const { settings, orchestrator, id, create, send, move } = yield* setup(
+          "captain-recovery-" + resume,
+        );
+        const captain = yield* create("lead", true);
+        const threadId = yield* create("worker");
+        yield* move(threadId, captain);
+        yield* settings.updateSettings({
+          autoResumeLimitedThreads: resume !== "armed",
+          snoozeLimitedThreads: false,
+        });
+        yield* send(threadId);
+        const source = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        if (resume === "stopped-first")
+          yield* orchestrator.dispatch({ type: "thread.stop", commandId: id(), threadId });
+        const now = yield* DateTime.now;
+        const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 5 }));
+        const sink = yield* EventSink.EventSinkV2;
+        yield* sink.write({
+          events: [
+            {
+              type: "run.updated",
+              id: EventId.make(id()),
+              threadId,
+              occurredAt: now,
+              payload: { ...source, status: "failed", startedAt: now, completedAt: now },
+            },
+            {
+              id: EventId.make(id()),
+              type: "turn-item.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make(id()),
+                type: "error",
+                threadId,
+                runId: source.id,
+                nodeId: source.rootNodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 2,
+                status: "failed",
+                title: "Usage limit reached",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                failure: {
+                  class: "usage_limit",
+                  message: "Plan limit reached.",
+                  code: "usageLimitExceeded",
+                  retryable: null,
+                  resetAt,
+                },
+              },
+            },
+          ],
+        });
+        const shell = (yield* orchestrator.getThreadShell(threadId))!;
+        if (resume === "stopped-first") {
+          yield* orchestrator.dispatch(
+            limitRecoveryCommand(shell, true, DateTime.toEpochMillis(now), true)!,
+          );
+          const stopped = (yield* orchestrator.getThreadShell(threadId))!;
+          assert.isFalse(stopped.limitRecovery?.autoResume);
+          assert.isFalse(stopped.limitRecovery?.snooze);
+          assert.isNull(limitRecoveryCommand(stopped, true, Date.parse(resetAt)));
+          yield* orchestrator.dispatch({
+            type: "thread.metadata.update",
+            commandId: id(),
+            threadId,
+            limitRecovery: { runId: source.id, resetAt, autoResume: true },
+          });
+          const rearmed = (yield* orchestrator.getThreadShell(threadId))!;
+          assert.equal(
+            limitRecoveryCommand(rearmed, true, Date.parse(resetAt))?.type,
+            "message.dispatch",
+          );
+          return;
+        }
+        if (resume === "armed")
+          yield* orchestrator.dispatch(
+            limitRecoveryCommand(shell, true, DateTime.toEpochMillis(now))!,
+          );
+        const error = yield* Effect.flip(
+          orchestrator.dispatch({
+            type: "thread.auto-settle",
+            threadId,
+            commandId: id(),
+            snapshotAt: yield* DateTime.now,
+          }),
+        );
+        assert.equal(error._tag, "OrchestratorDispatchError");
+        assert.equal(error.cause, "The delegated thread is waiting for usage-limit recovery.");
+        assert.isNull((yield* orchestrator.getThreadShell(threadId))!.settledOverride);
+
+        // Stop overtakes either a pending sweep or an already armed recovery.
+        yield* orchestrator.dispatch({ type: "thread.stop", commandId: id(), threadId });
+        const stopped = (yield* orchestrator.getThreadShell(threadId))!;
+        assert.isFalse(stopped.limitRecovery?.autoResume);
+        const stale = limitRecoveryCommand(shell, true, DateTime.toEpochMillis(now))!;
+        yield* orchestrator.dispatch(stale);
+        const after = (yield* orchestrator.getThreadShell(threadId))!;
+        assert.isFalse(after.limitRecovery?.autoResume);
+        assert.isNull(limitRecoveryCommand(after, true, Date.parse(resetAt)));
+      }),
+  );
+
+  it.effect.each(["thread.settle", "thread.archive"] as const)(
+    "keeps PR ownership on the worker and ends its watches on %s",
+    (type) =>
+      Effect.gen(function* () {
+        const { settings, orchestrator, id, create, move, read } = yield* setup(
+          "captain-watch-" + type,
+        );
+        yield* settings.updateSettings({ sourceControlProviders: { github: true } });
+        const captain = yield* create("lead", true);
+        const threadId = yield* create("worker");
+        yield* move(threadId, captain);
+        const key = { host: "github.com", repository: "owner/test", number: 1 };
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.link",
+          commandId: id(),
+          threadId,
+          ...key,
+          url: "https://github.com/owner/test/pull/1",
+          source: "manual",
+        });
+        const watch = () =>
+          orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: id(),
+            threadId,
+            ...key,
+            watching: true,
+          });
+        yield* watch();
+        assert.isDefined((yield* read(threadId)).thread.pullRequests?.[0]?.watch);
+        assert.isUndefined((yield* read(captain)).thread.pullRequests?.[0]);
+        const setPreference = (settleThread: boolean | null) =>
+          orchestrator.dispatch({
+            type: "thread.pull-request.merge-settlement",
+            commandId: id(),
+            threadId,
+            pullRequests: [key],
+            settleThread,
+          });
+        yield* setPreference(false);
+        yield* setPreference(null);
+        assert.isFalse((yield* read(threadId)).thread.settleOnMerge?.["github.com/owner/test#1"]);
+        yield* setPreference(true);
+        assert.isTrue((yield* read(threadId)).thread.settleOnMerge?.["github.com/owner/test#1"]);
+        yield* setPreference(null);
+        assert.isUndefined(
+          (yield* read(threadId)).thread.settleOnMerge?.["github.com/owner/test#1"],
+        );
+        yield* orchestrator.dispatch({ type, commandId: id(), threadId: captain });
+        assert.isUndefined((yield* read(threadId)).thread.pullRequests?.[0]?.watch);
+        yield* Effect.flip(watch());
+      }),
+  );
+
+  it.effect(
+    "gates promotion, preserves groups, and restores a nested family on demotion even with Labs off",
+    () =>
+      Effect.gen(function* () {
+        const { settings, orchestrator, id, create, set, move, read, send } =
+          yield* setup("captain-roles");
+        const lead = yield* create("lead");
+        const worker = yield* create("worker");
+        const other = yield* create("other", true);
+        const original = (yield* read(worker)).thread.lineage;
+        const group = { id: "release", name: "Release" };
+        yield* orchestrator.dispatch({
+          type: "thread.group.set",
+          commandId: id(),
+          threadId: worker,
+          expectedGroup: null,
+          change: { kind: "create", group },
+        });
+        yield* settings.updateSettings({ captainsEnabled: false });
+        yield* Effect.flip(set(lead, true));
+        yield* Effect.flip(create("disabled", true));
+        yield* Effect.flip(move(worker, other));
+        yield* settings.updateSettings({ captainsEnabled: true });
+        yield* set(lead, true);
+        assert.isDefined((yield* orchestrator.getThreadShell(lead))?.captain);
+        yield* Effect.flip(move(other, lead));
+        yield* send(worker);
+        const run = (yield* read(worker)).runs[0]!;
+        const delegated = yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          commandId: id(),
+          parentThreadId: worker,
+          parentRunId: run.id,
+          parentNodeId: run.rootNodeId!,
+          task: "Check one change",
+          modelSelection,
+          runtimeMode: "auto",
+          interactionMode: "default",
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        const nested = delegated.storedEvents.find(({ event }) => event.type === "thread.created")!
+          .event.threadId;
+        yield* move(worker, lead);
+        assert.equal((yield* read(nested)).thread.lineage.rootThreadId, lead);
+        assert.equal((yield* read(worker)).thread.lineage.parentThreadId, lead);
+        assert.deepEqual((yield* read(worker)).thread.group, group);
+        assert.isDefined((yield* read(worker)).thread.takenOver);
+        yield* Effect.flip(move(worker, other));
+        yield* Effect.flip(move(worker, null, other));
+        yield* Effect.flip(set(worker, true));
+        yield* settings.updateSettings({ captainsEnabled: false });
+        yield* set(lead, false);
+        const restored = yield* read(worker);
+        assert.deepEqual(restored.thread.lineage, original);
+        assert.deepEqual(restored.thread.group, group);
+        assert.equal((yield* read(nested)).thread.lineage.rootThreadId, worker);
+        assert.isNull((yield* read(lead)).thread.captain);
+        assert.equal((yield* read(lead)).subagents[0]?.status, "cancelled");
+        assert.deepEqual(yield* orchestrator.listAppOwnedChildThreadIds(lead), []);
+      }),
+  );
+
+  it.effect.each(["rename", "dissolve"] as const)(
+    "can %s a group with an adopted worker, locking its captain first",
+    (kind) =>
+      Effect.gen(function* () {
+        const { orchestrator, id, create, set, move, read } = yield* setup("captain-group-" + kind);
+        // The worker sorts before its captain by ID. A message locks them in the opposite order.
+        const lead = yield* create("z-lead");
+        const worker = yield* create("a-worker");
+        const group = { id: "release-" + kind, name: "Release" };
+        yield* orchestrator.dispatch({
+          type: "thread.group.set",
+          commandId: id(),
+          threadId: lead,
+          additional: [{ threadId: worker, expectedGroup: null }],
+          expectedGroup: null,
+          change: { kind: "create", group },
+        });
+        yield* set(lead, true);
+        yield* move(worker, lead);
+        const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+        const { withLock } = executor;
+        const acquired: ThreadId[] = [];
+        const observe: typeof withLock = (key, effect) =>
+          withLock(
+            key,
+            Effect.sync(() => {
+              acquired.push(key);
+            }).pipe(Effect.andThen(effect)),
+          );
+        const spy = vi.spyOn(executor, "withLock").mockImplementation(observe);
+        const outcome = yield* orchestrator
+          .dispatch({
+            type: "thread.group.set",
+            commandId: id(),
+            threadId: lead,
+            expectedGroup: group,
+            change: kind === "rename" ? { kind, name: "Shipped" } : { kind },
+          })
+          .pipe(Effect.result, Effect.ensuring(Effect.sync(() => spy.mockRestore())));
+        assert.deepEqual(acquired, [lead, worker]);
+        assert.equal(outcome._tag, "Success");
+        const expected = kind === "rename" ? { ...group, name: "Shipped" } : null;
+        assert.deepEqual((yield* read(lead)).thread.group, expected);
+        assert.deepEqual((yield* read(worker)).thread.group, expected);
+        yield* Effect.flip(
+          orchestrator.dispatch({
+            type: "thread.group.set",
+            commandId: id(),
+            threadId: worker,
+            expectedGroup: expected,
+            change: { kind: "create", group: { id: "hidden", name: "Hidden" } },
+          }),
+        );
+        yield* move(worker, null, lead);
+        assert.deepEqual((yield* read(worker)).thread.group, expected);
+      }),
+  );
+
+  it.effect(
+    "binds running work to one captain and protects it from an old owner's Stop or queue cancellation",
+    () =>
+      Effect.gen(function* () {
+        const { orchestrator, id, create, move, read, send } = yield* setup("captain-running");
+        const first = yield* create("first", true);
+        const next = yield* create("next", true);
+        const worker = yield* create("worker");
+        yield* send(worker);
+        yield* send(worker, true);
+        const before = yield* read(worker);
+        yield* move(worker, first);
+        const adopted = yield* read(worker);
+        const task = (yield* read(first)).subagents[0]!;
+        assert.equal(task.childThreadId, worker);
+        assert.lengthOf(adopted.runs, 2);
+        assert.isTrue(adopted.runs.every((run) => run.delegatedTaskId === task.id));
+        // A provider write prepared before the handoff cannot erase the binding.
+        const sink = yield* EventSink.EventSinkV2;
+        const stale = before.runs[0]!;
+        yield* sink.write({
+          events: [
+            {
+              type: "run.updated",
+              id: EventId.make(id()),
+              threadId: worker,
+              runId: stale.id,
+              occurredAt: yield* DateTime.now,
+              payload: { ...stale, status: "running" },
+            },
+          ],
+        });
+        assert.equal((yield* read(worker)).runs[0]?.delegatedTaskId, task.id);
+        yield* move(worker, null, first);
+        yield* move(worker, next);
+        yield* Effect.flip(
+          orchestrator.dispatch({
+            type: "thread.stop",
+            commandId: id(),
+            threadId: worker,
+            expectedParentThreadId: first,
+          }),
+        );
+        yield* Effect.flip(
+          orchestrator.dispatch({
+            type: "queued-run.cancel",
+            commandId: id(),
+            threadId: worker,
+            expectedParentThreadId: first,
+            runId: before.runs[1]!.id,
+          }),
+        );
+        const current = yield* read(worker);
+        assert.equal(current.runs[0]?.status, "running");
+        assert.equal(current.runs[1]?.status, "queued");
+        const newTask = (yield* read(next)).subagents[0]!;
+        assert.notEqual(task.id, newTask.id);
+        assert.equal(current.runs[0]?.delegatedTaskId, newTask.id);
+        assert.equal((yield* read(first)).subagents[0]?.completionDelivery?.state, "disposed");
+      }),
+  );
+
+  it.effect("reindexes a worker’s messages when it returns to the lists", () =>
+    Effect.gen(function* () {
+      const { create, move, send } = yield* setup("captain-search");
+      const lead = yield* create("lead", true);
+      const worker = yield* create("worker");
+      yield* move(worker, lead);
+      yield* send(worker);
+      const sql = yield* SqlClient.SqlClient;
+      const index =
+        yield* sql`SELECT 1 FROM sqlite_master WHERE name = 'orchestration_v2_message_search'`;
+      if (!index.length) return;
+      const search = sql`SELECT 1 FROM orchestration_v2_message_search AS f
+        JOIN orchestration_v2_projection_messages AS m ON m.rowid = f.rowid
+        WHERE m.thread_id = ${worker} AND f.text MATCH 'release'`;
+      assert.lengthOf(yield* search, 0);
+      yield* move(worker, null, lead);
+      assert.lengthOf(yield* search, 1);
+      yield* move(worker, lead);
+      yield* move(worker, null, lead);
+      assert.lengthOf(yield* search, 1);
+    }),
+  );
+
+  it.effect(
+    "keeps a settled captain quiet through a report and reopens on its reply or a worker decision",
+    () =>
+      Effect.gen(function* () {
+        const { orchestrator, create, id, read, move, send } = yield* setup("captain-settled");
+        const lead = yield* create("lead", true);
+        const worker = yield* create("worker");
+        yield* move(worker, lead);
+        const settle = () =>
+          orchestrator.dispatch({ type: "thread.settle", commandId: id(), threadId: lead });
+        const settled = () =>
+          read(lead).pipe(Effect.map(({ thread }) => thread.settledOverride === "settled"));
+        const reactor = yield* CaptainReply.CaptainReplyReactor.pipe(
+          Effect.provide(CaptainReply.layer),
+        );
+        yield* settle();
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: id(),
+          threadId: lead,
+          messageId: MessageId.make(id()),
+          text: "Worker report",
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: worker,
+          dispatchMode: { type: "start_immediately" },
+          deliveryIntent: "auto",
+        });
+        assert.isTrue(yield* settled());
+        const run = (yield* read(lead)).runs[0]!;
+        yield* orchestrator.dispatch({
+          type: "captain_status.record",
+          commandId: id(),
+          threadId: lead,
+          runId: run.id,
+          status: "Checking",
+        });
+        assert.isTrue(yield* settled());
+        const now = yield* DateTime.now;
+        const message = (threadId: ThreadId) =>
+          reactor.handleNews({
+            type: "turn-item.updated",
+            id: EventId.make(id()),
+            threadId,
+            occurredAt: now,
+            payload: {
+              type: "dynamic_tool",
+              id: TurnItemId.make(id()),
+              threadId,
+              runId: run.id,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 0,
+              status: "completed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              toolName: "mcp__test_rig__message_user",
+              input: {},
+              output: { sentMessage: "Ready" },
+            },
+          });
+        yield* message(worker);
+        assert.isTrue(yield* settled());
+        yield* message(lead);
+        assert.isFalse(yield* settled());
+        const sink = yield* EventSink.EventSinkV2;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make(id()),
+              threadId: lead,
+              occurredAt: now,
+              type: "run.updated",
+              runId: run.id,
+              payload: { ...run, status: "completed", completedAt: now },
+            },
+          ],
+        });
+        yield* TestClock.adjust("1 second");
+        yield* settle();
+        yield* message(lead);
+        assert.isTrue(yield* settled(), "an old item cannot undo a later settle");
+        const askedAt = yield* DateTime.now;
+        yield* reactor.handleNews({
+          type: "turn-item.updated",
+          id: EventId.make(id()),
+          threadId: worker,
+          occurredAt: askedAt,
+          payload: {
+            type: "user_input_request",
+            id: TurnItemId.make(id()),
+            threadId: worker,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 0,
+            status: "waiting",
+            title: null,
+            startedAt: askedAt,
+            completedAt: null,
+            updatedAt: askedAt,
+            requestId: RuntimeRequestId.make(id()),
+            questions: [{ id: "ship", header: "Ship", question: "Ship now?", options: [] }],
+          },
+        });
+        assert.isFalse(yield* settled());
+        yield* settle();
+        yield* send(lead);
+        assert.isFalse(yield* settled(), "a user message always reopens the captain");
+      }),
+  );
+
+  it.effect("keeps a settled captain quiet when a worker reports after a usage limit", () =>
+    Effect.gen(function* () {
+      const { create, send, read, orchestrator, id } = yield* setup("captain-limit");
+      const threadId = yield* create("lead", true);
+      yield* send(threadId);
+      const run = (yield* read(threadId)).runs[0]!;
+      yield* orchestrator.dispatch({ type: "thread.settle", commandId: id(), threadId });
+      const messageId = MessageId.make(id());
+      const taskIds = [NodeId.make("report-after-limit")];
+      const now = yield* DateTime.now;
+      const events = yield* EventSink.EventSinkV2;
+      yield* events.write({
+        events: [
+          {
+            type: "run.updated",
+            id: EventId.make(id()),
+            occurredAt: now,
+            threadId,
+            runId: run.id,
+            payload: {
+              ...run,
+              status: "failed",
+              completedAt: now,
+              delegatedCompletion: {
+                disposition: "open",
+                nextGeneration: 2,
+                delivery: { generation: 1, messageId, taskIds },
+              },
+            },
+          },
+          {
+            type: "turn-item.updated",
+            id: EventId.make(id()),
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(id()),
+              type: "error",
+              threadId,
+              runId: run.id,
+              nodeId: run.rootNodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 2,
+              status: "failed",
+              title: "Usage limit reached",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              failure: {
+                class: "usage_limit",
+                message: "Plan limit reached.",
+                code: "usageLimitExceeded",
+                retryable: null,
+              },
+            },
+          },
+        ],
+      });
+      yield* TestClock.adjust("6 hours");
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: id(),
+        threadId,
+        messageId,
+        text: "Release verified",
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "server",
+        dispatchMode: { type: "queue_after_active" },
+        delegatedCompletion: { generation: 1, parentRunId: run.id, taskIds },
+      });
+      const result = yield* read(threadId);
+      assert.equal(result.thread.settledOverride, "settled");
+      assert.deepEqual(
+        result.runs.map((item) => item.status),
+        ["failed", "starting"],
+      );
+    }),
+  );
+
+  it.effect("Stop clears a captain’s status even without a provider response", () =>
+    Effect.gen(function* () {
+      const { create, send, read, id, orchestrator } = yield* setup("captain-stop");
+      const lead = yield* create("lead", true);
+      yield* send(lead);
+      const run = (yield* read(lead)).runs[0]!;
+      yield* orchestrator.dispatch({
+        type: "captain_status.record",
+        commandId: id(),
+        threadId: lead,
+        runId: run.id,
+        status: "Checking the release",
+      });
+      yield* orchestrator.dispatch({ type: "thread.stop", commandId: id(), threadId: lead });
+      const captain = (yield* read(lead)).thread.captain;
+      assert.isDefined(captain?.promotedAt);
+      assert.isUndefined(captain?.status);
+    }),
+  );
+
+  it.effect("the timer for an undone move still wakes the captain about the earlier one", () =>
+    Effect.gen(function* () {
+      const { create, move, read } = yield* setup("captain-undo");
+      const lead = yield* create("lead", true);
+      const one = yield* create("one");
+      const two = yield* create("two");
+      yield* move(one, lead);
+      const second = yield* move(two, lead);
+      const notice = second.storedEvents.find(
+        ({ event }) => event.type === "turn-item.updated",
+      )!.event;
+      yield* move(two, null, lead);
+      const reactor = yield* CaptainReply.CaptainReplyReactor.pipe(
+        Effect.provide(CaptainReply.layer),
+      );
+      const wake = yield* Effect.forkChild(reactor.handleMove(notice));
+      yield* TestClock.adjust("2 seconds");
+      yield* Fiber.join(wake);
+      const state = yield* read(lead);
+      assert.lengthOf(state.runs, 1);
+      const pending = yield* readUntoldMoves(yield* ProjectionStore.ProjectionStoreV2, lead);
+      assert.deepEqual(
+        pending.map(({ captainThread }) => captainThread.threadId),
+        [one],
+      );
+    }),
+  );
+
+  it.effect("a returned thread is news only if it did more work while away", () =>
+    Effect.gen(function* () {
+      const { create, send, move, id, read } = yield* setup("captain-return");
+      const lead = yield* create("lead", true);
+      const worker = yield* create("worker");
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sink = yield* EventSink.EventSinkV2;
+      yield* move(worker, lead);
+      yield* send(lead);
+      yield* sink.write({
+        events: yield* markMovesTold(
+          store,
+          (yield* read(lead)).messages[0]!,
+          yield* readUntoldMoves(store, lead),
+        ),
+      });
+      yield* move(worker, null, lead);
+      yield* move(worker, lead);
+      assert.lengthOf(yield* readUntoldMoves(store, lead), 0);
+      yield* move(worker, null, lead);
+      yield* send(worker);
+      const run = (yield* read(worker)).runs[0]!;
+      yield* TestClock.adjust("1 second");
+      const now = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          {
+            type: "run.updated",
+            threadId: worker,
+            id: EventId.make(id()),
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "completed", completedAt: now },
+          },
+        ],
+      });
+      yield* move(worker, lead);
+      assert.deepEqual(
+        (yield* readUntoldMoves(store, lead)).map(({ captainThread }) => [
+          captainThread.threadId,
+          captainThread.taken,
+        ]),
+        [[worker, true]],
+      );
+    }),
+  );
+
+  it.effect("a stopped unread steer does not consume news of a worker move", () =>
+    Effect.gen(function* () {
+      const { create, move, read, send, id } = yield* setup("captain-unread");
+      const lead = yield* create("lead", true);
+      const worker = yield* create("worker");
+      yield* move(worker, lead);
+      yield* send(lead);
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const message = (yield* read(lead)).messages[0]!;
+      yield* sink.write({
+        events: yield* markMovesTold(store, message, yield* readUntoldMoves(store, lead)),
+      });
+      assert.lengthOf(yield* readUntoldMoves(store, lead), 0);
+      const item = (yield* read(lead)).turnItems.find((item) => item.type === "user_message")!;
+      const now = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          {
+            type: "turn-item.updated",
+            threadId: lead,
+            id: EventId.make(id()),
+            occurredAt: now,
+            payload: {
+              ...item,
+              status: "cancelled",
+              steerDelivery: "interrupted",
+              completedAt: now,
+            },
+          },
+        ],
+      });
+      assert.lengthOf(yield* readUntoldMoves(store, lead), 1);
+      yield* move(worker, null, lead);
+      const moves = yield* readUntoldMoves(store, lead);
+      assert.isFalse(moves[0]?.captainThread.taken);
+      assert.lengthOf(moves, 1);
+    }),
+  );
+
+  it.effect(
+    "a client send and automatic reports join a starting captain turn unless explicitly queued",
+    () =>
+      Effect.gen(function* () {
+        const { orchestrator, create, send, read, id } = yield* setup("captain-start");
+        const lead = yield* create("lead", true);
+        const worker = yield* create("worker");
+        yield* send(lead);
+        for (const text of ["first", "second"])
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: id(),
+            threadId: lead,
+            messageId: MessageId.make(id()),
+            text,
+            attachments: [],
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: worker,
+            dispatchMode: { type: "start_immediately" },
+            deliveryIntent: "auto",
+          });
+        yield* send(lead, true);
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: id(),
+          threadId: lead,
+          messageId: MessageId.make(id()),
+          text: "Start the next milestone afterwards",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "mcp",
+          dispatchMode: { type: "queue_after_active" },
+          explicitQueue: true,
+        });
+        const { runs } = yield* read(lead);
+        assert.lengthOf(runs, 5);
+        assert.deepEqual(
+          runs.map((run) => run.steerWhenReadyRunId),
+          [undefined, runs[0]!.id, runs[0]!.id, runs[0]!.id, undefined],
+        );
+      }),
+  );
+
+  it.effect(
+    "opens a nonblocking decision, shows status and closes the decision on a new user message",
+    () =>
+      Effect.gen(function* () {
+        const { orchestrator, id, create, read, send, set } = yield* setup("captain-question");
+        const lead = yield* create("lead", true);
+        yield* send(lead);
+        const run = (yield* read(lead)).runs[0]!;
+        yield* Effect.flip(set(lead, false));
+        yield* orchestrator.dispatch({
+          type: "captain_status.record",
+          commandId: id(),
+          threadId: lead,
+          runId: run.id,
+          status: "Checking release notes",
+        });
+        yield* orchestrator.dispatch({
+          type: "captain_question.record",
+          commandId: id(),
+          threadId: lead,
+          runId: run.id,
+          question: "Which format?",
+          choices: ["List", "Table"],
+        });
+        const asked = yield* read(lead);
+        assert.equal(asked.thread.captain?.status, "Checking release notes");
+        assert.equal(asked.runs[0]?.status, run.status);
+        assert.equal(asked.runtimeRequests[0]?.status, "pending");
+        assert.equal(asked.runtimeRequests[0]?.responseCapability.type, "message");
+        yield* send(lead, true);
+        assert.isFalse(
+          (yield* read(lead)).runtimeRequests.some((request) => request.status === "pending"),
+        );
+      }),
   );
 });
 

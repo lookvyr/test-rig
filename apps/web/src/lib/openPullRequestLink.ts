@@ -1,5 +1,5 @@
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { type LocalApi, repositoryGroupingKeyOf } from "@t3tools/contracts";
+import { type EnvironmentId, type LocalApi, repositoryGroupingKeyOf } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { type MouseEvent, useCallback } from "react";
@@ -106,17 +106,29 @@ export function useOpenPrLink() {
   const navigate = useNavigate();
   const select = usePullRequestQueueStore((state) => state.select);
   return useCallback(
-    (event: MouseEvent<HTMLElement>, prUrl: string, options?: { readonly external?: boolean }) => {
+    (
+      event: MouseEvent<HTMLElement>,
+      prUrl: string,
+      options?: {
+        readonly external?: boolean;
+        readonly panel?: { readonly environmentId: EnvironmentId; readonly open: () => void };
+      },
+    ) => {
       event.preventDefault();
       event.stopPropagation();
 
       const forceExternal =
         options?.external === true || event.metaKey || event.ctrlKey || event.button === 1;
-      const match =
-        openInApp && !forceExternal
-          ? projectForPullRequestUrl(pullRequestCapableProjects(), prUrl)
-          : null;
+      const panel = options?.panel;
+      const projects = openInApp && !forceExternal ? pullRequestCapableProjects() : [];
+      const match = projectForPullRequestUrl(
+        panel
+          ? projects.filter((project) => project.environmentId === panel.environmentId)
+          : projects,
+        prUrl,
+      );
       if (match) {
+        if (panel) return panel.open();
         const { project } = match;
         select({
           environmentId: project.environmentId,

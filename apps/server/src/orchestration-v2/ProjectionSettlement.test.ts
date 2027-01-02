@@ -512,7 +512,13 @@ it.effect.each([
     yield* createRun(answered, "completed", 1, { permissionDenied: true });
     const answer = yield* createRun(answered, "completed", 2);
 
+    const captain = yield* createThread("captain", {
+      captain: { promotedAt: DateTime.formatIso(old) },
+    });
+
     const candidates = yield* store.getSettlementCandidates();
+    // The sweep skips captains, so it has to be able to tell.
+    assert.isDefined(candidates.find((thread) => thread.id === captain)?.captain);
     const settles = (threadId: ThreadId) =>
       resolveAutoSettlementAt({
         thread: candidates.find((thread) => thread.id === threadId)!,
@@ -547,5 +553,83 @@ it.effect.each([
         assert.equal(shell.latestRunPermissionDenied, permissionDenied);
       }
     }
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([
+  ["SQL", SqlLayer],
+  ["memory", ProjectionStore.layerMemory],
+] as const)("%s holds a worker until its captain receives the result", ([, layer]) =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = yield* createThread("parent", {
+      captain: { promotedAt: DateTime.formatIso(old) },
+    });
+    const runId = yield* createRun(threadId);
+    const lineage = {
+      parentThreadId: threadId,
+      rootThreadId: threadId,
+      relationshipToParent: "subagent" as const,
+    };
+    const childThreadId = yield* createThread("worker", { lineage });
+    const id = NodeId.make("task-settle");
+    const driver = ProviderDriverKind.make("codex");
+    const update = (state: "pending" | "claimed" | "acknowledged") =>
+      store.apply({
+        id: EventId.make("event:task:" + state),
+        type: "subagent.updated",
+        threadId,
+        runId,
+        nodeId: id,
+        driver,
+        providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id,
+          threadId,
+          runId,
+          parentNodeId: NodeId.make("parent-task"),
+          origin: "app_owned",
+          createdBy: "agent",
+          driver,
+          providerInstanceId,
+          providerThreadId: null,
+          childThreadId,
+          nativeTaskRef: null,
+          prompt: "Test",
+          title: null,
+          model: null,
+          completionWake: "settled_only",
+          completionDelivery: { state, observedByRunId: state === "pending" ? null : runId },
+          status: "completed",
+          result: "Done",
+          startedAt: old,
+          completedAt: now,
+          updatedAt: now,
+        },
+      });
+    assert.lengthOf(yield* store.getSettlementCandidates(childThreadId), 0);
+    yield* createRun(childThreadId);
+    for (const state of ["pending", "claimed", "acknowledged"] as const) {
+      yield* update(state);
+      assert.lengthOf(
+        yield* store.getSettlementCandidates(childThreadId),
+        state === "acknowledged" ? 1 : 0,
+      );
+    }
+    const moved = yield* createThread("moved", {
+      lineage,
+      takenOver: {
+        at: DateTime.formatIso(old),
+        lineage: {
+          parentThreadId: null,
+          rootThreadId: ThreadId.make("original"),
+          relationshipToParent: null,
+        },
+      },
+    });
+    assert.isDefined((yield* store.getSettlementCandidates(moved))[0]?.takenOver);
+    yield* createRun(childThreadId, "running", 2);
+    assert.lengthOf(yield* store.getSettlementCandidates(childThreadId), 0);
   }).pipe(Effect.provide(layer)),
 );

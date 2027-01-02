@@ -80,6 +80,8 @@ export const READ_ONLY_T3_MCP_TOOLS: ReadonlyArray<string> = [
   "t3_theme_read",
   "t3_submit_output",
   "send_to_user",
+  "message_user",
+  "user_status_update",
   "t3_mcp_servers_read",
   "pull_request_list",
   "pull_request_read",

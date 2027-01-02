@@ -8,7 +8,7 @@ type Thread = EnvironmentThreadShell;
 
 export interface GroupHeader {
   readonly heading: ThreadGroup;
-  readonly count: number;
+  readonly members: readonly Thread[];
   readonly attention: number;
   readonly collapsed: boolean;
 }
@@ -60,7 +60,7 @@ export function groupShelf(
     const folded = collapsed.has(group.id);
     result.push({
       heading: group,
-      count: members.length,
+      members,
       attention: urgent.length,
       collapsed: folded,
     });

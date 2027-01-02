@@ -519,10 +519,33 @@ export const ThreadToolOverrides = Schema.Struct({
 });
 export type ThreadToolOverrides = typeof ThreadToolOverrides.Type;
 
+/**
+ * Labs "Captains": this thread delegates its work and speaks to the user only through
+ * `message_user`. Clients hide what it writes and does from `promotedAt` on.
+ */
+export const ThreadCaptain = Schema.Struct({
+  promotedAt: IsoDateTime,
+  /** Where its work stands, in its own words, for its card in the thread lists. */
+  status: Schema.optional(TrimmedNonEmptyString),
+});
+export type ThreadCaptain = typeof ThreadCaptain.Type;
+
+/** When a captain took a thread over, and the lineage it goes back to. */
+export const ThreadTakenOver = Schema.Struct({
+  at: IsoDateTime,
+  lineage: OrchestrationV2AppThreadLineage,
+});
+export type ThreadTakenOver = typeof ThreadTakenOver.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   issues: Schema.optional(Schema.Array(ThreadIssueLink)),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
+  captain: Schema.optional(Schema.NullOr(ThreadCaptain)),
+  /** When this thread, or the one it was forked from, stopped being a captain. Its agent hears so once. */
+  captainEndedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  /** Set while a captain runs a thread it did not start. Not on shells. */
+  takenOver: Schema.optional(Schema.NullOr(ThreadTakenOver)),
   toolOverrides: Schema.optionalKey(ThreadToolOverrides),
   worktreeCleanup: OrchestrationThreadShell.fields.worktreeCleanup,
   /** Retired temporary side chat marker. Such threads are deleted at startup. */
@@ -542,6 +565,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   /** Pull request the user linked to this thread (#8160); optional so
       pre-linking servers still decode. */
   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
+  /** The merging thread's choice for each PR, independent of its visible links. */
+  settleOnMerge: Schema.optional(Schema.Record(Schema.String, Schema.Boolean)),
   pullRequests: Schema.optional(Schema.Array(ThreadPullRequestLink)),
   /** Pull request discovered from the thread's current branch. */
   branchPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
@@ -632,6 +657,31 @@ interface CompactionMessageFields {
   readonly createdBy?: OrchestrationV2Actor | undefined;
   readonly creationSource?: OrchestrationV2CreationSource | undefined;
   readonly idleCompaction?: OrchestrationV2IdleCompaction | undefined;
+}
+
+/** A command the provider runs itself, so no agent reads or answers it. */
+export function isNativeMaintenanceCommand(message: {
+  readonly text: string;
+  readonly attachments: ReadonlyArray<unknown>;
+}): boolean {
+  return (
+    message.attachments.length === 0 &&
+    ["/compact", "/logout"].includes(message.text.trim().toLowerCase())
+  );
+}
+
+/** Whether a captain owes this message an answer: the user wrote it now, and to the agent. */
+export function awaitsCaptainReply(message: {
+  readonly text: string;
+  readonly attachments: ReadonlyArray<unknown>;
+  readonly createdBy: OrchestrationV2Actor;
+  readonly scheduledTaskId?: ScheduledTaskId | undefined;
+}): boolean {
+  return (
+    message.createdBy === "user" &&
+    message.scheduledTaskId === undefined &&
+    !isNativeMaintenanceCommand(message)
+  );
 }
 
 /** A prompt that only asks the provider to compact, so its turn is the compaction itself. */
@@ -790,6 +840,8 @@ export const OrchestrationV2Run = Schema.Struct({
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   /** Restart recovery holds the queue until the user explicitly resumes it. */
   queueHeld: Schema.optional(Schema.Boolean),
+  /** An automatic message sent while this captain turn was still opening. */
+  steerWhenReadyRunId: Schema.optional(RunId),
   /** Started a new provider session without the thread's earlier context, like /clear. */
   freshContext: Schema.optional(Schema.Boolean),
   requestedAt: Schema.DateTimeUtc,
@@ -1885,6 +1937,17 @@ const OrchestrationV2SecretRequestFields = {
   secretStatus: OrchestrationV2SecretRequestStatus,
 } as const;
 
+const CaptainThreadNotice = Schema.Struct({
+  threadId: ThreadId,
+  title: TrimmedNonEmptyString,
+  taken: Schema.Boolean,
+  told: Schema.Boolean,
+  /** An interrupted, unread steer must not consume the handoff. */
+  toldBy: Schema.optional(MessageId),
+  /** What the user wrote directly to a managed thread, absent for a move. */
+  said: Schema.optional(Schema.String),
+});
+
 export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2018,6 +2081,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     level: Schema.optional(Schema.Literals(["info", "warning"])),
     /** App-owned receipt, independent of the provider's interrupted tool response. */
     worktreeHandoff: Schema.optional(WorktreeMcpHandoffResult),
+    captainThread: Schema.optional(CaptainThreadNotice),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2346,6 +2410,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   workflowRun: OrchestrationV2AppThread.fields.workflowRun,
   issues: OrchestrationV2AppThread.fields.issues,
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
+  captain: Schema.optional(Schema.NullOr(ThreadCaptain)),
   toolOverrides: Schema.optionalKey(ThreadToolOverrides),
   planProgress: OrchestrationThreadShell.fields.planProgress,
   worktreeCleanup: OrchestrationThreadShell.fields.worktreeCleanup,
@@ -2457,6 +2522,17 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
 });
 export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;
+
+/** Direct app workers of a captain manage their own issue links. */
+export function canManageIssueLinks(
+  thread: Pick<OrchestrationV2ThreadShell, "lineage" | "creationSource">,
+  parent: Pick<OrchestrationV2ThreadShell, "captain"> | null | undefined,
+): boolean {
+  return (
+    thread.lineage.relationshipToParent !== "subagent" ||
+    (parent?.captain != null && !isProviderNativeSubagentThread(thread))
+  );
+}
 
 const LIVE_SHELL_STATUSES: ReadonlySet<OrchestrationV2ShellThreadStatus> = new Set([
   "queued",
@@ -2947,6 +3023,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     message: Schema.String,
     level: Schema.optional(Schema.Literals(["info", "warning"])),
     worktreeHandoff: Schema.optional(WorktreeMcpHandoffResult),
+    captainThread: Schema.optional(CaptainThreadNotice),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -3307,9 +3384,35 @@ export const OrchestrationV2Command = Schema.Union([
   ThreadStop,
   SetThreadGroupCommand,
   Schema.Struct({
+    /**
+     * Makes the thread a captain or an ordinary thread again. Starts no turn: the next message
+     * opens a session for the role and tells the agent about it.
+     */
+    type: Schema.Literal("thread.captain.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    captain: Schema.Boolean,
+  }),
+  Schema.Struct({
+    /**
+     * Hands the thread to a captain, or with null takes it back from the one that runs it. The
+     * thread goes on with what it does, and the captain hears about it with its next message.
+     */
+    type: Schema.Literal("thread.captain.assign"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    captainThreadId: Schema.NullOr(ThreadId),
+    /** The captain the caller saw. Taking the thread back from another one is refused. */
+    expectedCaptainThreadId: Schema.optional(ThreadId),
+    /** The captain's own agent does this, so it needs no telling. */
+    byCaptain: Schema.optional(Schema.Boolean),
+  }),
+  Schema.Struct({
     type: Schema.Literal("thread.create"),
     ...OrchestrationV2CreationFields,
     initialGroupId: Schema.optional(ThreadGroupId),
+    /** Starts the thread as a captain. Refused while Captains is off. */
+    captain: Schema.optional(Schema.Boolean),
     /** Only the server sets this, for a thread that is a workflow run's agent step. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
     /** Set only by the server after checking GitHub access and the review URL. */
@@ -3594,6 +3697,8 @@ export const OrchestrationV2Command = Schema.Union([
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     /** Resolve untargeted delivery against the server's serialized thread state. */
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
+    /** The sender explicitly requested a separate turn, even for a busy Captain. */
+    explicitQueue: Schema.optional(Schema.Literal(true)),
     /** Start a new provider session without the earlier context. Queues instead of steering. */
     freshContext: Schema.optional(Schema.Boolean),
     /** Asks the run for a result as data matching this JSON Schema. Never steers. */
@@ -3689,6 +3794,8 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     runId: RunId,
+    /** Refuses once this thread no longer runs the one the message waits in. */
+    expectedParentThreadId: Schema.optional(ThreadId),
   }),
   Schema.Struct({
     type: Schema.Literal("queued-run.edit"),
@@ -3815,6 +3922,23 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
  * send them.
  */
 const OrchestrationV2InternalCommand = Schema.Union([
+  /** A captain's question for its user, who answers with a message while its agent goes on. */
+  Schema.Struct({
+    type: Schema.Literal("captain_question.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    question: TrimmedNonEmptyString,
+    choices: Schema.Array(TrimmedNonEmptyString),
+  }),
+  /** Where a captain says its work stands. Null once the run ended without it saying so. */
+  Schema.Struct({
+    type: Schema.Literal("captain_status.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    status: Schema.NullOr(TrimmedNonEmptyString),
+  }),
   // Only a successful server-side Git branch creation can establish ownership.
   Schema.Struct({
     type: Schema.Literal("prepared-run.claim-branch"),
@@ -3845,6 +3969,14 @@ const OrchestrationV2InternalCommand = Schema.Union([
     status: Schema.NullOr(
       Schema.Struct({ state: Schema.Literals(["pending", "retained"]), reason: Schema.String }),
     ),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.pull-request.merge-settlement"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    pullRequests: Schema.Array(ThreadPullRequestKey),
+    /** Null: no choice. It drops a `true` left by a canceled auto-merge and keeps a `false`. */
+    settleThread: Schema.NullOr(Schema.Boolean),
   }),
   /**
    * Records what a pull request watch saw, and wakes the agent in the same transaction when
@@ -4049,6 +4181,8 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   interactionMode: ProviderInteractionMode,
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   runSetupScript: Schema.optional(Schema.Boolean),
+  /** Starts a new thread as a captain. Refused while T3 Captains is off. */
+  captain: Schema.optional(Schema.Boolean),
   initialMessage: Schema.optional(
     Schema.Struct({
       messageId: Schema.optional(MessageId),
@@ -4619,6 +4753,7 @@ export type ProviderReplayNdjsonRecord = typeof ProviderReplayNdjsonRecord.Type;
 
 /** Whole-thread Find pages through visible user/assistant text, including inherited history. */
 export const OrchestrationV2SearchThreadMessagesInput = Schema.Struct({
+  skipCaptainWork: Schema.optionalKey(Schema.Boolean),
   threadId: ThreadId,
   query: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
   cursor: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),

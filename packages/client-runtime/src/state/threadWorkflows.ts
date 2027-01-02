@@ -48,6 +48,9 @@ export function canSendThreadFollowUp(projection: Projection | null | undefined)
   if (projection == null) return true;
   const run = resolveActiveThreadRun(projection);
   if (run === null) return true;
+  // A captain accepts the user's next message even while the provider is
+  // starting. The server decides when to steer or start a separate turn.
+  if (projection.thread.captain && run.status !== "waiting") return true;
   if (run.status !== "running" || run.activeAttemptId === null || run.rootNodeId === null) {
     return false;
   }
@@ -153,8 +156,25 @@ export function threadSupportsProviderHandoff(projection: Projection | null | un
 
 /** Automatic completion/notification runs are not messages in the user's queue. */
 export function getUserQueuedThreadRuns(
-  projection: Pick<Projection, "runs" | "messages">,
+  projection: Pick<Projection, "thread" | "runs" | "messages">,
 ): ReadonlyArray<Run> {
+  if (!projection.runs.some((run) => run.status === "queued")) return [];
+  // A worker's update is for the captain. Only the user's own messages can be edited.
+  if (projection.thread.captain != null) {
+    const written = new Set(
+      projection.messages
+        .filter(
+          (message) =>
+            message.createdBy === "user" &&
+            message.delegatedCompletion === undefined &&
+            message.notification === undefined,
+        )
+        .map((message) => message.id),
+    );
+    return projection.runs.filter(
+      (run) => run.status === "queued" && written.has(run.userMessageId),
+    );
+  }
   const automaticCompletionMessageIds = new Set(
     projection.messages
       .filter(

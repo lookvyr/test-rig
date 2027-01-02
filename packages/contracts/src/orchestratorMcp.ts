@@ -159,7 +159,7 @@ export const OrchestratorMcpTarget = Schema.Struct({
   options: Schema.optional(
     OrchestratorMcpTargetOptions.annotate({
       description:
-        "Options from `orchestrator_capabilities`, such as {effort:'max'}. Given values override inherited. [] or {} clears.",
+        "Ids vary by provider; see `orchestrator_capabilities`. Given values override inherited. [] or {} clears.",
     }),
   ),
 });
@@ -223,12 +223,9 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   isolation: Schema.optional(
     Schema.Literals(["shared", "worktree"]).annotate({
       description:
-        "'shared' (default): parent checkout. 'worktree': new checkout from the parent commit. In another project: its root or a worktree from its default branch. Uncommitted edits stay out of worktrees.",
+        "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit (another project: its default branch), for a separate checkout or PR per child. Uncommitted edits stay out.",
     }),
   ),
-  runSetupScript: Schema.optional(Schema.Boolean).annotate({
-    description: "With 'worktree': run project setup. Default true.",
-  }),
   mode: Schema.optional(
     Schema.Literals(["async", "wait"]).annotate({
       description:
@@ -412,7 +409,9 @@ export const OrchestratorMcpThreadListInput = Schema.Struct({
   settled: Schema.optional(Schema.Boolean),
   snoozed: Schema.optional(Schema.Boolean),
   includeSubagents: Schema.optional(Schema.Boolean),
-  excludeLocalSubagents: Schema.optional(Schema.Boolean),
+  excludeLocalSubagents: Schema.optional(Schema.Boolean).annotate({
+    description: "Skip local subagent threads.",
+  }),
   archived: Schema.optional(Schema.Boolean),
   cursor: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)),
@@ -492,19 +491,18 @@ export const OrchestratorMcpThreadListResult = Schema.Struct({
 export type OrchestratorMcpThreadListResult = typeof OrchestratorMcpThreadListResult.Type;
 
 export const OrchestratorMcpThreadReadInput = Schema.Struct({
-  threadId: ThreadId,
+  threadId: ThreadId.annotate({
+    description: "Thread id (last segment of `t3-thread://v2/<envId>/<threadId>`).",
+  }),
   itemId: Schema.optional(TurnItemId),
   textOffset: Schema.optional(NonNegativeInt),
   view: Schema.optional(Schema.Literals(["messages", "activity"])),
   afterPosition: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(-1))),
   beforePosition: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)).annotate({ description: "Max 100." }),
-  runLimit: Schema.optional(clampedPositiveInt(50)).annotate({
-    description: "One recent run on the first page by default. Max 50.",
-  }),
+  runLimit: Schema.optional(clampedPositiveInt(50)).annotate({ description: "Max 50." }),
   maxCharsPerItem: Schema.optional(clampedPositiveInt(20_000)).annotate({
-    description:
-      "Defaults to 500, max 20000. Continue cut-off text with itemId and nextTextOffset.",
+    description: "Max 20000.",
   }),
 });
 export type OrchestratorMcpThreadReadInput = typeof OrchestratorMcpThreadReadInput.Type;
@@ -625,6 +623,23 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
+
+const encodeQueueAction = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
+
+/**
+ * `next` for a `queue` send. Agents repeat the mode of their earlier sends, so the result is where
+ * one that queued an urgent message can still deliver it, and where the habit is broken.
+ */
+export const orchestratorMcpQueueSendNext = (
+  delivery: "started" | "queued",
+  promote: {
+    readonly threadId: string;
+    readonly queuedRunId: string;
+  },
+) =>
+  delivery === "queued"
+    ? `Not delivered yet: the thread is mid-turn and will finish that turn without seeing this. If the turn is waiting for it, or it changes or informs what the turn is doing (a go-ahead, a release, an answer, a contract, a correction), call \`t3_queue\` with ${encodeQueueAction({ action: "promote_to_steer", ...promote })} now. Leave it queued only if it is separate, later work. Omit \`mode\` on your next message, so a running turn sees it, unless that one is later work too.`
+    : "The thread was idle, so this started at once and `queue` had no effect. Omit `mode` on your next message, unless it is later work: `queue` hides it from a running turn until that turn ends.";
 
 export const OrchestratorMcpThreadSendResult = Schema.Struct({
   threadId: ThreadId,

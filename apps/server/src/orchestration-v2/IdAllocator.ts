@@ -194,6 +194,9 @@ const encodePart = (part: string | number): string => encodeURIComponent(String(
 const joinId = (prefix: string, ...parts: ReadonlyArray<string | number>): string =>
   [prefix, ...parts.map(encodePart)].join(":");
 
+export const deriveUserTurnItem: IdAllocatorV2DeriveShape["userTurnItem"] = (input) =>
+  TurnItemId.make(joinId("turn-item", "message", input.messageId));
+
 export const deriveRunSignalTurnItem: IdAllocatorV2DeriveShape["runSignalTurnItem"] = (input) =>
   TurnItemId.make(joinId("turn-item", "run", input.runId, "signal", input.signal));
 
@@ -412,7 +415,7 @@ export const layer: Layer.Layer<IdAllocatorV2> = Layer.succeed(
       rootNode: (input) => NodeId.make(joinId("node", "run", input.runId, "root")),
       rootNodeAttempt: (input) =>
         NodeId.make(joinId("node", "run", input.runId, "attempt", input.attemptOrdinal, "root")),
-      userTurnItem: (input) => TurnItemId.make(joinId("turn-item", "message", input.messageId)),
+      userTurnItem: deriveUserTurnItem,
       runSignalTurnItem: deriveRunSignalTurnItem,
       providerThread: deriveProviderThread,
       providerTurn: (input) =>

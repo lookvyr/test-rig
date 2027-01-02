@@ -432,6 +432,7 @@ export const MergeInput = Schema.Struct({
   ...target,
   expectedHeadSha: sha,
   method: Schema.optional(PullRequestMergeMethod),
+  settleThread: Schema.optional(Schema.Boolean),
   auto: Schema.optional(
     Schema.Boolean.annotate({
       description:
@@ -446,13 +447,14 @@ export const MergeInput = Schema.Struct({
 });
 const merge = Tool.make("pull_request_merge", {
   description:
-    "Request approval for a revision-pinned GitHub merge. The user must explicitly authorize auto-merge separately from a one-time or stack merge. Never infer consent from passing checks or a review.",
+    "Request approval for a revision-pinned GitHub merge. Set settleThread false for work left, questions or a keep-open request, true when done. The user must explicitly authorize auto-merge separately from a one-time or stack merge. Never infer consent from passing checks or a review.",
   parameters: MergeInput,
   success: Schema.Struct({
     ...identity,
     state: Schema.NullOr(PullRequestState),
     note: Schema.optional(Schema.String),
     commitSha: Schema.optional(Schema.String),
+    next: Schema.optional(Schema.String),
   }),
   failure: gitHubError,
   dependencies: writes,

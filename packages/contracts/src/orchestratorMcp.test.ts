@@ -15,6 +15,7 @@ import {
   OrchestratorMcpThreadReadInput,
   OrchestratorMcpThreadSendInput,
   OrchestratorMcpThreadWaitInput,
+  orchestratorMcpQueueSendNext,
 } from "./orchestratorMcp.ts";
 
 const decodeLaunchSelection = Schema.decodeUnknownSync(OrchestratorMcpModelSelection);
@@ -35,7 +36,19 @@ const decodeScheduleTask = Schema.decodeUnknownSync(OrchestratorMcpScheduleTaskI
 const decodeUpdateScheduledTask = Schema.decodeUnknownSync(OrchestratorMcpUpdateScheduledTaskInput);
 
 describe("orchestrator MCP contracts", () => {
-  it("accepts optional worktree isolation and setup opt-out", () => {
+  it("tells the sender when a queued correction still needs to reach the current turn", () => {
+    const ids = { threadId: "worker", queuedRunId: "later" };
+    const queued = orchestratorMcpQueueSendNext("queued", ids);
+    expect(queued).toContain("Not delivered yet");
+    expect(queued).toContain("a go-ahead, a release, an answer, a contract, a correction");
+    expect(queued).toContain(
+      '{"action":"promote_to_steer","threadId":"worker","queuedRunId":"later"}',
+    );
+    const started = orchestratorMcpQueueSendNext("started", ids);
+    expect(started).toContain("started at once");
+    expect(started).not.toContain("promote_to_steer");
+  });
+  it("accepts worktree isolation without a delegation-specific setup bypass", () => {
     expect(decodeDelegateTaskInput({ task: "Review changes" }).isolation).toBeUndefined();
     expect(decodeDelegateTaskInput({ task: "Review changes", isolation: "shared" }).isolation).toBe(
       "shared",
@@ -46,7 +59,7 @@ describe("orchestrator MCP contracts", () => {
       runSetupScript: false,
     });
     expect(isolated.isolation).toBe("worktree");
-    expect(isolated.runSetupScript).toBe(false);
+    expect(isolated).not.toHaveProperty("runSetupScript");
     expect(() => decodeDelegateTaskInput({ task: "Review changes", isolation: "copy" })).toThrow();
   });
   it("decodes cross-provider delegated task requests and durable results", () => {

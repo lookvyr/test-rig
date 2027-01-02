@@ -750,7 +750,16 @@ function codexRuntimeModeTurnDefaults(runtimeMode: RuntimeMode): {
 
 const codexTurnPermissions = Effect.fnUntraced(function* (
   runtimePolicy: ProviderAdapterV2RuntimePolicy,
+  captain = false,
 ) {
+  // Codex always offers `apply_patch`; only the sandbox keeps a captain from editing.
+  if (captain) {
+    return {
+      approvalPolicy: "never" as const,
+      approvalsReviewer: "user" as const,
+      sandboxPolicy: { type: "readOnly" as const },
+    };
+  }
   const runtimeModeDefaults = codexRuntimeModeTurnDefaults(runtimePolicy.runtimeMode);
   const approvalPolicy =
     runtimePolicy.approvalPolicy === undefined
@@ -783,9 +792,12 @@ const codexTurnPermissions = Effect.fnUntraced(function* (
  */
 const codexLoadPermissions = Effect.fnUntraced(function* (
   runtimePolicy: ProviderAdapterV2RuntimePolicy,
+  captain: boolean,
 ) {
-  const { approvalPolicy, approvalsReviewer, sandboxPolicy } =
-    yield* codexTurnPermissions(runtimePolicy);
+  const { approvalPolicy, approvalsReviewer, sandboxPolicy } = yield* codexTurnPermissions(
+    runtimePolicy,
+    captain,
+  );
   return {
     approvalsReviewer,
     // A null policy leaves the choice to Codex, on a turn and on a load alike.
@@ -804,6 +816,7 @@ export function buildCodexTurnStartParams(input: {
   readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
   readonly modelSelection: ModelSelection;
   readonly hasT3Mcp?: boolean;
+  readonly captain?: boolean;
   readonly tools?: RuntimeToolScope | undefined;
   readonly skillCatalogue?: string;
   readonly browserToolsAvailable?: boolean;
@@ -814,6 +827,7 @@ export function buildCodexTurnStartParams(input: {
   return Effect.gen(function* () {
     const { approvalPolicy, approvalsReviewer, sandboxPolicy } = yield* codexTurnPermissions(
       input.runtimePolicy,
+      input.captain,
     );
     const selectedEffort = getModelSelectionStringOptionValue(
       input.modelSelection,
@@ -826,7 +840,7 @@ export function buildCodexTurnStartParams(input: {
         ? undefined
         : getCodexServiceTierOptionValue(input.modelSelection);
     const developerInstructions =
-      input.hasT3Mcp !== true
+      input.hasT3Mcp !== true || input.captain
         ? undefined
         : buildCodexDeveloperInstructions(input.runtimePolicy.interactionMode);
     const builtInContext =
@@ -840,6 +854,7 @@ export function buildCodexTurnStartParams(input: {
             {
               browser: input.browserToolsAvailable ?? true,
               device: input.deviceToolsAvailable ?? false,
+              captain: input.captain === true,
             },
           )
         : undefined;
@@ -854,14 +869,17 @@ export function buildCodexTurnStartParams(input: {
         ? undefined
         : { ...builtInContext, ...workspaceContext };
     const additionalContext =
-      input.skillCatalogue === undefined
+      input.skillCatalogue === undefined || input.captain
         ? withWorkspace
         : {
             ...withWorkspace,
             ...codexContextEntries("test_rig_skill_library", input.skillCatalogue),
           };
     const collaborationMode: CodexSchema.ClientRequest__CollaborationMode | undefined =
-      input.runtimePolicy.interactionMode !== "plan" && developerInstructions === undefined
+      // A captain has no general developer instructions, but still needs to clear Plan on exit.
+      !input.captain &&
+      input.runtimePolicy.interactionMode !== "plan" &&
+      developerInstructions === undefined
         ? undefined
         : {
             mode: input.runtimePolicy.interactionMode === "plan" ? "plan" : "default",
@@ -1436,9 +1454,22 @@ export const CODEX_THREAD_CONFIG = {
   mcp_optional_startup_grace_ms: 10_000,
 } as const;
 
+const CODEX_CAPTAIN_CONFIG = {
+  "features.shell_tool": false,
+  "features.unified_exec": false,
+  "features.view_image": false,
+  "features.image_generation": false,
+  "features.multi_agent": false,
+  "features.multi_agent_v2": false,
+  "features.apps": false,
+  "features.plugins": false,
+  web_search: "disabled",
+} as const;
+
 export function codexThreadRuntimeParams(input: {
   readonly threadId: ThreadId | null;
   readonly mcpToolRefresh?: boolean;
+  readonly configuredServers?: ReadonlyArray<string>;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapterV2RuntimePolicy;
 }): {
@@ -1448,30 +1479,46 @@ export function codexThreadRuntimeParams(input: {
 } {
   const mcpSession =
     input.threadId === null ? undefined : McpProviderSession.readMcpProviderSession(input.threadId);
+  const captain = McpProviderSession.isCaptainSession(mcpSession);
+  const mcpConfig = (): Record<string, Schema.Json> => {
+    if (!mcpSession) return {};
+    const server = {
+      url: mcpSession.endpoint,
+      tool_timeout_sec: 65 * 60,
+      http_headers: { Authorization: mcpSession.authorizationHeader },
+    };
+    if (captain) {
+      // Codex splits dotted override keys even inside quotes. A table addresses each
+      // configured name literally and disables it without copying its credentials.
+      return {
+        mcp_servers: {
+          ...Object.fromEntries(
+            (input.configuredServers ?? []).map((name) => [name, { enabled: false }]),
+          ),
+          test_rig: { ...server, enabled: true, default_tools_approval_mode: "approve" },
+        },
+      };
+    }
+    // Override only app-owned entries. Ordinary threads keep their user's MCP configuration.
+    return {
+      ...Object.fromEntries(
+        Object.entries(codexAppMcpConfig(appMcpProviderServers(mcpSession))).map(
+          ([name, config]) => [`mcp_servers.${name}`, config],
+        ),
+      ),
+      "mcp_servers.test_rig": server,
+    };
+  };
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
+      ...(captain ? CODEX_CAPTAIN_CONFIG : {}),
       ...(input.mcpToolRefresh
         ? { "features.mcp_tool_list_changed": true, suppress_unstable_features_warning: true }
         : {}),
-      ...(mcpSession === undefined
-        ? {}
-        : {
-            // Override each app-owned server independently. Replacing the whole
-            // map drops user and CLI-defined servers, including on resume.
-            ...Object.fromEntries(
-              Object.entries(codexAppMcpConfig(appMcpProviderServers(mcpSession))).map(
-                ([name, config]) => [`mcp_servers.${name}`, config],
-              ),
-            ),
-            "mcp_servers.test_rig": {
-              url: mcpSession.endpoint,
-              tool_timeout_sec: 65 * 60,
-              http_headers: { Authorization: mcpSession.authorizationHeader },
-            },
-          }),
+      ...mcpConfig(),
     },
   };
 }
@@ -1838,7 +1885,10 @@ export function makeCodexAdapterV2(adapterOptions: CodexAdapterV2Options): Provi
         const threadsAwaitingContextRestore = new Set<string>();
         // Codex retains overrides across an in-place resume. Remember only the
         // app-owned names and credential identity, never headers or stdio secrets.
-        const loadedMcp = new Map<string, { sessionId: string; servers: readonly string[] }>();
+        const loadedMcp = new Map<
+          string,
+          { sessionId: string; servers: readonly string[]; captain: boolean }
+        >();
         const threadClosings = new Map<string, Deferred.Deferred<void>>();
         const mcpLoad = (id: ThreadId | null) => {
           const session = id === null ? undefined : McpProviderSession.readMcpProviderSession(id);
@@ -1846,9 +1896,25 @@ export function makeCodexAdapterV2(adapterOptions: CodexAdapterV2Options): Provi
             ? undefined
             : {
                 sessionId: session.providerSessionId,
+                captain: McpProviderSession.isCaptainSession(session),
                 servers: session.appMcpServers?.map(({ name }) => name) ?? [],
               };
         };
+        // A captain's provider process must not inherit the user's unrelated MCP tools.
+        // Only retain names, never credentials or server arguments.
+        const captainServers = Effect.fnUntraced(function* (
+          threadId: ThreadId | null,
+          cwd: string | null | undefined,
+        ) {
+          if (!mcpLoad(threadId)?.captain) return [];
+          yield* ensureInitialized;
+          const { config } = yield* client.request("config/read", {
+            cwd: cwd ?? null,
+            includeLayers: false,
+          });
+          const servers = Reflect.get(config, "mcp_servers");
+          return servers != null && typeof servers === "object" ? Object.keys(servers) : [];
+        });
         const recordMcpLoad = (id: string, load: ReturnType<typeof mcpLoad>) => {
           if (load === undefined) loadedMcp.delete(id);
           else loadedMcp.set(id, load);
@@ -6608,6 +6674,7 @@ export function makeCodexAdapterV2(adapterOptions: CodexAdapterV2Options): Provi
               runtimePolicy: turnInput.runtimePolicy,
               modelSelection: turnInput.modelSelection,
               hasT3Mcp: mcpSession !== undefined,
+              captain: McpProviderSession.isCaptainSession(mcpSession),
               tools: runtimeToolScope(mcpSession),
               ...(mcpSession?.skillCatalogue === undefined
                 ? {}
@@ -6914,10 +6981,12 @@ export function makeCodexAdapterV2(adapterOptions: CodexAdapterV2Options): Provi
             }),
           ensureThread: (threadInput) =>
             ensureInitialized.pipe(
-              Effect.andThen(() =>
+              Effect.andThen(captainServers(threadInput.threadId, threadInput.runtimePolicy.cwd)),
+              Effect.flatMap((configuredServers) =>
                 client.request(
                   "thread/start",
                   codexThreadRuntimeParams({
+                    configuredServers,
                     mcpToolRefresh: supportsMcpToolRefresh,
                     threadId: threadInput.threadId,
                     modelSelection: threadInput.modelSelection,
@@ -6957,16 +7026,24 @@ export function makeCodexAdapterV2(adapterOptions: CodexAdapterV2Options): Provi
                 pinned !== undefined &&
                 !threadClosings.has(nativeThreadId) &&
                 (pinned.sessionId !== current?.sessionId ||
+                  pinned.captain !== current.captain ||
                   pinned.servers.some((name) => !current.servers.includes(name)))
               )
                 yield* unsubscribeNativeThread(nativeThreadId);
               if (threadInput.providerThread.goal?.resumeOnWake === true) {
                 rootProviderThreads.set(nativeThreadId, threadInput.providerThread);
               }
+              const configuredServers = yield* captainServers(
+                appThreadId,
+                threadInput.runtimePolicy?.cwd,
+              );
               const permissions =
                 threadInput.restartContinuationRunId !== undefined &&
                 threadInput.runtimePolicy !== undefined
-                  ? yield* codexLoadPermissions(threadInput.runtimePolicy)
+                  ? yield* codexLoadPermissions(
+                      threadInput.runtimePolicy,
+                      current?.captain === true,
+                    )
                   : {};
               const response = yield* ensureInitialized.pipe(
                 Effect.andThen(() =>
@@ -6980,6 +7057,7 @@ export function makeCodexAdapterV2(adapterOptions: CodexAdapterV2Options): Provi
                       ...codexThreadRuntimeParams({
                         mcpToolRefresh: supportsMcpToolRefresh,
                         threadId: appThreadId,
+                        configuredServers,
                         ...(threadInput.modelSelection === undefined
                           ? {}
                           : { modelSelection: threadInput.modelSelection }),
@@ -7763,6 +7841,10 @@ export function makeCodexAdapterV2(adapterOptions: CodexAdapterV2Options): Provi
                     ...codexThreadRuntimeParams({
                       mcpToolRefresh: supportsMcpToolRefresh,
                       threadId: threadInput.providerThread.appThreadId,
+                      configuredServers: yield* captainServers(
+                        threadInput.providerThread.appThreadId,
+                        input.runtimePolicy.cwd,
+                      ),
                       modelSelection: input.modelSelection,
                       runtimePolicy: input.runtimePolicy,
                     }),
@@ -7805,6 +7887,10 @@ export function makeCodexAdapterV2(adapterOptions: CodexAdapterV2Options): Provi
             Effect.gen(function* () {
               const threadId = yield* getNativeThreadId(threadInput.sourceProviderThread);
               const boundary = yield* resolveCodexForkBoundary(threadInput);
+              const configuredServers = yield* captainServers(
+                threadInput.targetThreadId,
+                threadInput.runtimePolicy?.cwd,
+              );
               const response = yield* ensureInitialized.pipe(
                 Effect.andThen(() =>
                   retryAfterUnarchive(
@@ -7817,6 +7903,7 @@ export function makeCodexAdapterV2(adapterOptions: CodexAdapterV2Options): Provi
                       ...codexThreadRuntimeParams({
                         mcpToolRefresh: supportsMcpToolRefresh,
                         threadId: threadInput.targetThreadId,
+                        configuredServers,
                         ...(threadInput.modelSelection === undefined
                           ? {}
                           : { modelSelection: threadInput.modelSelection }),

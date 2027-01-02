@@ -3,6 +3,9 @@ import type { PullRequestAction, PullRequestDetail } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import { provideDispatchModeLimit } from "../../../orchestration-v2/DispatchModeLimit.ts";
+import { OrchestratorV2 } from "../../../orchestration-v2/Orchestrator.ts";
+import { newCommandId } from "../../threadAccess.ts";
 import { PullRequestSyncReactor } from "../../../orchestration-v2/PullRequestSyncReactor.ts";
 import { denied } from "./access.ts";
 import {
@@ -388,6 +391,7 @@ export const mergePull = Effect.fn("GitHubTools.merge")(function* (input: typeof
     title: detail.title,
     head,
     base: detail.baseBranch,
+    ...(input.settleThread === undefined ? {} : { settleThread: input.settleThread }),
     ...scope,
   });
   return yield* Effect.gen(function* () {
@@ -399,6 +403,44 @@ export const mergePull = Effect.fn("GitHubTools.merge")(function* (input: typeof
     )
       return yield* staleHead();
     yield* revalidate(ctx);
+    // Persist only an accepted merge. A failed local write must not invite a second merge.
+    const remember = Effect.gen(function* () {
+      const engine = yield* OrchestratorV2;
+      const layers = scope.expectedStackHeads ?? [pr];
+      yield* engine
+        .dispatch({
+          type: "thread.pull-request.merge-settlement",
+          commandId: yield* newCommandId(),
+          threadId: ctx.caller.id,
+          pullRequests: layers.map(({ number }) => ({
+            host: pr.host,
+            repository: pr.repository,
+            number,
+          })),
+          settleThread: input.settleThread ?? null,
+        })
+        .pipe(provideDispatchModeLimit(ctx.scope, ctx.caller));
+      return {};
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning(
+          "Failed to save merge settlement after GitHub accepted the request",
+          cause,
+        ).pipe(
+          Effect.as(
+            input.settleThread === undefined
+              ? {}
+              : {
+                  next:
+                    "GitHub accepted the merge request but the thread preference was not saved. Do not merge again. " +
+                    (input.settleThread
+                      ? "This thread may stay open."
+                      : "Use t3_thread_organize unsettle to keep the thread open."),
+                },
+          ),
+        ),
+      ),
+    );
     if (scope.stackNumber !== undefined) {
       yield* current.service
         .runAction({
@@ -409,9 +451,11 @@ export const mergePull = Effect.fn("GitHubTools.merge")(function* (input: typeof
           expectedStackHeads: scope.expectedStackHeads,
         })
         .pipe(Effect.mapError(() => stepFailed("merge the stack")));
+      const saved = yield* remember;
       for (const layer of scope.expectedStackHeads) yield* refresh(ctx, layer.number);
       return {
         ...pr,
+        ...saved,
         state: null,
         note: "GitHub accepted the stack merge. Read the stack to check its final state.",
       };
@@ -432,9 +476,11 @@ export const mergePull = Effect.fn("GitHubTools.merge")(function* (input: typeof
         return yield* failed(
           "GitHub returned a different pull request. Check the PR before retrying.",
         );
+      const saved = yield* remember;
       yield* refresh(ctx, pr.number);
       return {
         ...pr,
+        ...saved,
         state: changed.state === "MERGED" ? ("merged" as const) : ("open" as const),
         note: "GitHub auto-merge was authorized, including later pushes.",
       };
@@ -444,7 +490,13 @@ export const mergePull = Effect.fn("GitHubTools.merge")(function* (input: typeof
       body: { sha: head, merge_method: scope.method },
     });
     if (!result.merged) return yield* failed("GitHub did not merge the selected revision.");
+    const saved = yield* remember;
     yield* refresh(ctx, pr.number);
-    return { ...pr, state: "merged" as const, ...(result.sha ? { commitSha: result.sha } : {}) };
+    return {
+      ...pr,
+      ...saved,
+      state: "merged" as const,
+      ...(result.sha ? { commitSha: result.sha } : {}),
+    };
   }).pipe(pin);
 });

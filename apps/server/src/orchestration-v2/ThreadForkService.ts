@@ -102,9 +102,16 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
             cause: forkableSourceRunStatusError(sourceRun),
           });
         }
-        const { workflowRun: _origin, ...sourceThread } = input.sourceProjection.thread;
+        const {
+          workflowRun: _origin,
+          captain,
+          takenOver: _takenOver,
+          settleOnMerge: _settleOnMerge,
+          ...sourceThread
+        } = input.sourceProjection.thread;
         const targetThread: OrchestrationV2AppThread = {
           ...sourceThread,
+          ...(captain ? { captainEndedAt: DateTime.formatIso(input.createdAt) } : {}),
           // Grouping is decided under the dispatch locks, after checking Labs and lineage.
           group: null,
           // Keep the PR context. Only the original thread watches or reviews it.

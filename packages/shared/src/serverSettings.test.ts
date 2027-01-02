@@ -519,9 +519,15 @@ describe("serverSettings helpers", () => {
 
 describe("worktree cleanup settings", () => {
   const decode = Schema.decodeUnknownSync(ServerSettings);
-  it("keeps removing settled worktrees for users who never touched the old switch", () => {
+  it("keeps settled worktrees unless the user chose a retention rule", () => {
     const settings = migrateLegacyWorktreeCleanup(decode({}));
-    expect(settings.storageCleanup.worktreeSettledAfterDays).toBe(0);
+    expect(settings.storageCleanup.worktreeSettledAfterDays).toBeNull();
+    for (const days of [0, 5]) {
+      const saved = migrateLegacyWorktreeCleanup(
+        decode({ storageCleanup: { worktreeSettledAfterDays: days } }),
+      );
+      expect(saved.storageCleanup.worktreeSettledAfterDays).toBe(days);
+    }
     expect(settings.storageCleanup.worktreeKeepWhen).toBe("uncommitted-changes");
   });
   it("turns settled cleanup off for users who turned the old switch off", () => {

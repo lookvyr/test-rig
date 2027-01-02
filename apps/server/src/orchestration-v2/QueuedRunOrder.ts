@@ -9,15 +9,20 @@ import * as DateTime from "effect/DateTime";
 // Stored queue positions only order runs within one of these lanes; nothing keeps them comparable
 // across lanes, so each lane is ordered by itself.
 const LANES = ["completion", "notification", "message"] as const;
+type QueueLane = (typeof LANES)[number] | "pullRequest";
 
 function queueLane(
   message: Pick<OrchestrationV2ConversationMessage, "delegatedCompletion" | "notification">,
-): (typeof LANES)[number] {
+): QueueLane {
   if (message.delegatedCompletion !== undefined) return "completion";
-  return message.notification === undefined ? "message" : "notification";
+  const source = message.notification?.source;
+  if (source === undefined) return "message";
+  return source.kind === "monitor" && source.pullRequest !== undefined
+    ? "pullRequest"
+    : "notification";
 }
 
-/** A delegated completion or wake notification: delivered in request order, never moved by hand. */
+/** A delegated completion or wake notification, never moved by hand. */
 export function isAutomaticCompletionRun(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
   run: OrchestrationV2Run,
@@ -34,7 +39,7 @@ export function queuedRunsInDeliveryOrder(
   if (queued.length < 2) return queued;
 
   const queuedIds = new Set(queued.map((run) => run.userMessageId));
-  const laneByMessageId = new Map<MessageId, (typeof LANES)[number]>();
+  const laneByMessageId = new Map<MessageId, QueueLane>();
   for (const message of projection.messages) {
     if (queuedIds.has(message.id)) laneByMessageId.set(message.id, queueLane(message));
   }
@@ -66,7 +71,12 @@ export function queuedRunsInDeliveryOrder(
         next = { lane, run };
       }
     }
-    if (next === undefined) return ordered;
+    // Pull request news can pile up behind a busy turn. Drain it after all other queued work.
+    if (next === undefined) {
+      return ordered.length === queued.length
+        ? ordered
+        : ordered.concat(queued.filter((run) => laneOf(run) === "pullRequest"));
+    }
     ordered.push(next.run);
     next.lane.index += 1;
   }

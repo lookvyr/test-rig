@@ -347,11 +347,13 @@ describe("Copilot driver", () => {
         yield* Effect.addFinalizer(() => Effect.sync(() => clearMcpProviderSession(threadId)));
         const { session, turn, message, until, seen } = yield* setup;
         const inputs = [
-          { method: "session.create", mode: "full-access", subagent: false },
-          { method: "session.resume", mode: "auto", subagent: true },
-          { method: "session.resume", mode: "auto", subagent: false },
+          { method: "session.create", mode: "full-access", subagent: false, captain: false },
+          { method: "session.resume", mode: "auto", subagent: true, captain: false },
+          { method: "session.resume", mode: "full-access", subagent: false, captain: true },
+          { method: "session.resume", mode: "auto", subagent: false, captain: true },
+          { method: "session.resume", mode: "auto", subagent: false, captain: false },
         ] as const;
-        for (const [index, { method, mode, subagent }] of inputs.entries()) {
+        for (const [index, { method, mode, subagent, captain }] of inputs.entries()) {
           const ordinal = index + 1;
           setMcpProviderSession({
             threadId,
@@ -363,6 +365,7 @@ describe("Copilot driver", () => {
             browserToolsAvailable: false,
             githubEnabled: true,
             subagent,
+            capabilities: new Set(captain ? ["captain"] : []),
           });
           yield* session.startTurn({
             ...turn,
@@ -377,13 +380,16 @@ describe("Copilot driver", () => {
           const output = seen
             .flatMap((event) => (event.type === "message.updated" ? [event.message.text] : []))
             .at(-1);
-          const trusted = mode === "full-access";
+          const trusted = !captain && mode === "full-access";
           assert.deepEqual(yield* decodeFixtureResult(output), {
             method,
             workspace: trusted ? "session" : null,
             hooks: trusted,
             lsp: trusted,
-            ownsPrWait: !subagent,
+            discovery: !captain,
+            skills: !captain,
+            tools: captain ? ["mcp:*"] : null,
+            ownsPrWait: !subagent && !captain,
           });
         }
       }),

@@ -191,10 +191,12 @@ parent is idle. A Stop targeting a specific run must reject a stale run ID.
 
 ## Pull request watches
 
-New delegated tasks report PRs to their parent, which owns the watches.
-Temporarily managing an existing user thread must preserve its ability to
-start, keep and stop its own watches. Returning it must preserve those watches
-too. Settling or archiving ends watches. Restoring a conversation leaves them off.
+Direct workers of a captain own their pull request watches and report
+the outcomes to the captain. The same rule applies to conversations moved
+under it. Users can stop a worker's active watch. Only the worker can start
+one while it belongs to a captain. Other delegated tasks report PRs to their
+parent, which owns the watches. Settling or archiving a captain ends the
+team's watches. Restoring the conversation leaves them off.
 
 New watches default to `checks`. They can leave Working once checks finish
 and still wake on later news. Use `merged` when responsible for merging or

@@ -1,3 +1,4 @@
+import { selectCaptainConversation } from "@t3tools/client-runtime/state/captain";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { subscribeThreadFindQuery, takeThreadFindQuery } from "./threadFindActionBus";
 import { ChevronDownIcon, ChevronUpIcon, XIcon } from "lucide-react";
@@ -27,6 +28,7 @@ import {
 import { searchableTimelineMessageId, type MessagesTimelineRow } from "./MessagesTimeline.logic";
 
 interface ThreadFindProps {
+  skipCaptainWork?: boolean;
   request: number;
   markdownCwd: string | undefined;
   threadRef: ScopedThreadRef;
@@ -42,6 +44,7 @@ interface ThreadFindProps {
 }
 
 export function ThreadFind({
+  skipCaptainWork = false,
   request,
   markdownCwd,
   threadRef,
@@ -105,6 +108,7 @@ export function ThreadFind({
           input: {
             threadId: threadRef.threadId,
             query: settledQuery,
+            ...(skipCaptainWork ? { skipCaptainWork } : {}),
             ...(cursor === undefined ? {} : { cursor }),
           },
         });
@@ -122,7 +126,7 @@ export function ThreadFind({
     return () => {
       cancelled = true;
     };
-  }, [open, settledQuery, runSearch, threadRef]);
+  }, [open, settledQuery, runSearch, threadRef, skipCaptainWork]);
 
   useEffect(() => {
     const takeQuery = () => {
@@ -173,11 +177,15 @@ export function ThreadFind({
 
   const messages = useMemo(() => {
     if (!open) return [];
+    const projection = Option.getOrNull(state.data);
     return mergeThreadFindMessages(
       search.messages,
-      Option.getOrNull(state.data)?.visibleTurnItems ?? [],
+      selectCaptainConversation(
+        projection?.visibleTurnItems ?? [],
+        skipCaptainWork ? projection?.thread.captain : null,
+      ),
     );
-  }, [open, search.messages, state.data]);
+  }, [open, search.messages, state.data, skipCaptainWork]);
 
   useEffect(() => {
     let cancelled = false;

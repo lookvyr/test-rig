@@ -52,6 +52,8 @@ import {
 } from "./workspace/worktreeOwners.ts";
 import { withWorktreeLease } from "./workspace/worktreeLifecycle.ts";
 import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirectory.ts";
+import { makeWorktreeRecovery } from "./workspace/worktreeRecovery.ts";
+import { heldForLimitRecovery } from "./orchestration-v2/limitRecovery.ts";
 
 type Thread = OrchestrationV2ThreadShell;
 type Status = NonNullable<Thread["worktreeCleanup"]>;
@@ -153,6 +155,7 @@ export const make = Effect.gen(function* () {
   const providers = yield* ProviderSessionManagerV2;
   const terminals = yield* TerminalManager;
   const git = yield* GitVcsDriver;
+  const recovery = yield* makeWorktreeRecovery;
   const manager = yield* GitManager;
   const taskFolders = yield* TaskFolders.TaskFolders;
   const fs = yield* FileSystem.FileSystem;
@@ -217,23 +220,44 @@ export const make = Effect.gen(function* () {
   });
   const ownSettled = (thread: Thread) =>
     thread.settledOverride === "settled" || thread.archivedAt !== null;
-  /** A side chat has no settle control of its own, so it follows its parent in `threads`. */
-  const settlementOwner = (threads: ReadonlyArray<Thread>, thread: Thread) => {
-    const parentId = sideChatParentThreadId(thread.lineage);
-    if (parentId === null) return thread;
-    return threads.find((candidate) => candidate.id === parentId) ?? null;
-  };
-  const settledIn = (threads: ReadonlyArray<Thread>) => (thread: Thread) => {
-    const owner = settlementOwner(threads, thread);
-    return owner === null || ownSettled(owner);
-  };
-  /** When the thread (or a side chat's parent) settled; null while it is active. */
-  const settledAtIn = (threads: ReadonlyArray<Thread>, thread: Thread, now: number) => {
-    const owner = settlementOwner(threads, thread);
-    if (owner === null) return now;
-    if (!ownSettled(owner)) return null;
-    const at = owner.settledOverride === "settled" ? owner.settledAt : null;
-    return DateTime.toEpochMillis(at ?? owner.archivedAt ?? owner.updatedAt);
+  // An idle worker can follow its settled parent even if they use separate checkouts.
+  // Keep the identity and timestamps so a reopened or reparented worker cancels removal.
+  const settlementIn = (threads: ReadonlyArray<Thread>, now: number, settings: ServerSettings) => {
+    const byId = new Map(threads.map((thread) => [thread.id, thread]));
+    return (thread: Thread) => {
+      const sideParent = sideChatParentThreadId(thread.lineage);
+      let owner = sideParent === null ? thread : byId.get(sideParent);
+      if (owner === undefined) return { id: sideParent, at: now, updatedAt: now };
+      const seen = new Set<Thread["id"]>();
+      while (!ownSettled(owner)) {
+        const parentId = owner.lineage.parentThreadId;
+        if (
+          owner.lineage.relationshipToParent !== "subagent" ||
+          parentId == null ||
+          owner.settledOverride === "active" ||
+          owner.pinnedAt != null ||
+          seen.has(owner.id)
+        )
+          return null;
+        seen.add(owner.id);
+        const parent = byId.get(parentId);
+        if (
+          parent === undefined ||
+          parent.lineage.rootThreadId !== thread.lineage.rootThreadId ||
+          worktreeHasActiveThread(parent, now) ||
+          heldForLimitRecovery(parent, settings, now) ||
+          (parent.snoozedUntil != null && DateTime.toEpochMillis(parent.snoozedUntil) > now)
+        )
+          return null;
+        owner = parent;
+      }
+      const at = owner.settledOverride === "settled" ? owner.settledAt : null;
+      return {
+        id: owner.id,
+        at: DateTime.toEpochMillis(at ?? owner.archivedAt ?? owner.updatedAt),
+        updatedAt: DateTime.toEpochMillis(owner.updatedAt),
+      };
+    };
   };
 
   // Use git status directly: keep-when decides whether untracked and ignored files count.
@@ -473,14 +497,13 @@ export const make = Effect.gen(function* () {
       return keep("repository or branch changed");
     const branch = localBranch;
 
-    const settled = settledIn(initialSnapshot.threads);
+    const settlement = settlementIn(initialSnapshot.threads, now, context.settings);
+    const originalOwners = new Map(initial.map((thread) => [thread.id, settlement(thread)]));
+    const settled = (thread: Thread) => originalOwners.get(thread.id) != null;
     const allSettled = initial.every(settled);
     const activityAt = Math.max(...initial.map(storageCleanupActivityAt));
     const settledSince = allSettled
-      ? Math.max(
-          activityAt,
-          ...initial.map((thread) => settledAtIn(initialSnapshot.threads, thread, now) ?? now),
-        )
+      ? Math.max(activityAt, ...initial.map((thread) => originalOwners.get(thread.id)?.at ?? now))
       : null;
     const settledDue =
       rules.worktreeSettledAfterDays !== null &&
@@ -552,7 +575,18 @@ export const make = Effect.gen(function* () {
       const snapshot = yield* readSnapshot;
       const owners = yield* findCheckoutOwners(paths, guarded, snapshot.threads, snapshot.projects);
       if (owners.projectUsesPath || owners.threads.length !== initial.length) return false;
-      const isSettled = settledIn(snapshot.threads);
+      const latestSettlement = settlementIn(snapshot.threads, now, context.settings);
+      const sameSettlement = (thread: Thread) => {
+        const initialOwner = originalOwners.get(thread.id);
+        const latest = latestSettlement(thread);
+        return (
+          initialOwner != null &&
+          latest !== null &&
+          latest.id === initialOwner.id &&
+          latest.at === initialOwner.at &&
+          (latest.id === thread.id || latest.updatedAt === initialOwner.updatedAt)
+        );
+      };
       const ready = owners.threads.every(
         (thread) =>
           initial.some(
@@ -562,8 +596,9 @@ export const make = Effect.gen(function* () {
               original.worktreePath === thread.worktreePath &&
               storageCleanupActivityAt(original) === storageCleanupActivityAt(thread),
           ) &&
-          (trigger !== "settled" || isSettled(thread)) &&
+          (trigger !== "settled" || sameSettlement(thread)) &&
           !worktreeHasActiveThread(thread, now) &&
+          !heldForLimitRecovery(thread, context.settings, now) &&
           thread.pinnedAt == null &&
           (thread.snoozedUntil == null || DateTime.toEpochMillis(thread.snoozedUntil) <= now) &&
           branchMatches(thread),
@@ -638,8 +673,14 @@ export const make = Effect.gen(function* () {
       yield* terminals.closeIdle({ threadId: terminal.threadId, terminalId: terminal.terminalId });
     }
     // Settlement, preferences and files may change while provider shutdown is in progress.
-    const latestRules = resolveWorktreeCleanup(yield* settingsService.getSettings, project.id);
-    if (!sameWorktreeRules(latestRules, rules)) return keep("settings changed since check");
+    const latestSettings = yield* settingsService.getSettings;
+    const latestRules = resolveWorktreeCleanup(latestSettings, project.id);
+    if (
+      !sameWorktreeRules(latestRules, rules) ||
+      latestSettings.autoResumeLimitedThreads !== context.settings.autoResumeLimitedThreads ||
+      latestSettings.snoozeLimitedThreads !== context.settings.snoozeLimitedThreads
+    )
+      return keep("settings changed since check");
     if (
       (yield* workspaceEffectsPending) ||
       (yield* checkoutSessions).length > 0 ||
@@ -696,6 +737,7 @@ export const make = Effect.gen(function* () {
       return keep(finalChanges);
     }
     if (!(yield* eligible)) return keep(sharedCheckoutMessage);
+    yield* recovery.save(checkout, branch);
     yield* git.removeWorktree({
       cwd: project.workspaceRoot,
       path: checkout,
@@ -737,7 +779,12 @@ export const make = Effect.gen(function* () {
       yield* withWorktreeLease(checkout, clean(checkout, group, full)).pipe(
         Effect.catch((error) =>
           Effect.gen(function* () {
-            for (const thread of group.filter(settledIn(snapshot.threads)))
+            const settlement = settlementIn(
+              snapshot.threads,
+              DateTime.toEpochMillis(yield* DateTime.now),
+              full.settings,
+            );
+            for (const thread of group.filter((thread) => settlement(thread) !== null))
               full.statuses.set(thread.id, {
                 state: "retained",
                 reason: "Worktree cleanup could not finish. It will retry automatically.",

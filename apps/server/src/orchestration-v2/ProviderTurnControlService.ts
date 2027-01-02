@@ -9,6 +9,13 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import {
+  markMovesTold,
+  makeReadCaptainInstructions,
+  readUntoldMoves,
+  withCaptainNote,
+  withUntoldMoves,
+} from "./captain.ts";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -81,6 +88,7 @@ export const layer: Layer.Layer<
   ProviderTurnControlServiceV2,
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const readCaptainInstructions = yield* makeReadCaptainInstructions;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const events = yield* EventSink.EventSinkV2;
 
@@ -323,6 +331,20 @@ export const layer: Layer.Layer<
               cause: "The persisted steering message or target run is missing.",
             });
           }
+          const steerText = projectComposerContextForProvider({
+            text: message.text,
+            records: message.context?.records ?? [],
+          });
+          const { captain } = yield* projections.getThread(input.threadId);
+          const untoldMoves =
+            captain == null ? [] : yield* readUntoldMoves(projections, input.threadId, message.id);
+          const captainText =
+            captain == null
+              ? steerText
+              : withUntoldMoves(
+                  withCaptainNote(steerText, message, yield* readCaptainInstructions()),
+                  untoldMoves,
+                );
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
@@ -331,10 +353,7 @@ export const layer: Layer.Layer<
               providerTurnId: loaded.providerTurn.id,
               message: {
                 messageId: message.id,
-                text: projectComposerContextForProvider({
-                  text: message.text,
-                  records: message.context?.records ?? [],
-                }),
+                text: captainText,
                 attachments: message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,
@@ -363,6 +382,21 @@ export const layer: Layer.Layer<
                 }),
               ),
             );
+          if (untoldMoves.length > 0) {
+            yield* markMovesTold(projections, message, untoldMoves).pipe(
+              Effect.flatMap((updates) =>
+                updates.length === 0
+                  ? Effect.void
+                  : Effect.asVoid(events.write({ events: updates })),
+              ),
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Could not record what a captain was told", {
+                  threadId: input.threadId,
+                  cause,
+                }),
+              ),
+            );
+          }
         }).pipe(
           Effect.mapError((cause) =>
             isProviderTurnControlError(cause)

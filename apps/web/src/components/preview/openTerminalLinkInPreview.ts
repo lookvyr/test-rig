@@ -7,7 +7,7 @@ import * as Schema from "effect/Schema";
 import type { OpenPreviewMutation } from "~/browser/openFileInPreview";
 import { applyPreviewServerSnapshot } from "~/previewStateStore";
 import { isPreviewAvailableFor } from "~/browser/previewRuntime";
-import { useRightPanelStore } from "~/rightPanelStore";
+import { rightPanelHostRef, useRightPanelStore } from "~/rightPanelStore";
 
 const terminalLinkErrorContext = {
   environmentId: Schema.String,
@@ -59,10 +59,11 @@ interface OpenTerminalLinkInPreviewInput<E> {
 export async function openTerminalLinkInPreview<E>(
   input: OpenTerminalLinkInPreviewInput<E>,
 ): Promise<void> {
+  const threadRef = rightPanelHostRef(input.threadRef);
   const supportsPreview =
     isPreviewableUrl(input.url) &&
-    isPreviewAvailableFor(input.threadRef.environmentId) &&
-    input.threadRef.threadId.length > 0;
+    isPreviewAvailableFor(threadRef.environmentId) &&
+    threadRef.threadId.length > 0;
 
   if (!supportsPreview) {
     input.fallbackToBrowser();
@@ -70,8 +71,8 @@ export async function openTerminalLinkInPreview<E>(
   }
 
   const errorContext = {
-    environmentId: input.threadRef.environmentId,
-    threadId: input.threadRef.threadId,
+    environmentId: threadRef.environmentId,
+    threadId: threadRef.threadId,
     targetOrigin: new URL(input.url).origin,
   };
 
@@ -97,10 +98,10 @@ export async function openTerminalLinkInPreview<E>(
 
   if (choice === "open-in-preview") {
     const result = await input.openPreview({
-      environmentId: input.threadRef.environmentId,
+      environmentId: threadRef.environmentId,
       input: {
-        threadId: input.threadRef.threadId,
-        runtime: previewRuntimeFor(input.threadRef.environmentId),
+        threadId: threadRef.threadId,
+        runtime: previewRuntimeFor(threadRef.environmentId),
         url: input.url,
       },
     });
@@ -117,8 +118,8 @@ export async function openTerminalLinkInPreview<E>(
       input.fallbackToBrowser();
       return;
     }
-    applyPreviewServerSnapshot(input.threadRef, result.value);
-    useRightPanelStore.getState().openBrowser(input.threadRef, result.value.tabId);
+    applyPreviewServerSnapshot(threadRef, result.value);
+    useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId);
     return;
   }
 

@@ -67,6 +67,12 @@ terminal 5.
 
 The main durable unit of conversation and workspace history. In [the orchestration contracts][1], a thread holds messages, activities, checkpoints, and session-related state. See [projector.ts][4].
 
+#### Captain
+
+An optional coordinating role on an ordinary thread. A captain can start workers or
+manage existing conversations. A moved thread saves its previous lineage in
+`takenOver` until it returns. See [Captains](../user/captains.md).
+
 #### Side chat
 
 A fork marked with `lineage.sideChat`, shown only in its parent's right panel and thread details.

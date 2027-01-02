@@ -230,9 +230,11 @@ function PullRequestRow({
 
 export function ThreadPullRequestsPanel({
   threadRef,
+  inspectSelected,
   onClose,
 }: {
   threadRef: ScopedThreadRef;
+  inspectSelected?: boolean;
   onClose: () => void;
 }) {
   const thread = useThreadShell(threadRef);
@@ -250,7 +252,7 @@ export function ThreadPullRequestsPanel({
   const threadKey = scopedThreadKey(threadRef);
   const selectedUrl = usePullRequestReviewStore((state) => state.selectedByThread[threadKey]);
   const select = usePullRequestReviewStore((state) => state.select);
-  const [showList, setShowList] = useState(true);
+  const [showList, setShowList] = useState(!inspectSelected);
   const [unlinkedLayer, setUnlinkedLayer] = useState<{
     from: string;
     url: string;

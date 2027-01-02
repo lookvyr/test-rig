@@ -59,8 +59,9 @@ Open **Settings → Projects** and choose a project to manage it in one place:
   own list uses the environment's default actions; the reset control returns it
   to them. If the checkout's `t3.json` cannot be parsed, a warning explains that
   its scripts and settings are ignored.
-- **Danger zone** removes the project entries and their threads. Files on disk
-  are not touched.
+- **Danger zone** removes the project entries and their threads. Deleting a
+  project that contains a [captain](./captains.md) also deletes its attached
+  team across projects. Files on disk are not touched.
 
 Existing per-project actions, models, and workspace choices carry over
 unchanged.

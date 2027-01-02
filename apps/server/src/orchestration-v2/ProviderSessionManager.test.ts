@@ -1855,6 +1855,23 @@ it.effect("rechecks the delegated role on reattach and revokes the former creden
       yield* open;
       failedRead.mockRestore();
       assert.isTrue(McpProviderSession.readMcpProviderSession(threadId)?.subagent);
+      yield* manager.detach({ providerSessionId, threadId });
+      // Moving this worker under a captain makes it responsible for its own PR watches.
+      const read = store.getThread;
+      const captainRead = vi.spyOn(store, "getThread").mockImplementation((id) =>
+        id === parentThreadId
+          ? Effect.succeed({
+              ...parent.payload,
+              captain: { promotedAt: DateTime.formatIso(now) },
+            })
+          : read(id),
+      );
+      yield* open;
+      captainRead.mockRestore();
+      const worker = McpProviderSession.readMcpProviderSession(threadId)!;
+      assert.isFalse(worker.subagent);
+      assert.isFalse((yield* resolve(worker))?.subagent);
+      assert.isUndefined(yield* resolve(after));
       yield* manager.close(providerSessionId);
     }).pipe(
       Effect.provide(
@@ -4663,6 +4680,14 @@ function runIdleThreadUnloadScenario(
       const parentRunId = idAllocator.derive.run({ threadId: threadB, ordinal: 1 });
       const parentNodeId = idAllocator.derive.rootNode({ runId: parentRunId });
       const taskId = idAllocator.derive.delegatedTaskNode({ commandId: CommandId.make(name) });
+      const providerThreadOf = (threadId: ThreadId) =>
+        makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+          nativeThreadId: `native-${threadId}`,
+        });
       const childResultEvent = (delivery: "pending" | "delivered") =>
         Effect.gen(function* () {
           return {
@@ -4681,7 +4706,7 @@ function runIdleThreadUnloadScenario(
               createdBy: "agent",
               driver: CODEX_DRIVER,
               providerInstanceId: modelSelection.instanceId,
-              providerThreadId: null,
+              providerThreadId: providerThreadOf(threadA).id,
               childThreadId: threadA,
               nativeTaskRef: null,
               prompt: "Delegated work",
@@ -4712,6 +4737,14 @@ function runIdleThreadUnloadScenario(
                 forkedFrom: { type: "node", nodeId: taskId },
               },
             },
+            {
+              id: yield* idAllocator.allocate.event({ threadId: threadA }),
+              type: "provider-thread.updated",
+              threadId: threadA,
+              driver: CODEX_DRIVER,
+              occurredAt: now,
+              payload: providerThreadOf(threadA),
+            },
             yield* childResultEvent("pending"),
           ],
         });
@@ -4725,14 +4758,6 @@ function runIdleThreadUnloadScenario(
         runtimePolicy,
       });
       yield* manager.open({ threadId: threadB, providerSessionId, modelSelection, runtimePolicy });
-      const providerThreadOf = (threadId: ThreadId) =>
-        makeProviderThread({
-          idAllocator,
-          threadId,
-          providerSessionId,
-          now,
-          nativeThreadId: `native-${threadId}`,
-        });
       const resume = (threadId: ThreadId) =>
         runtime
           .resumeThread({
@@ -4915,6 +4940,23 @@ it.effect.each([true, false])(
         }),
       { delegatedChild: true },
     ),
+);
+
+it.effect("detaching a settled parent keeps its independently attached worker subscribed", () =>
+  runIdleThreadUnloadScenario(
+    "detach-with-worker",
+    ({ state, manager, providerSessionId, threadA, threadB, startTurn, endTurn }) =>
+      Effect.gen(function* () {
+        yield* endTurn(threadB, 1);
+        yield* startTurn(threadA, 1);
+        yield* manager.detach({ providerSessionId, threadId: threadB });
+        assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, []);
+        yield* endTurn(threadA, 1);
+        yield* manager.detach({ providerSessionId, threadId: threadA });
+        assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, [`native-${threadA}`]);
+      }),
+    { delegatedChild: true },
+  ),
 );
 
 it.effect("ProviderSessionManagerV2 waits for an in-flight child archive before idle release", () =>

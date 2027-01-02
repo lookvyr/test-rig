@@ -17,6 +17,7 @@ const ALL_MCP_CAPABILITIES = [
   "device",
   "pull-requests",
   "background-wait",
+  "captain",
 ] as const;
 export type McpCapability = (typeof ALL_MCP_CAPABILITIES)[number];
 
@@ -64,6 +65,13 @@ export const hiddenFromSubagents = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return !!scope && scope.subagent !== true;
+};
+
+/** `McpSchema.EnabledWhen` for the one way a captain speaks to the user. */
+export const captainsOnly = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.capabilities.has("captain") === true;
 };
 
 export const previewEnabled = (): boolean => {

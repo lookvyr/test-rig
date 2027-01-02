@@ -375,6 +375,11 @@ export class GitVcsDriver extends Context.Service<
       input: VcsCreateWorktreeInput,
       options?: CreateWorktreeOptions,
     ) => Effect.Effect<VcsCreateWorktreeResult, GitCommandError>;
+    /** Resume initialization when the server stopped during worktree creation. */
+    readonly initializeWorktreeSubmodules: (
+      path: string,
+      options?: CreateWorktreeOptions,
+    ) => Effect.Effect<void>;
     /** Deletes the macOS worktree checkout cache in the background. */
     readonly clearWorktreeCheckoutCache: Effect.Effect<void>;
     readonly fetchPullRequestBranch: (

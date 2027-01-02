@@ -61,6 +61,7 @@ import {
   PaletteIcon,
   PanelRightIcon,
   SettingsIcon,
+  ShipWheelIcon,
   SquarePenIcon,
   TextSearchIcon,
 } from "lucide-react";
@@ -91,6 +92,7 @@ import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
 import { sourceControlEnvironment } from "../state/sourceControl";
 import { useAtomCommand } from "../state/use-atom-command";
+import { readEnvironmentCaptainsEnabled } from "../state/entities";
 import { threadEnvironment } from "../state/threads";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
@@ -1582,6 +1584,27 @@ function OpenCommandPaletteDialog(props: {
             defaultProjectRef,
             handleNewThread,
           });
+        },
+      });
+    }
+
+    if (
+      activeProjectTitle &&
+      contextualProjectRef !== null &&
+      readEnvironmentCaptainsEnabled(contextualProjectRef.environmentId)
+    ) {
+      actionItems.push({
+        kind: "action",
+        value: "action:new-captain",
+        searchTerms: ["new captain", "orchestrate", "delegate", "agents", "threads"],
+        title: (
+          <>
+            New captain in <span className="font-semibold">{activeProjectTitle}</span>
+          </>
+        ),
+        icon: <ShipWheelIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          await handleNewThread(contextualProjectRef, { captain: true });
         },
       });
     }

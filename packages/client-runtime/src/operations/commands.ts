@@ -159,8 +159,19 @@ export interface SetThreadInteractionModeInput extends ThreadCommandInput {
   readonly interactionMode: ProviderInteractionMode;
 }
 
+export interface SetThreadCaptainInput extends ThreadCommandInput {
+  readonly captain: boolean;
+}
+
+export interface AssignThreadCaptainInput extends ThreadCommandInput {
+  /** The captain to move it to, or the one to take it back from. */
+  readonly move: { readonly to: ThreadId } | { readonly from: ThreadId };
+}
+
 interface StartThreadBootstrap {
   readonly createThread?: {
+    /** Starts the new thread as a captain. */
+    readonly captain?: boolean;
     readonly initialGroupId?: string;
     readonly projectId: ProjectId;
     readonly title: string;
@@ -490,6 +501,30 @@ export const settleThread = Effect.fn("EnvironmentCommands.settleThread")(functi
 export type SetThreadGroupInput = Omit<SetThreadGroupCommand, "type" | "commandId"> &
   CommandMetadata;
 
+export const setThreadCaptain = Effect.fn("EnvironmentCommands.setThreadCaptain")(function* (
+  input: SetThreadCaptainInput,
+) {
+  return yield* dispatch({
+    type: "thread.captain.set",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    captain: input.captain,
+  });
+});
+
+export const assignThreadCaptain = Effect.fn("EnvironmentCommands.assignThreadCaptain")(function* (
+  input: AssignThreadCaptainInput,
+) {
+  return yield* dispatch({
+    type: "thread.captain.assign",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    ...("to" in input.move
+      ? { captainThreadId: input.move.to }
+      : { captainThreadId: null, expectedCaptainThreadId: input.move.from }),
+  });
+});
+
 export const setThreadGroup = Effect.fn("EnvironmentCommands.setThreadGroup")(function* (
   input: SetThreadGroupInput,
 ) {
@@ -765,6 +800,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       ...(input.bootstrap?.runSetupScript === undefined
         ? {}
         : { runSetupScript: input.bootstrap.runSetupScript }),
+      ...(bootstrap?.captain === true ? { captain: true } : {}),
       initialMessage: {
         messageId: input.message.messageId,
         text: input.message.text,

@@ -6,6 +6,9 @@ results and pin it.” Search checks titles, branches, pull requests and project
 along with messages. It starts in the current project. Name the other project to
 search there. Pinning puts the thread above existing pins and keeps their order.
 
+For ongoing coordination, [make a thread a captain](./captains.md). The
+captain can manage several workers and bring their decisions back to you.
+
 ## Reading progress
 
 An agent can read messages or inspect activity, including commands, output, file

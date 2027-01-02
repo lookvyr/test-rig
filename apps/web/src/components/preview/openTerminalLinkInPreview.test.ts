@@ -15,6 +15,7 @@ vi.mock("~/previewStateStore", () => ({
 }));
 
 vi.mock("~/rightPanelStore", () => ({
+  rightPanelHostRef: (ref: ScopedThreadRef) => ref,
   useRightPanelStore: {
     getState: () => ({ openBrowser: vi.fn() }),
   },

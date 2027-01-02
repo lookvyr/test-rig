@@ -311,7 +311,7 @@ export function ThreadDetailsPanel(props: {
                 <ThreadDetailsContext usage={props.contextWindow} />
               ) : null}
               {/* Shown only when no section above has content, so an emptied card can be refilled. */}
-              <div className="p-2 group-has-[>section>:last-child:not(:empty)]/details-items:hidden">
+              <div className="p-2 group-has-[>section>:last-child:not(.hidden):not(:empty)]/details-items:hidden">
                 <ThreadDetailsControl
                   variant="ghost"
                   onClick={(event) => {

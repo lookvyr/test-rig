@@ -40,6 +40,7 @@ export const make = Effect.gen(function* () {
       thread === null ||
       thread.deletedAt !== null ||
       thread.archivedAt !== null ||
+      thread.captain != null ||
       thread.settledOverride !== "settled" ||
       thread.settledAt === null ||
       DateTime.formatIso(thread.settledAt) !== job.settledAt ||

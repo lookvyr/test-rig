@@ -76,6 +76,28 @@ function providerInstructions(overrides: Partial<McpProviderSessionConfig> = {})
 }
 
 describe("Test Rig provider context", () => {
+  it("preserves a Copilot captain's workspace and file links without advertising ordinary tools", () => {
+    const prompt = copilotSystemMessage(
+      session("githubCopilot", CopilotProviderCapabilities, {
+        capabilities: new Set(["captain"]),
+        skillCatalogue: "Run code directly.",
+      }),
+      {
+        cwd: "/workspace",
+        workspace: {
+          folders: [{ name: "infra", path: "/infra", isGitRepository: true }],
+          extraRoots: ["/infra"],
+        },
+      },
+    );
+    expect(prompt).toContain("through the GitHub Copilot CLI harness");
+    expect(prompt).toContain("absolute path");
+    expect(prompt).toContain("- infra (Git repository): /infra");
+    expect(prompt).not.toMatch(
+      /delegate_task|pull_request_linking|Run code directly|preview_status/,
+    );
+  });
+
   it("measures built-in instructions independently of the advertised MCP schema", () => {
     const { claude, codex, copilot } = providerInstructions();
     expect({

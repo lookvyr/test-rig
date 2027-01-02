@@ -1,13 +1,64 @@
 import type {
+  OrchestrationV2AppThread,
   OrchestrationV2Command,
   OrchestrationV2DomainEvent,
+  ThreadId,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
-import type * as DateTime from "effect/DateTime";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import type { IdAllocatorV2, IdAllocatorV2Error } from "./IdAllocator.ts";
+
+/** A thread once no captain runs it: back where it was, else on its own. */
+export const withoutCaptain = (
+  { takenOver, ...thread }: OrchestrationV2AppThread,
+  now: DateTime.Utc,
+): OrchestrationV2AppThread => {
+  // What settled while the captain had it would come back out of the user's sight.
+  const settledSince =
+    thread.settledOverride === "settled" &&
+    (takenOver == null ||
+      thread.settledAt === null ||
+      DateTime.toEpochMillis(thread.settledAt) >= Date.parse(takenOver.at));
+  return {
+    ...thread,
+    takenOver: null,
+    lineage: takenOver?.lineage ?? {
+      parentThreadId: null,
+      relationshipToParent: null,
+      rootThreadId: thread.id,
+    },
+    ...(settledSince
+      ? { settledOverride: "active" as const, settledAt: null, unsettledAt: now }
+      : {}),
+  };
+};
+
+/**
+ * When demoting a captain, threads moved in by the user go back to
+ * their original tree, along with their children. Parents precede children.
+ */
+export function returnedCaptainThreads(
+  family: ReadonlyArray<OrchestrationV2AppThread>,
+  now: DateTime.Utc,
+): ReadonlyArray<OrchestrationV2AppThread> {
+  const roots = new Map<ThreadId, ThreadId>();
+  const restored: Array<OrchestrationV2AppThread> = [];
+  for (const thread of family) {
+    const parent = thread.lineage.parentThreadId;
+    const rootThreadId = parent === null ? undefined : roots.get(parent);
+    if (thread.takenOver == null && rootThreadId === undefined) continue;
+    const returned =
+      rootThreadId === undefined
+        ? withoutCaptain(thread, now)
+        : { ...thread, lineage: { ...thread.lineage, rootThreadId } };
+    roots.set(thread.id, returned.lineage.rootThreadId);
+    restored.push({ ...returned, updatedAt: now });
+  }
+  return restored;
+}
 
 export interface ThreadDeletionPlan {
   readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
@@ -214,6 +265,12 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
       },
     });
   }
+  effects.push({
+    id: `effect:${command.commandId}:${command.threadId}:scheduled-tasks.cleanup`,
+    commandId: command.commandId,
+    threadId: command.threadId,
+    request: { type: "scheduled-tasks.cleanup" },
+  });
   effects.push({
     id: `effect:${command.commandId}:${command.threadId}:terminal.cleanup`,
     commandId: command.commandId,

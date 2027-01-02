@@ -45,7 +45,8 @@ it.effect("publishes only the reviewed object and asks separately before opening
       labels: ["test"],
     });
     expect(output).toMatchObject({ number: 9, created: true, headBranch: "feature" });
-    expect(output.next).toContain("Test Rig linked");
+    expect(output.next).toContain("Already linked");
+    expect(output.next).toContain("settleThread:false");
     expect(h.approvals).toHaveLength(2);
     expect(h.approvals[0]).toContain("Publish");
     expect(h.approvals[1]).toContain("A useful change");
@@ -213,7 +214,15 @@ it.effect("uses GitHub's atomic expected SHA for one-time merges and refuses lat
       number: 7,
       expectedHeadSha: head,
       method: "squash",
+      settleThread: false,
     });
+    expect(h.commands).toContainEqual(
+      expect.objectContaining({
+        type: "thread.pull-request.merge-settlement",
+        pullRequests: [{ host: "github.com", repository: "acme/demo", number: 7 }],
+        settleThread: false,
+      }),
+    );
     expect(result).toMatchObject({ state: "merged", commitSha: "b".repeat(40) });
     expect(h.requests).toMatchObject([
       {
@@ -231,6 +240,7 @@ it.effect("uses GitHub's atomic expected SHA for one-time merges and refuses lat
     });
     yield* stale.call("pull_request_merge", { number: 7, expectedHeadSha: head }).pipe(Effect.flip);
     expect(stale.requests).toEqual([]);
+    expect(stale.commands).toEqual([]);
   }),
 );
 
@@ -272,7 +282,19 @@ it.effect(
         .pipe(Effect.flip);
       expect(h.approvals[0]).toContain("b".repeat(40));
       expect(actions).toEqual([]);
-      yield* h.call("pull_request_merge", { number: 7, expectedHeadSha: head, stack: true });
+      yield* h.call("pull_request_merge", {
+        number: 7,
+        expectedHeadSha: head,
+        stack: true,
+        settleThread: true,
+      });
+      expect(h.commands).toMatchObject([
+        {
+          type: "thread.pull-request.merge-settlement",
+          settleThread: true,
+          pullRequests: [{ number: 4 }, { number: 7 }],
+        },
+      ]);
       expect(actions).toMatchObject([
         {
           stackNumber: 1,
@@ -293,7 +315,19 @@ it.effect("requests separate ongoing auto-merge consent including future pushes"
         data: { enablePullRequestAutoMerge: { pullRequest: { number: 7, state: "OPEN" } } },
       }),
     });
-    yield* h.call("pull_request_merge", { number: 7, expectedHeadSha: head, auto: true });
+    yield* h.call("pull_request_merge", {
+      number: 7,
+      expectedHeadSha: head,
+      auto: true,
+      settleThread: false,
+    });
+    expect(h.commands).toMatchObject([
+      {
+        type: "thread.pull-request.merge-settlement",
+        settleThread: false,
+        pullRequests: [{ number: 7 }],
+      },
+    ]);
     expect(h.approvals[0]).toContain("future pushes");
     expect(h.queries).toMatchObject([
       {

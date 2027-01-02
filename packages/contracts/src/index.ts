@@ -178,6 +178,7 @@ export {
   OrchestratorMcpDeleteScheduledTaskResult,
   OrchestratorMcpFailure,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+  orchestratorMcpQueueSendNext,
   clampedPositiveInt,
 } from "./orchestratorMcp.ts";
 

@@ -175,14 +175,7 @@ const watchKey = ({ thread, watch }: WatchTarget) =>
  * Why a watch ended. `stopped` is anything outside this reactor: the agent unwatched, the user
  * pressed Stop, or the thread was archived or deleted between passes.
  */
-type WatchEndReason =
-  | "merged"
-  | "closed"
-  | "unreadable"
-  | "comment-limit"
-  | "settled"
-  | "subagent"
-  | "stopped";
+type WatchEndReason = "merged" | "closed" | "unreadable" | "comment-limit" | "settled" | "stopped";
 
 /**
  * What one watch did while this server ran, logged once when it ends so we can see how long
@@ -997,9 +990,7 @@ export const make = Effect.gen(function* () {
             const reason =
               target.thread.settledOverride === "settled" || target.thread.settledAt !== null
                 ? "settled"
-                : target.thread.lineage.relationshipToParent === "subagent"
-                  ? "subagent"
-                  : undefined;
+                : undefined;
             if (reason !== undefined) {
               ending.push([target, reason]);
               continue;

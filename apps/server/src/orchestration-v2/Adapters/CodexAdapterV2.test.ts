@@ -513,6 +513,47 @@ describe("CodexAdapterV2 runtime policy", () => {
     }),
   );
 
+  it.effect.each(["plan", "default"] as const)(
+    "a read-only captain gets runtime and workspace context alone in %s mode",
+    (interactionMode) =>
+      Effect.gen(function* () {
+        const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId: "captain",
+          codexInput: [{ type: "text", text: "Check the build" }],
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode,
+            cwd: "/workspace",
+            workspace: {
+              folders: [{ name: "infra", path: "/infra", isGitRepository: true }],
+              extraRoots: ["/infra"],
+            },
+          },
+          tools: { githubEnabled: true, browser: true },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          hasT3Mcp: true,
+          skillCatalogue: "Run code directly.",
+          captain: true,
+        });
+        assert.deepEqual(params.sandboxPolicy, { type: "readOnly" });
+        assert.equal(params.approvalPolicy, "never");
+        assert.deepEqual(Object.keys(params.additionalContext ?? {}).sort(), [
+          "test_rig_runtime",
+          "test_rig_workspace",
+        ]);
+        const runtime = params.additionalContext?.test_rig_runtime?.value ?? "";
+        assert.include(runtime, "through the Codex harness");
+        assert.include(runtime, "absolute path");
+        assert.notInclude(runtime, "pull_request_linking");
+        assert.include(
+          params.additionalContext?.test_rig_workspace?.value ?? "",
+          "- infra (Git repository): /infra",
+        );
+        assert.equal(params.collaborationMode?.mode, interactionMode);
+        assert.isUndefined(params.collaborationMode?.settings.developer_instructions);
+      }),
+  );
+
   it.effect("adds default-mode developer instructions when the T3 MCP server is attached", () =>
     Effect.gen(function* () {
       const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
@@ -556,7 +597,9 @@ describe("CodexAdapterV2 runtime policy", () => {
         const context = Object.values(params.additionalContext ?? {})
           .map((entry) => entry.value)
           .join("\n");
-        assert.equal(context.includes("PR <full URL>"), subagent);
+        assert.include(context, "PR <full URL>");
+        assert.equal(context.includes("Never watch a PR"), subagent);
+        assert.equal(context.includes("A child watches only if the tool is available"), !subagent);
         assert.equal(context.includes("watch_pull_request"), !subagent);
         assert.notInclude(context, "preview_status");
         assert.notInclude(context, "t3_background_wait");

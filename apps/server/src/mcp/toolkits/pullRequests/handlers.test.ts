@@ -164,6 +164,7 @@ const passingDetail = {
 };
 
 interface HarnessOptions {
+  readonly captainId?: ThreadId;
   readonly detail?: PullRequestService["Service"]["detail"];
   readonly target?: PullRequestTestThread;
   readonly summary?: PullRequestService["Service"]["summary"];
@@ -193,8 +194,9 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       if (options.callerRead && id === THREAD_ID)
         yield* Deferred.succeed(options.callerRead, undefined);
       const source = id === THREAD_ID ? thread : (options.target ?? thread);
+      const captain = id === options.captainId ? { promotedAt: "2026-08-01T00:00:00.000Z" } : null;
       return source
-        ? { ...v2PullRequestThread(source), id, activeRunId, providerInstanceId }
+        ? { ...v2PullRequestThread(source), captain, id, activeRunId, providerInstanceId }
         : null;
     });
   const dispatch: Orchestrator.OrchestratorV2Shape["dispatch"] = (command) =>
@@ -967,7 +969,7 @@ describe("pull request toolkit handlers", () => {
         number: 5,
       });
       expect(linked).toMatchObject({
-        next: expect.stringContaining("unsettle"),
+        next: expect.stringContaining("settleThread:false"),
         host: "github.com",
         repository: "t3tools/t3code",
         number: 5,
@@ -1090,6 +1092,31 @@ it.effect("starts a watch from a stale closed snapshot so the host can confirm r
       type: "thread.pull-request.watch",
       watching: true,
     });
+  }),
+);
+
+it.effect("a direct worker of a captain can start and stop its own PR watches", () =>
+  Effect.gen(function* () {
+    const parent = ThreadId.make("captain");
+    const fixture = yield* makeHarness({
+      captainId: parent,
+      thread: {
+        ...makeThread([makeLink(7, { headBranch: "feature" })]),
+        lineage: { rootThreadId: parent, parentThreadId: parent, relationshipToParent: "subagent" },
+      },
+    });
+    const pr = { repository: "t3tools/t3code", number: 7 };
+    yield* fixture.call("watch_pull_request", pr);
+    yield* fixture.call("unwatch_pull_request", pr);
+    const watches = (yield* Ref.get(fixture.commands)).filter(
+      (command) => command.type === "thread.pull-request.watch",
+    );
+    expect(watches).toMatchObject([
+      { threadId: THREAD_ID, watching: true },
+      { threadId: THREAD_ID, watching: false },
+    ]);
+    const link = yield* fixture.call("link_pull_request", { url: summary.url });
+    expect(link.next).toContain("PR <full URL>");
   }),
 );
 

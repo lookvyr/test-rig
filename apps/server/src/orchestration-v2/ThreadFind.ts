@@ -1,3 +1,5 @@
+import { awaitsCaptainReply } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import type {
   OrchestrationV2GetThreadSearchContextInput,
   OrchestrationV2SearchThreadMessagesInput,
@@ -23,11 +25,22 @@ export const makeThreadFind = Effect.gen(function* () {
       limit: 100,
       ...(input.cursor === undefined ? {} : { afterPosition: input.cursor }),
     });
+    const captain = input.skipCaptainWork
+      ? (yield* threads.getThreadShell(input.threadId))?.captain
+      : undefined;
     const words = input.query.toLocaleLowerCase().split(/\s+/).filter(Boolean);
     const messages: OrchestrationV2ThreadSearchMessage[] = [];
     for (const row of page.items) {
       const item = row.item;
       if (item.type !== "user_message" && item.type !== "assistant_message") continue;
+      if (
+        captain != null &&
+        row.sentByTool !== true &&
+        DateTime.toEpochMillis(item.startedAt ?? item.updatedAt) >=
+          Date.parse(captain.promotedAt) &&
+        (item.type === "assistant_message" || !awaitsCaptainReply(item))
+      )
+        continue;
       // Markdown can split a rendered match. The client applies its existing
       // rendered-text matcher to these candidates before counting highlights.
       const text = item.text.toLocaleLowerCase();

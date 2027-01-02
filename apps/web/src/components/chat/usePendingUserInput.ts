@@ -18,6 +18,12 @@ const EMPTY_DRAFT: QuestionDraft = { answers: {}, index: 0 };
 // The provider owns the pending request; this stores only unfinished local answers.
 const useQuestionDrafts = create<{ drafts: Record<string, QuestionDraft> }>(() => ({ drafts: {} }));
 
+export function usePendingQuestionIndex(threadRef: ScopedThreadRef, requestId: string) {
+  return useQuestionDrafts(
+    (state) => state.drafts[`${scopedThreadKey(threadRef)}:${requestId}`]?.index ?? 0,
+  );
+}
+
 export function clearPendingUserInputDrafts(threadRef: ScopedThreadRef, requestId?: string) {
   const prefix = `${scopedThreadKey(threadRef)}:`;
   useQuestionDrafts.setState(({ drafts }) => ({

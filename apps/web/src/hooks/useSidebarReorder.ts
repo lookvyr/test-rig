@@ -1,3 +1,11 @@
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { groupThreadsFor } from "@t3tools/client-runtime/state/captain";
+import {
+  readThreadContextDrag,
+  THREAD_GROUP_DRAG_TYPE,
+} from "../components/chat/threadContextDrag";
+import { readThreadShell } from "../state/entities";
+import { readCaptains, readCaptainsFor, threadRefsOf, useMoveToCaptain } from "./useMoveToCaptain";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
@@ -34,6 +42,36 @@ export function useSidebarReorder(
   const reorderActive = useAtomCommand(threadEnvironment.reorderActive, { reportFailure: false });
   const dragging = useRef<DragSource | null>(null);
   const marker = useRef<HTMLElement | null>(null);
+  const toCaptain = useMoveToCaptain();
+  const captainTargets = useRef(new Set<string>());
+
+  function captainDrop(event: DragEvent<HTMLUListElement>) {
+    if (captainTargets.current.size === 0 || !(event.target instanceof Element)) return null;
+    const row = event.target.closest<HTMLElement>("[data-captain-key]");
+    const key = row?.dataset.captainKey;
+    if (!row || !key || !captainTargets.current.has(key)) return null;
+    // Keep the edges available for ordinary reordering.
+    const bounds = row.getBoundingClientRect();
+    const y = (event.clientY - bounds.top) / bounds.height;
+    return y > 0.2 && y < 0.8 ? { row, key } : null;
+  }
+
+  function dragMembers(event: DragEvent<HTMLUListElement>) {
+    const refs = readThreadContextDrag(event.dataTransfer);
+    const threads = refs.flatMap((ref) => readThreadShell(ref) ?? []);
+    const groupId = event.dataTransfer.getData(THREAD_GROUP_DRAG_TYPE);
+    if (groupId) {
+      // The heading represents one shelf, even while folded. Membership can change mid-drag.
+      const current = threads.filter((thread) => thread.group?.id === groupId);
+      return readCaptains().flatMap((target) => {
+        const eligible = groupThreadsFor(current, target);
+        return eligible.length ? [{ target, refs: threadRefsOf(eligible) }] : [];
+      });
+    }
+    return threads.length === refs.length
+      ? readCaptainsFor(threads).map((target) => ({ target, refs }))
+      : [];
+  }
 
   function clearMarker() {
     if (marker.current) delete marker.current.dataset.placement;
@@ -42,6 +80,7 @@ export function useSidebarReorder(
 
   function endDrag() {
     dragging.current = null;
+    captainTargets.current.clear();
     clearMarker();
   }
 
@@ -93,12 +132,28 @@ export function useSidebarReorder(
   return {
     onDragStart(event: DragEvent<HTMLUListElement>) {
       endDrag();
-      if (event.defaultPrevented || event.dataTransfer.effectAllowed !== "copyMove") return;
+      if (event.defaultPrevented) return;
+      for (const { target } of dragMembers(event)) {
+        captainTargets.current.add(
+          scopedThreadKey(scopeThreadRef(target.environmentId, target.id)),
+        );
+      }
+      if (event.dataTransfer.effectAllowed !== "copyMove") return;
       const source = rowAt(event.target);
       if (source)
         dragging.current = { key: source.key, section: source.section, groupId: source.groupId };
     },
     onDragOver(event: DragEvent<HTMLUListElement>) {
+      const captain = captainDrop(event);
+      if (captain) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect =
+          event.dataTransfer.effectAllowed === "copy" ? "copy" : "move";
+        if (marker.current !== captain.row) clearMarker();
+        marker.current = captain.row;
+        captain.row.dataset.placement = "captain";
+        return;
+      }
       const drop = dropTarget(event);
       if (!drop) return clearMarker();
       event.preventDefault();
@@ -118,6 +173,17 @@ export function useSidebarReorder(
     },
     onDragEnd: endDrag,
     onDrop(event: DragEvent<HTMLUListElement>) {
+      const captain = captainDrop(event);
+      if (captain) {
+        endDrag();
+        event.preventDefault();
+        const move = dragMembers(event).find(
+          ({ target }) =>
+            scopedThreadKey(scopeThreadRef(target.environmentId, target.id)) === captain.key,
+        );
+        if (move) void toCaptain(move.refs, { to: move.target.id });
+        return;
+      }
       const drop = dropTarget(event);
       endDrag();
       if (!drop) return;

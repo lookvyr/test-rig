@@ -483,6 +483,9 @@ export function summarizeT3ToolCalls(
     case "html-preview":
       label = phrase("Previewed", "preview", "an HTML page");
       break;
+    case "status-update":
+      label = phrase("Updated", "update", "its status");
+      break;
     case "send-to-user":
       label = phrase("Sent", "send", quantity(selected.length, "message"));
       break;

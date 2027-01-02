@@ -87,6 +87,7 @@ export interface ThreadLaunchInput {
   readonly threadId?: ThreadId | undefined;
   readonly reuseExistingThread?: boolean | undefined;
   readonly initialGroupId?: string | undefined;
+  readonly captain?: boolean | undefined;
   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
   readonly reviewPullRequest?: ThreadPullRequestKey & { readonly url: string };
   readonly projectId: ProjectId;
@@ -1141,6 +1142,7 @@ const make = Effect.gen(function* () {
                 interactionMode: input.interactionMode,
                 branch: initialBranch,
                 worktreePath: initialWorktreePath,
+                ...(input.captain === true ? { captain: true } : {}),
                 ...(input.importedNativeThread === undefined
                   ? {}
                   : { importedNativeThread: input.importedNativeThread }),

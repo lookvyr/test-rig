@@ -454,6 +454,11 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/labs",
   },
   {
+    id: "captains",
+    title: "Captains",
+    to: "/settings/labs",
+  },
+  {
     id: "thread-groups",
     title: "Thread groups",
     to: "/settings/labs",

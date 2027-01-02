@@ -410,11 +410,7 @@ export function applyServerSettingsPatch(
   };
 }
 
-/**
- * Folds the legacy `autoRemoveSettledWorktrees: false` switch into the settled-worktree
- * rule. Default users already get `worktreeSettledAfterDays: 0` from decoding, which is
- * what the switch meant when on.
- */
+/** Preserve a legacy opt-out even when the old file also contains a retention rule. */
 export function migrateLegacyWorktreeCleanup(settings: ServerSettings): ServerSettings {
   if (settings.autoRemoveSettledWorktrees) return settings;
   return {

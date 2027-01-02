@@ -101,6 +101,9 @@ function receive({ id, method, params = {}, result }) {
         method,
         workspace: params.filesystem?.trustWorkingDirectory ?? null,
         hooks: params.hooks?.enableRepositoryHooks,
+        discovery: params.enableConfigDiscovery,
+        skills: params.skills?.enabled,
+        tools: params.tools?.availableTools ?? null,
         lsp: !params.tools?.excludedTools?.includes("lsp"),
         ownsPrWait: systemMessage?.includes("watch_pull_request") ?? false,
       };

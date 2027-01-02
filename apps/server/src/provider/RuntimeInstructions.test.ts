@@ -12,6 +12,7 @@ describe("buildRuntimeInstructions", () => {
       "link_pull_request with the full URL for every stack layer",
       "Skip read-only reviews",
       "unlink_pull_request",
+      "settleThread:false on pull_request_merge",
       "t3_thread_organize to unsettle",
       "work waits on checks or reviews",
       "watch only if explicitly asked",

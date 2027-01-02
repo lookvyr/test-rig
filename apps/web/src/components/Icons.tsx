@@ -495,3 +495,35 @@ export const JiraIcon: Icon = (props) => (
     />
   </svg>
 );
+
+function FilledDiscIcon({ glyph, ...props }: SVGProps<SVGSVGElement> & { glyph: string }) {
+  const maskId = useId();
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" {...props}>
+      <mask id={maskId}>
+        <rect width="24" height="24" fill="white" />
+        <path
+          d={glyph}
+          fill="none"
+          stroke="black"
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </mask>
+      <circle cx="12" cy="12" r="11" mask={`url(#${maskId})`} />
+    </svg>
+  );
+}
+
+export const CircleCheckFilledIcon: Icon = (props) => (
+  <FilledDiscIcon glyph="m7.5 12 3 3 6-6" {...props} />
+);
+
+export const CircleAlertFilledIcon: Icon = (props) => (
+  <FilledDiscIcon glyph="M12 7v5.5M12 16.5h.01" {...props} />
+);
+
+export const CircleHelpFilledIcon: Icon = (props) => (
+  <FilledDiscIcon glyph="M9.1 9a3 3 0 0 1 5.82 1c0 2-2.91 3-2.91 3M12 17h.01" {...props} />
+);

@@ -1,3 +1,10 @@
+import {
+  captainMenuState,
+  captainOfMenu,
+  canRemoveFromCaptain,
+} from "@t3tools/client-runtime/state/captain";
+import { useSetThreadCaptain } from "./useSetThreadCaptain";
+import { useMoveToCaptain, captainMenuItem, readCaptainsFor } from "./useMoveToCaptain";
 import { useRouter } from "@tanstack/react-router";
 import {
   scopeProjectRef,
@@ -5,6 +12,7 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import {
+  threadRuntimeIsActive,
   threadRuntimeCanArchive,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
@@ -43,7 +51,7 @@ import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { shortcutLabelForCommand } from "../keybindings";
 import { readLocalApi } from "../localApi";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { readProject, readThreadShell } from "../state/entities";
+import { readEnvironmentCaptainsEnabled, readProject, readThreadShell } from "../state/entities";
 import { environmentServerConfigsAtom, primaryServerKeybindingsAtom } from "../state/server";
 import { readEnvironmentScope } from "../state/session";
 import { threadEnvironment } from "../state/threads";
@@ -151,6 +159,8 @@ interface ThreadMenuTarget {
  */
 export function useThreadActionMenu() {
   const actions = useThreadActions();
+  const setCaptain = useSetThreadCaptain();
+  const moveToCaptain = useMoveToCaptain();
   const updateThreadMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
@@ -177,10 +187,19 @@ export function useThreadActionMenu() {
         const project = readProject(projectRef);
         const path = thread.worktreePath ?? project?.workspaceRoot ?? null;
         const header = readHeaderControls(threadRef);
+        const parentId = thread.lineage.parentThreadId;
+        const canLeaveCaptain =
+          parentId !== null &&
+          canRemoveFromCaptain(thread.source, parentId) &&
+          !!readThreadShell(scopeThreadRef(thread.environmentId, parentId))?.captain;
         const items = buildThreadActionMenuItems({
           ...readThreadActionState(thread, new Date().toISOString()),
           surface,
           membership: readSidebarControls()?.membership?.menu([thread]),
+          captain: captainMenuState(thread, readEnvironmentCaptainsEnabled(thread.environmentId)),
+          captainBusy: threadRuntimeIsActive(thread.runtime),
+          captainMove: captainMenuItem(readCaptainsFor([thread])),
+          canLeaveCaptain,
           branch: thread.branch,
           hasPath: Boolean(path),
           canRename: surface === "sidebar" ? !!renameRow : !!header,
@@ -218,6 +237,21 @@ export function useThreadActionMenu() {
         // Header actions stay in place so the user can keep reading. Sidebar
         // and palette share the next-card plan and its guarded fallback.
         const sidebar = surface === "header" ? null : readSidebarControls();
+        if (action === "make-captain" || action === "end-captain") {
+          await setCaptain(threadRef, action === "make-captain");
+          return;
+        }
+        if (action === "leave-captain") {
+          const from = shown.thread.lineage.parentThreadId;
+          if (from !== null && from === thread.lineage.parentThreadId)
+            await moveToCaptain([threadRef], { from });
+          return;
+        }
+        if (action.startsWith("captain:")) {
+          const captain = captainOfMenu(action, readCaptainsFor([thread]));
+          if (captain) await moveToCaptain([threadRef], { to: captain.id });
+          return;
+        }
         if (action.startsWith("group:")) {
           await readSidebarControls()?.membership?.run([shown.thread], action);
           return;
@@ -395,6 +429,8 @@ export function useThreadActionMenu() {
       actions,
       confirmThreadDelete,
       confirmThreadArchive,
+      setCaptain,
+      moveToCaptain,
       handleNewThread,
       refreshStatus,
       router,

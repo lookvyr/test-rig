@@ -402,14 +402,40 @@ export const layer: Layer.Layer<
     const normalize: ProviderEventIngestorV2Shape["normalize"] = (input) =>
       Effect.gen(function* () {
         switch (input.event.type) {
-          case "app_thread.created":
+          case "app_thread.created": {
+            // A native child can be announced after its parent was moved to a captain.
+            // Do not carry the parent's role or saved lineage into that child.
+            const {
+              captain: _captain,
+              takenOver: _taken,
+              captainEndedAt: _ended,
+              ...offered
+            } = input.event.appThread;
+            const parent =
+              offered.lineage.relationshipToParent === "subagent" &&
+              offered.lineage.parentThreadId !== null
+                ? yield* projections
+                    .getThread(offered.lineage.parentThreadId)
+                    .pipe(
+                      Effect.catchTag("ProjectionStoreThreadNotFoundError", () =>
+                        Effect.succeed(null),
+                      ),
+                    )
+                : null;
             return [
               yield* makeDomainEvent(input, {
                 type: "thread.created",
-                threadId: input.event.appThread.id,
-                payload: input.event.appThread,
+                threadId: offered.id,
+                payload:
+                  parent == null
+                    ? offered
+                    : {
+                        ...offered,
+                        lineage: { ...offered.lineage, rootThreadId: parent.lineage.rootThreadId },
+                      },
               }),
             ];
+          }
           case "provider_session.updated":
             return [
               yield* makeDomainEvent(input, {

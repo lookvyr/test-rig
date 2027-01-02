@@ -79,6 +79,13 @@ describe("hasQueuedTurnStart", () => {
 });
 
 describe("canSettle", () => {
+  it("lets a captain work through settlement even with a pending decision", () => {
+    const captain = {
+      ...makeShell({ activityAt: FRESH, sessionStatus: "running", pending: "approval" }),
+      captain: { promotedAt: FRESH },
+    };
+    expect(canSettle(captain, { now: NOW })).toBe(true);
+  });
   it("blocks active work and pending requests", () => {
     expect(canSettle(makeShell({ activityAt: FRESH }), { now: NOW })).toBe(true);
     expect(

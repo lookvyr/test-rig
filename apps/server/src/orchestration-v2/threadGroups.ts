@@ -8,6 +8,12 @@ import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import { graphemePrefix, graphemeSegmenter } from "../utils/graphemePrefix.ts";
 
+/** Adopted threads keep their original group through whole-group edits. Legacy
+ * delegates with an inherited group were never members in their own right. */
+export const canRetainGroup = (thread: OrchestrationV2AppThread) =>
+  thread.sideOfThreadId == null &&
+  isListedThreadLineage(thread.takenOver?.lineage ?? thread.lineage);
+
 export const canShareGroup = (
   thread: Pick<OrchestrationV2AppThread, "lineage" | "sideOfThreadId" | "deletedAt">,
 ) =>

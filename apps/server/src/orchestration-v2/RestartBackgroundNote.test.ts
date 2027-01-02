@@ -23,8 +23,26 @@ import {
   previousTurnInterruptedOnFailure,
   pendingRestartCancelledBackgroundWork,
   restartCancelledBackgroundWorkNote,
+  restartContinuationBlockReason,
   mergeRestartCancelledBackgroundWork,
 } from "./RestartBackgroundNote.ts";
+
+it("continues a settled captain after restart but still respects snoozing and ordinary settlement", () => {
+  const now = DateTime.makeUnsafe(0);
+  const thread = { archivedAt: null, deletedAt: null, settledOverride: "settled" as const };
+  const captain = { ...thread, captain: { promotedAt: DateTime.formatIso(now) } };
+  const projection = { runtimeRequests: [], providerTurns: [], turnItems: [] };
+  const reason = (candidate: Parameters<typeof restartContinuationBlockReason>[0]["thread"]) =>
+    restartContinuationBlockReason(
+      { ...projection, thread: candidate },
+      { id: RunId.make("before-restart"), activeAttemptId: null, completedAt: null },
+      now,
+      false,
+    );
+  assert.equal(reason(thread), "settled");
+  assert.isUndefined(reason(captain));
+  assert.equal(reason({ ...captain, snoozedUntil: DateTime.add(now, { minutes: 5 }) }), "snoozed");
+});
 
 const claudeThread = ProviderThreadId.make("provider-thread:claude");
 const codexThread = ProviderThreadId.make("provider-thread:codex");

@@ -11,6 +11,9 @@ the parent's sidebar group, pin, or linked pull requests. A live native
 background agent can also delegate after its foreground turn ends, while it
 still owns the latest run. Stop prevents further delegation from that run.
 
+A [captain](./captains.md) can coordinate these workers and take over existing
+conversations. Open the captain’s thread details to inspect its team.
+
 ## Questions
 
 A delegated child's question notifies its parent. The parent can answer from your
@@ -64,8 +67,8 @@ or tasks when they will edit the same checkout.
 
 Ask for a delegated agent in its own worktree when the task needs a separate
 checkout. It starts from the parent's current local Git commit. Uncommitted
-changes are not copied. Project setup runs for a new worktree unless explicitly
-skipped; synchronous setup completes before the child starts. A folder without
+changes are not copied. New worktrees run the project’s setup action when
+permissions allow. Synchronous setup finishes before the child starts. A folder without
 a Git commit cannot create an isolated child.
 
 You can ask the parent to delegate to another project on the same Test Rig

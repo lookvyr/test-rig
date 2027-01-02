@@ -159,9 +159,16 @@ it("explicit workspace launch options override resolved project defaults", async
   });
   await useNewThreadHandler()(
     scopeProjectRef(EnvironmentId.make("local"), ProjectId.make("target")),
-    { envMode: "local", branch: "chosen", worktreePath: "/chosen", startFromOrigin: false },
+    {
+      captain: true,
+      envMode: "local",
+      branch: "chosen",
+      worktreePath: "/chosen",
+      startFromOrigin: false,
+    },
   );
   expect(store.getDraftSessionByLogicalProjectKey("scratch-key")).toMatchObject({
+    captain: true,
     envMode: "local",
     branch: "chosen",
     worktreePath: "/chosen",

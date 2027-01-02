@@ -14,6 +14,11 @@ import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 import * as Predicate from "effect/Predicate";
 
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
+/** How a captain speaks to the user; in its thread nothing else it writes is shown. */
+export const MESSAGE_USER_TOOL_NAME = "message_user";
+export const USER_STATUS_UPDATE_TOOL_NAME = "user_status_update";
+/** Starts the id of the timeline marker for a thread that became, or stopped being, a captain. */
+export const CAPTAIN_ROLE_ITEM_PREFIX = "turn-item:captain-role:";
 export const SEND_TO_USER_MAX_LENGTH = 4_000;
 
 const MAX_PARSED_BYTES = 16_384;
@@ -189,7 +194,8 @@ export function sentMessageFromToolItem(item: {
   readonly toolName: string | null | undefined;
   readonly output?: unknown;
 }): string | undefined {
-  if (resolveT3McpToolId(item.toolName) !== SEND_TO_USER_TOOL_NAME) return undefined;
+  const id = resolveT3McpToolId(item.toolName);
+  if (id !== SEND_TO_USER_TOOL_NAME && id !== MESSAGE_USER_TOOL_NAME) return undefined;
   const output = compactDynamicToolOutput(item.output);
   return output?.isError ? undefined : output?.sentMessage;
 }

@@ -5,6 +5,7 @@ import { type EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
+  hostRightPanel,
   migratePersistedRightPanelState,
   selectActiveRightPanel,
   selectActiveRightPanelSurface,
@@ -20,6 +21,45 @@ beforeEach(() => {
 });
 
 describe("rightPanelStore", () => {
+  it("hosts a worker's files, attachments and review in the Captain panel without changing the worker panel", () => {
+    const panel = useRightPanelStore.getState();
+    const active = (ref: typeof refA) =>
+      selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, ref);
+    panel.open(refB, "issues");
+    panel.openFile(refA, "README.md");
+    panel.openThread(refA, refB.threadId);
+    const unhost = hostRightPanel(refB, refA);
+    try {
+      panel.openFile(refB, "README.md", 17);
+      expect(active(refA)).toMatchObject({
+        kind: "file",
+        sourceThreadId: refB.threadId,
+        revealLine: 17,
+      });
+      panel.open(refB, "diff");
+      expect(active(refA)).toMatchObject({ kind: "diff", sourceThreadId: refB.threadId });
+      panel.openAttachment(refB, { id: "attachment", name: "report.txt" } as never);
+      expect(active(refA)).toMatchObject({ kind: "file", id: "attachment:attachment" });
+      expect(active(refB)?.kind).toBe("issues");
+      expect(
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces,
+      ).toHaveLength(5);
+    } finally {
+      unhost();
+    }
+    panel.openFile(refB, "README.md");
+    expect(active(refB)).toMatchObject({ id: "file:README.md" });
+  });
+  it("does not conflate the captain's PRs with a worker's PRs", () => {
+    const panel = useRightPanelStore.getState();
+    const active = () =>
+      selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA);
+    panel.open(refA, "pull-request");
+    panel.openPullRequest(refA, refB.threadId);
+    expect(active()).toMatchObject({ kind: "pull-request", sourceThreadId: refB.threadId });
+    panel.closeSurface(refA, active()!.id);
+    expect(active()).toEqual({ id: "pull-request", kind: "pull-request" });
+  });
   it("keeps a single Issues tab per thread and closes it without losing other tabs", () => {
     const panel = useRightPanelStore.getState();
     panel.open(refA, "pull-request");

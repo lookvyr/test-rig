@@ -80,13 +80,28 @@ export async function reopenClosedView<E>(
     return true;
   }
   const surface = view.surface;
+  if (surface.kind === "thread") {
+    panels.openThread(view.threadRef, surface.threadId);
+    return true;
+  }
   if (surface.kind === "side-chat") {
     panels.openSideChat(view.threadRef, surface.threadId);
     return true;
   }
   if (!options.workspaceAvailable && (surface.kind === "file" || surface.kind === "files"))
     return false;
-  if (surface.kind === "file")
+  if (surface.kind === "diff" && surface.sourceThreadId)
+    panels.openDiff(view.threadRef, surface.sourceThreadId);
+  else if (surface.kind === "pull-request" && surface.sourceThreadId)
+    panels.openPullRequest(view.threadRef, surface.sourceThreadId);
+  else if (surface.kind === "file" && surface.sourceThreadId)
+    panels.openFile(
+      view.threadRef,
+      surface.relativePath,
+      surface.revealLine ?? undefined,
+      surface.sourceThreadId,
+    );
+  else if (surface.kind === "file")
     panels.openFile(view.threadRef, surface.relativePath, surface.revealLine ?? undefined);
   else if (surface.kind === "preview") panels.openBrowser(view.threadRef, null);
   else panels.open(view.threadRef, surface.kind);

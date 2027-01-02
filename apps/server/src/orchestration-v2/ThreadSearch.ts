@@ -242,6 +242,9 @@ export const make = Effect.gen(function* () {
         AND json_extract(threads.payload_json, '$.lineage.workflowStep') IS NOT 1
         AND json_extract(threads.payload_json, '$.sideOfThreadId') IS NULL
         AND ${indexedMessageCondition(sql)}
+        AND NOT (messages.role = 'assistant'
+          AND json_extract(threads.payload_json, '$.captain.promotedAt') IS NOT NULL
+          AND messages.created_at >= json_extract(threads.payload_json, '$.captain.promotedAt'))
         AND NOT EXISTS (SELECT 1 FROM json_each(${substrings}) AS token
           WHERE instr(lower(replace(replace(json_extract(messages.payload_json, '$.text'), '’', ''''), '‘', '''')), token.value) = 0)
         AND ${

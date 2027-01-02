@@ -1050,6 +1050,18 @@ describe("composerDraftStore project draft thread mapping", () => {
     });
   });
 
+  it("keeps a draft captain through workspace edits and lets the user cancel it", () => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+    store.setDraftThreadContext(draftId, { captain: true });
+    store.setPrompt(draftId, "Keep this text");
+    store.setDraftThreadContext(draftId, { branch: "release" });
+    expect(store.getDraftThread(draftId)?.captain).toBe(true);
+    store.setDraftThreadContext(draftId, { captain: false });
+    expect(store.getDraftThread(draftId)?.captain).toBeUndefined();
+    expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this text");
+  });
+
   it("drops a group when changing the target machine without discarding the draft", () => {
     const store = useComposerDraftStore.getState();
     const group = { id: "alpha", name: "Alpha" };
@@ -2168,6 +2180,29 @@ describe("createDebouncedStorage", () => {
 
 describe("thread reference drafts", () => {
   beforeEach(resetComposerDraftStore);
+  it("adds a worker to the captain's existing draft once without sending or replacing text", () => {
+    const captain = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("captain"));
+    const worker = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("worker"));
+    const record = threadContextRecord(worker, "Check the export");
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(captain, "Compare with");
+    store.setPrompt(worker, "Keep this separate");
+    store.addThreadContext(captain, record);
+    store.addThreadContext(captain, record);
+    store.addThreadContext(
+      captain,
+      threadContextRecord(
+        { ...worker, environmentId: OTHER_TEST_ENVIRONMENT_ID, threadId: ThreadId.make("other") },
+        "Other",
+      ),
+    );
+    expect(store.getComposerDraft(captain)?.prompt.trim()).toBe(
+      `Compare with ${formatInlineContextReference(threadContextReference(record))}`,
+    );
+    expect(store.getComposerDraft(captain)?.threadContexts).toEqual([record]);
+    expect(store.getComposerDraft(worker)?.prompt).toBe("Keep this separate");
+  });
+
   it("persists multiple reference identities and their inline positions, isolated by draft", () => {
     const ref = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("reference-owner"));
     const records = ["source-a", "source-b"].map((id) =>

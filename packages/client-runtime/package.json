@@ -183,6 +183,14 @@
       "types": "./src/state/shellReducer.ts",
       "default": "./src/state/shellReducer.ts"
     },
+    "./state/thread-activity-announcement": {
+      "types": "./src/state/threadActivityAnnouncement.ts",
+      "default": "./src/state/threadActivityAnnouncement.ts"
+    },
+    "./state/captain": {
+      "types": "./src/state/captain.ts",
+      "default": "./src/state/captain.ts"
+    },
     "./state/threadShell": {
       "types": "./src/state/threadShell.ts",
       "default": "./src/state/threadShell.ts"

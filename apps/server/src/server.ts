@@ -1,4 +1,5 @@
 import * as JiraService from "./jira/JiraService.ts";
+import * as CaptainReplyReactor from "./orchestration-v2/CaptainReplyReactor.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
 import * as NativeAppIconResolver from "./assets/NativeAppIconResolver.ts";
 import {
@@ -349,6 +350,11 @@ const PullRequestServiceLive = PullRequestService.layer.pipe(
 );
 
 const OrchestrationWorkersLive = Layer.mergeAll(
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      yield* (yield* CaptainReplyReactor.CaptainReplyReactor).start();
+    }),
+  ).pipe(Layer.provide(CaptainReplyReactor.layer)),
   Layer.effectDiscard(
     Effect.gen(function* () {
       yield* (yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor).start();

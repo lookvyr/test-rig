@@ -17,6 +17,20 @@ const key = (thread: (typeof input)[number]) => thread.environmentId + ":" + thr
 const ids = (rows: readonly (typeof input)[number][]) => rows.map((thread) => thread.id);
 
 describe("sidebar arrangement", () => {
+  it("keeps active captains first through worker reports and preserves manual pin order", () => {
+    const captain = { ...row("lead", 10), captain: { promotedAt: at(25) } };
+    const second = { ...row("lead2", 20), captain: { promotedAt: at(30) } };
+    const all = [...input, captain, second];
+    const active = sidebarOrder("active", all, (thread) =>
+      thread.id === captain.id ? clock + 800 : undefined,
+    );
+    expect(ids(active.rows)).toEqual(["lead2", "lead", "one", "two", "three"]);
+    expect(active.move(key(captain), "down", clock + 900)).toBeNull();
+    expect(active.move("local:one", "up", clock + 900)).toBeNull();
+    expect(active.move(key(captain), "up", clock + 900)?.thread.id).toBe("lead");
+    expect(ids(sidebarOrder("pinned", all).rows)).toEqual(["one", "two", "three", "lead2", "lead"]);
+  });
+
   it.each(["pinned", "active"] as const)(
     "persists only one %s slot across refreshes",
     (section) => {

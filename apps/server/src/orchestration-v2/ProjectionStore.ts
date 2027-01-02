@@ -1,3 +1,5 @@
+import { canRetainGroup } from "./threadGroups.ts";
+import { indexReleasedThreadMessages } from "./messageSearchIndex.ts";
 import {
   htmlRenderFromToolItem,
   sentMessageFromToolItem,
@@ -201,6 +203,7 @@ export type ProjectionThreadPullRequests = Pick<
   | "id"
   | "projectId"
   | "lineage"
+  | "takenOver"
   | "settledOverride"
   | "settledAt"
   | "pullRequests"
@@ -223,6 +226,7 @@ export type ProjectionSettlementCandidate = Pick<
   | "pullRequestAutoLink"
   | "id"
   | "lineage"
+  | "captain"
   | "projectId"
   | "branch"
   | "worktreePath"
@@ -247,10 +251,11 @@ export type ProjectionSettlementCandidate = Pick<
   | "activityRunStatus"
   | "pendingRuntimeRequest"
   | "pendingBackgroundTasks"
-> & {
-  /** The displayed run ended on blocked tool calls and the thread has not been opened since. */
-  readonly hasUnseenPermissionDenial?: boolean;
-};
+> &
+  Pick<OrchestrationV2AppThread, "settleOnMerge" | "takenOver"> & {
+    /** The displayed run ended on blocked tool calls and the thread has not been opened since. */
+    readonly hasUnseenPermissionDenial?: boolean;
+  };
 
 const ProjectionCheckpointContext = Schema.Struct({
   runs: Schema.Array(
@@ -418,7 +423,7 @@ export interface ProjectionTimelinePageOptions {
   readonly limit: number;
 }
 export interface ProjectionTimelinePage {
-  readonly items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
+  readonly items: ReadonlyArray<OrchestrationV2ProjectedTurnItem & { readonly sentByTool?: true }>;
   readonly totalItems: number;
   /** Matches exist after the page. */
   readonly hasMore: boolean;
@@ -804,9 +809,22 @@ export const ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION = 2;
 function needsRecovery(
   projection: OrchestrationV2ThreadProjection,
   kind: ProjectionRecoveryKind,
-  parent?: Pick<OrchestrationV2ThreadProjection, "subagents" | "contextTransfers">,
+  parent?: Pick<OrchestrationV2ThreadProjection, "thread" | "subagents" | "contextTransfers">,
 ): boolean {
-  if (projection.thread.deletedAt !== null) return false;
+  if (
+    projection.thread.deletedAt !== null &&
+    !(
+      kind === "subagent-results" &&
+      parent?.thread.deletedAt === null &&
+      parent.subagents.some(
+        (task) =>
+          task.origin === "app_owned" &&
+          task.childThreadId === projection.thread.id &&
+          ["idle", "pending", "running", "waiting"].includes(task.status),
+      )
+    )
+  )
+    return false;
   switch (kind) {
     case "queued-runs":
       return (
@@ -834,11 +852,12 @@ function needsRecovery(
       return (
         projection.thread.lineage.relationshipToParent === "subagent" &&
         parentThreadId !== null &&
-        projection.thread.forkedFrom?.type === "node" &&
+        (projection.thread.takenOver != null || projection.thread.forkedFrom?.type === "node") &&
         ((parent?.subagents ?? []).some(
           (task) =>
             task.origin === "app_owned" &&
             task.result === null &&
+            task.status !== "cancelled" &&
             task.childThreadId === projection.thread.id &&
             projection.runs.some(
               (run) =>
@@ -848,9 +867,10 @@ function needsRecovery(
                 ),
             ),
         ) ||
-          (["completed", "interrupted", "failed", "cancelled", "rolled_back"].includes(
-            latestUnheldRun(projection.runs)?.status ?? "idle",
-          ) &&
+          (projection.thread.takenOver == null &&
+            ["completed", "interrupted", "failed", "cancelled", "rolled_back"].includes(
+              latestUnheldRun(projection.runs)?.status ?? "idle",
+            ) &&
             ![...projection.contextTransfers, ...(parent?.contextTransfers ?? [])].some(
               (transfer) =>
                 transfer.type === "subagent_result" &&
@@ -917,12 +937,13 @@ function preserveRunRecordedFields(
     ...(next.delegatedCompletion === undefined && current.delegatedCompletion !== undefined
       ? { delegatedCompletion: current.delegatedCompletion }
       : {}),
-    ...(next.delegatedTaskId === undefined && current.delegatedTaskId !== undefined
-      ? { delegatedTaskId: current.delegatedTaskId }
-      : {}),
     ...(next.restartCancelledBackgroundWork === undefined &&
     current.restartCancelledBackgroundWork !== undefined
       ? { restartCancelledBackgroundWork: current.restartCancelledBackgroundWork }
+      : {}),
+    // A captain can take over a thread mid-run, after a lifecycle write read the run.
+    ...(next.delegatedTaskId === undefined && current.delegatedTaskId !== undefined
+      ? { delegatedTaskId: current.delegatedTaskId }
       : {}),
     // Only a submission sets the output; a lifecycle write carries it as it was when read.
     ...(current.output !== undefined ? { output: current.output } : {}),
@@ -1410,16 +1431,9 @@ const encodeContextTransferPayload = Schema.encodeEffect(
 const decodeStoredThread = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema),
 );
-// Older child records inherited the parent's group. A hidden member must
-// never prevent renaming, dissolving or reusing that group, even after replay.
-const regularGroupMember = (thread: OrchestrationV2AppThread) =>
-  thread.lineage.relationshipToParent !== "subagent" &&
-  thread.sideOfThreadId == null &&
-  thread.lineage.sideChat !== true &&
-  thread.lineage.workflowStep !== true;
 
 const normalizeLegacyGroup = (thread: OrchestrationV2AppThread) =>
-  thread.group == null || regularGroupMember(thread) ? thread : { ...thread, group: null };
+  thread.group == null || canRetainGroup(thread) ? thread : { ...thread, group: null };
 
 const decodeThreadPayload = (payload: string) =>
   decodeStoredThread(payload).pipe(Effect.map(normalizeLegacyGroup));
@@ -1868,6 +1882,7 @@ export function threadShellFromProjection(
       ? {}
       : { branchPullRequest: projection.thread.branchPullRequest }),
     ...(projection.thread.group == null ? {} : { group: projection.thread.group }),
+    ...(projection.thread.captain == null ? {} : { captain: projection.thread.captain }),
     ...(projection.thread.activeOrderAt === undefined
       ? {}
       : { activeOrderAt: projection.thread.activeOrderAt }),
@@ -2042,9 +2057,18 @@ function isBackgroundWakeRunForShell(
  */
 export function isQuietRunForShell(
   run: OrchestrationV2ThreadProjection["runs"][number],
-  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">,
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages" | "turnItems">,
 ): boolean {
+  const showedSomething = projection.turnItems.some(
+    (item) =>
+      item.runId === run.id &&
+      item.type === "dynamic_tool" &&
+      item.status === "completed" &&
+      isToolReply(item),
+  );
+  if (projection.thread.captain != null) return run.status === "completed" && !showedSomething;
   return (
+    !showedSomething &&
     run.status === "completed" &&
     projection.messages.some(
       (message) => message.id === run.userMessageId && message.scheduledTaskId !== undefined,
@@ -2054,13 +2078,6 @@ export function isQuietRunForShell(
         message.runId === run.id &&
         message.id !== run.userMessageId &&
         (message.text.trim() !== "" || message.attachments.length > 0),
-    ) &&
-    !projection.turnItems.some(
-      (item) =>
-        item.runId === run.id &&
-        item.type === "dynamic_tool" &&
-        item.status === "completed" &&
-        isToolReply(item),
     )
   );
 }
@@ -2286,6 +2303,7 @@ function shellFromState(input: {
       ? {}
       : { branchPullRequest: input.state.thread.branchPullRequest }),
     ...(input.state.thread.group == null ? {} : { group: input.state.thread.group }),
+    ...(input.state.thread.captain == null ? {} : { captain: input.state.thread.captain }),
     ...(input.state.thread.activeOrderAt === undefined
       ? {}
       : { activeOrderAt: input.state.thread.activeOrderAt }),
@@ -2421,6 +2439,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           case "thread.interaction-mode-updated":
           case "thread.model-selection-updated":
           case "thread.provider-switched": {
+            // Give-back is a metadata event. While hidden, the worker's messages were
+            // intentionally omitted by the FTS triggers, including those of a new delegate.
+            const released =
+              event.type === "thread.metadata-updated" &&
+              event.payload.takenOver === null &&
+              event.payload.lineage.relationshipToParent !== "subagent" &&
+              (yield* sql`SELECT 1 FROM orchestration_v2_projection_threads
+                WHERE thread_id = ${event.threadId}
+                AND json_extract(payload_json, '$.lineage.relationshipToParent') = 'subagent'`)
+                .length > 0;
             const payloadJson = yield* encodeThreadPayload(event.payload);
             const payload = parseEncodedPayload(payloadJson);
             yield* sql`
@@ -2469,6 +2497,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 deleted_at = excluded.deleted_at,
                 payload_json = excluded.payload_json
             `;
+            if (released) yield* indexReleasedThreadMessages(sql, event.payload.id);
             break;
           }
           case "run.created":
@@ -4501,7 +4530,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 WHERE CASE WHEN json_valid(child.payload_json) THEN
                   json_extract(child.payload_json, '$.lineage.relationshipToParent') = 'subagent'
                   AND json_extract(child.payload_json, '$.lineage.parentThreadId') IS NOT NULL
-                  AND json_extract(child.payload_json, '$.forkedFrom.type') = 'node'
+                  AND (json_extract(child.payload_json, '$.forkedFrom.type') = 'node' OR json_extract(child.payload_json, '$.takenOver') IS NOT NULL)
                   AND (EXISTS (
                     SELECT 1 FROM orchestration_v2_projection_runs AS requested
                       INDEXED BY orchestration_v2_projection_runs_delegated_task_idx
@@ -4514,7 +4543,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                       AND task.child_thread_id = child.thread_id
                       AND json_extract(task.payload_json, '$.origin') = 'app_owned'
                       AND json_extract(task.payload_json, '$.result') IS NULL
+                      AND json_extract(task.payload_json, '$.status') IS NOT 'cancelled'
+                      AND task.thread_id = json_extract(child.payload_json, '$.lineage.parentThreadId')
                   ) OR (
+                    json_extract(child.payload_json, '$.takenOver') IS NULL AND
                     -- The original task still waits for the latest unheld work.
                     (SELECT status FROM orchestration_v2_projection_runs
                      WHERE thread_id = child.thread_id
@@ -4592,7 +4624,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         })();
         const rows = yield* sql<{ readonly thread_id: string }>`
           SELECT thread_id FROM orchestration_v2_projection_threads
-          WHERE deleted_at IS NULL
+          WHERE ${
+            kind === "subagent-results"
+              ? // A stop right after a delete leaves the live parent waiting for this child's result.
+                sql`(deleted_at IS NULL OR EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_subagents AS task
+                    INDEXED BY orchestration_v2_projection_subagents_child_thread_idx
+                  JOIN orchestration_v2_projection_threads AS parent
+                    ON parent.thread_id = task.thread_id
+                  WHERE task.child_thread_id = orchestration_v2_projection_threads.thread_id
+                    AND task.origin = 'app_owned'
+                    AND task.status IN ('idle', 'pending', 'running', 'waiting')
+                    AND parent.deleted_at IS NULL
+                ))`
+              : sql`deleted_at IS NULL`
+          }
             AND thread_id IN (${candidates})
             ${kind === "queued-runs" ? sql`AND archived_at IS NULL` : sql``}
           ORDER BY updated_at ASC, thread_id ASC
@@ -5215,7 +5261,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           ORDER BY thread_id
         `;
         return (yield* Effect.forEach(rows, (row) => decodeThreadPayload(row.payload_json))).filter(
-          regularGroupMember,
+          canRetainGroup,
         );
       }).pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
 
@@ -5713,6 +5759,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         Effect.map((rows) => rows[0]?.count ?? 0),
         Effect.mapError(controlReadError(threadId)),
       );
+    /**
+     * The roots a thread's family is stored under: its own, and the one of each thread a captain
+     * took over, which a child that started during the move can still name.
+     */
+    const familyRootIds = (threadId: ThreadId) => {
+      const ownRoot = sql`(
+        SELECT json_extract(member.payload_json, '$.lineage.rootThreadId')
+        FROM orchestration_v2_projection_threads member
+        WHERE member.thread_id = ${threadId}
+      )`;
+      return sql`(
+        SELECT ${ownRoot}
+        UNION ALL
+        SELECT json_extract(moved.payload_json, '$.takenOver.lineage.rootThreadId')
+        FROM orchestration_v2_projection_threads moved
+        WHERE CASE WHEN json_valid(moved.payload_json)
+            THEN json_extract(moved.payload_json, '$.lineage.rootThreadId') END = ${ownRoot}
+          AND json_type(moved.payload_json, '$.takenOver') = 'object'
+      )`;
+    };
     const getMessageCount: ProjectionStoreV2Shape["getMessageCount"] = (threadId) =>
       sql<{
         count: number;
@@ -6181,6 +6247,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   sourceThreadId: row.sourceThreadId,
                   sourceItemId: row.sourceItemId,
                   visibility: row.visibility,
+                  ...(row.item.hasSentMessage ? { sentByTool: true as const } : {}),
                   item,
                 };
               }),
@@ -6317,7 +6384,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     // Keep ordinary dynamic tool results out of the payload. Only a rendered page can count.
     const quietShellRunTools = (alias: string) => {
       const run = sql.literal(alias);
+      const shownByTools = sql`(
+        SELECT json_group_array(json_object(
+          'toolName', json_extract(shown.payload_json, '$.toolName'),
+          'output', json(shown.payload_json -> '$.output')
+        ))
+        FROM orchestration_v2_projection_turn_items shown
+        WHERE shown.run_id = ${run}.run_id
+          AND shown.inline_work_output = 1
+          AND shown.type = 'dynamic_tool'
+          AND shown.status = 'completed'
+          AND (shown.has_sent_message = 1 OR shown.payload_json LIKE '%htmlRender%')
+      )`;
       return sql`CASE
+        WHEN EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_threads captain
+          WHERE captain.thread_id = ${run}.thread_id
+            AND json_type(captain.payload_json, '$.captain') = 'object'
+        ) THEN CASE WHEN ${run}.status = 'completed' THEN ${shownByTools} END
         WHEN NOT (
           ${run}.status = 'completed'
           AND EXISTS (
@@ -6335,18 +6419,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               OR coalesce(json_array_length(said.payload_json, '$.attachments'), 0) > 0
             )
         ) THEN NULL
-        ELSE (
-          SELECT json_group_array(json_object(
-            'toolName', json_extract(shown.payload_json, '$.toolName'),
-            'output', json(shown.payload_json -> '$.output')
-          ))
-          FROM orchestration_v2_projection_turn_items shown
-          WHERE shown.run_id = ${run}.run_id
-            AND shown.type = 'dynamic_tool'
-            AND shown.status = 'completed'
-            AND shown.inline_work_output = 1
-            AND (shown.has_sent_message = 1 OR shown.payload_json LIKE '%htmlRender%')
-        )
+        ELSE ${shownByTools}
       END`;
     };
 
@@ -6620,11 +6693,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               familyOf === undefined
                 ? sql``
                 : sql` AND (CASE WHEN json_valid(t.payload_json)
-                    THEN json_extract(t.payload_json, '$.lineage.rootThreadId') END) = (
-                    SELECT json_extract(member.payload_json, '$.lineage.rootThreadId')
-                    FROM orchestration_v2_projection_threads member
-                    WHERE member.thread_id = ${familyOf}
-                  )`
+                    THEN json_extract(t.payload_json, '$.lineage.rootThreadId') END) IN ${familyRootIds(familyOf)}`
             }${
               worktreePath === undefined
                 ? sql``
@@ -6858,6 +6927,47 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               AND json_extract(t.payload_json, '$.settledOverride') IS NULL
               AND json_extract(t.payload_json, '$.pinnedAt') IS NULL
               AND json_extract(t.payload_json, '$.autoSettleDisabledAt') IS NULL
+              AND (
+                json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+                OR json_type(t.payload_json, '$.takenOver') = 'object'
+                OR NOT EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_threads parent
+                  WHERE parent.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId')
+                    AND parent.deleted_at IS NULL
+                    AND parent.archived_at IS NULL
+                    AND json_extract(parent.payload_json, '$.settledOverride') IS NOT 'settled'
+                )
+                -- A pinned or long-lived parent may never settle, so a child also settles once
+                -- its own run has ended and its parent holds every result it produced. A
+                -- provider-native child has no run of its own; its task record carries its state.
+                OR (
+                  (
+                    r.status IN ('completed', 'interrupted', 'failed', 'cancelled', 'rolled_back')
+                    OR (
+                      r.run_id IS NULL
+                      AND EXISTS (
+                        SELECT 1 FROM orchestration_v2_projection_subagents task
+                        WHERE task.child_thread_id = t.thread_id
+                      )
+                    )
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_subagents task
+                    WHERE task.child_thread_id = t.thread_id
+                      AND (
+                        (
+                          task.status NOT IN ('completed', 'failed', 'cancelled', 'interrupted')
+                          -- A native task that went idle with a completion time has reported back.
+                          AND NOT (
+                            task.origin = 'provider_native' AND task.status = 'idle'
+                            AND task.completed_at IS NOT NULL
+                          )
+                        )
+                        OR json_extract(task.payload_json, '$.completionDelivery.state') IN ('pending', 'claimed')
+                      )
+                  )
+                )
+              )
               AND NOT EXISTS (
                 SELECT 1 FROM orchestration_v2_projection_runs active
                 WHERE active.thread_id = t.thread_id
@@ -6967,6 +7077,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               id: thread.id,
               projectId: thread.projectId,
               lineage: thread.lineage,
+              takenOver: thread.takenOver,
               settledOverride: thread.settledOverride,
               settledAt: thread.settledAt,
               pullRequests: thread.pullRequests ?? [],
@@ -7693,7 +7804,13 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
                 const member = existing.get(options.familyOf)?.thread;
                 if (
                   member === undefined ||
-                  projection.thread.lineage.rootThreadId !== member.lineage.rootThreadId
+                  (projection.thread.lineage.rootThreadId !== member.lineage.rootThreadId &&
+                    !Array.from(existing.values()).some(
+                      ({ thread }) =>
+                        thread.lineage.rootThreadId === member.lineage.rootThreadId &&
+                        thread.takenOver?.lineage.rootThreadId ===
+                          projection.thread.lineage.rootThreadId,
+                    ))
                 ) {
                   return false;
                 }
@@ -7858,7 +7975,7 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
               .filter(
                 (thread) =>
                   thread.deletedAt === null &&
-                  regularGroupMember(thread) &&
+                  canRetainGroup(thread) &&
                   thread.group?.id === groupId,
               )
               .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
@@ -7892,7 +8009,40 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
       getSettlementCandidates: (threadId) =>
         Effect.gen(function* () {
           const projections = (yield* Ref.get(replayState)).projections;
+          const workDelivered = ({ thread, runs }: OrchestrationV2ThreadProjection) => {
+            if (thread.lineage.relationshipToParent !== "subagent" || thread.takenOver != null)
+              return true;
+            const parentId = thread.lineage.parentThreadId;
+            const parent = parentId && projections.get(parentId);
+            if (
+              !parent ||
+              parent.thread.deletedAt !== null ||
+              parent.thread.archivedAt !== null ||
+              parent.thread.settledOverride === "settled"
+            )
+              return true;
+            const tasks = parent.subagents.filter((task) => task.childThreadId === thread.id);
+            const latest = runs.at(-1);
+            if (
+              latest
+                ? !["completed", "interrupted", "failed", "cancelled", "rolled_back"].includes(
+                    latest.status,
+                  )
+                : tasks.length === 0
+            )
+              return false;
+            return tasks.every(
+              (task) =>
+                (["completed", "failed", "cancelled", "interrupted"].includes(task.status) ||
+                  (task.origin === "provider_native" &&
+                    task.status === "idle" &&
+                    task.completedAt != null)) &&
+                task.completionDelivery?.state !== "pending" &&
+                task.completionDelivery?.state !== "claimed",
+            );
+          };
           return [...projections.values()]
+            .filter(workDelivered)
             .filter(
               ({ thread, runs, runtimeRequests }) =>
                 (threadId === undefined || thread.id === threadId) &&
@@ -7908,6 +8058,8 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
               const shell = threadShellFromProjection(projection);
               return {
                 ...shell,
+                settleOnMerge: projection.thread.settleOnMerge,
+                takenOver: projection.thread.takenOver,
                 hasUnseenPermissionDenial:
                   shell.latestRunPermissionDenied === true &&
                   (shell.lastVisitedAt == null ||
@@ -7947,6 +8099,7 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
                 id: thread.id,
                 projectId: thread.projectId,
                 lineage: thread.lineage,
+                takenOver: thread.takenOver,
                 settledOverride: thread.settledOverride,
                 settledAt: thread.settledAt,
                 pullRequests: thread.pullRequests ?? [],
@@ -8644,7 +8797,17 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
             return {
               items: page.flatMap((row) => {
                 const item = timelinePageItem(row.item, options);
-                return item === undefined ? [] : [{ ...row, item }];
+                return item === undefined
+                  ? []
+                  : [
+                      {
+                        ...row,
+                        item,
+                        ...(row.item.type === "dynamic_tool" && item.type === "assistant_message"
+                          ? { sentByTool: true as const }
+                          : {}),
+                      },
+                    ];
               }),
               totalItems: projection.visibleTurnItems.length,
               hasMore,

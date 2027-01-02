@@ -1,4 +1,5 @@
 import { OrchestrationV2TurnItem, RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
+import { CAPTAIN_ROLE_ITEM_PREFIX } from "@t3tools/shared/toolOutput";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -55,7 +56,16 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
                 WHERE thread_id = ${threadId} AND run_id = ${runId}
                 LIMIT 1
               `;
-        const runOrdinal = suppliedRunOrdinal ?? runRows[0]?.ordinal ?? null;
+        // Role changes and handoffs are new activity. Keep them with the
+        // latest turn so a bounded snapshot does not file them before all history.
+        const latest =
+          runId === null && turnItemId.startsWith(CAPTAIN_ROLE_ITEM_PREFIX)
+            ? yield* sql<{ readonly ordinal: number }>`
+              SELECT ordinal FROM orchestration_v2_projection_runs
+              WHERE thread_id = ${threadId} ORDER BY ordinal DESC LIMIT 1
+            `
+            : [];
+        const runOrdinal = suppliedRunOrdinal ?? runRows[0]?.ordinal ?? latest[0]?.ordinal ?? null;
         const lowerBound = runOrdinal === null ? 0 : runOrdinal * 1_000_000;
         const upperBound = runOrdinal === null ? 999_999 : lowerBound + 999_999;
         yield* sql`

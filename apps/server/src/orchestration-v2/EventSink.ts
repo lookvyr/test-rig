@@ -74,6 +74,10 @@ export type EventSinkV2Error = typeof EventSinkV2Error.Type;
 /**
  * SERVICE DEFINITION
  */
+type RunField = "delegatedCompletion" | "delegatedTaskId";
+/** Commands change these fields of runs whose provider can write the rest at the same time. */
+export type RunFieldUpdates = ReadonlyMap<RunId, RunField>;
+
 export interface EventSinkV2Shape {
   readonly write: (input: {
     readonly guardPendingRequestCancellations?: boolean;
@@ -83,6 +87,7 @@ export interface EventSinkV2Shape {
   readonly writeWithEffects: (input: {
     /** A cohort change must retain lifecycle updates committed since the run was read. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
+    readonly runFieldUpdates?: RunFieldUpdates;
     readonly guardPendingRequestCancellations?: boolean;
     readonly commandId?: CommandId;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
@@ -150,6 +155,7 @@ export interface EventSinkV2Shape {
   >;
   readonly commitCommand: (input: {
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
+    readonly runFieldUpdates?: RunFieldUpdates;
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
     readonly commandType: string;
@@ -377,6 +383,7 @@ const baseLayer: Layer.Layer<
     const normalizeEvents = (
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
       updateDelegatedCompletionOnlyRunId?: RunId,
+      runFieldUpdates?: RunFieldUpdates,
     ) => {
       const runOrdinals = new Map(
         events.flatMap((event) =>
@@ -405,10 +412,13 @@ const baseLayer: Layer.Layer<
           }
           // Read under this transaction so the event log and projection agree even when
           // checkpoint capture finished between planning and committing a delivery.
-          if (
-            event.type === "run.updated" &&
-            event.payload.id === updateDelegatedCompletionOnlyRunId
-          ) {
+          const field =
+            event.type === "run.updated"
+              ? event.payload.id === updateDelegatedCompletionOnlyRunId
+                ? "delegatedCompletion"
+                : runFieldUpdates?.get(event.payload.id)
+              : undefined;
+          if (event.type === "run.updated" && field !== undefined) {
             return projectionStore
               .getThreadRecords(event.threadId, ["runs"], { runIds: [event.payload.id] })
               .pipe(
@@ -419,7 +429,7 @@ const baseLayer: Layer.Layer<
                         ...event,
                         payload: {
                           ...current,
-                          delegatedCompletion: event.payload.delegatedCompletion,
+                          [field]: event.payload[field],
                         },
                       },
                 ),
@@ -490,6 +500,7 @@ const baseLayer: Layer.Layer<
               ? yield* guardRequestCancellations(input.events)
               : input.events,
             input.updateDelegatedCompletionOnlyRunId,
+            input.runFieldUpdates,
           );
           const committed = yield* eventStore.append({
             ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
@@ -771,6 +782,7 @@ const baseLayer: Layer.Layer<
               ? yield* stopGoalWakes(input)
               : input.events,
             input.updateDelegatedCompletionOnlyRunId,
+            input.runFieldUpdates,
           );
           const storedEvents = yield* eventStore.append({
             commandId: input.commandId,

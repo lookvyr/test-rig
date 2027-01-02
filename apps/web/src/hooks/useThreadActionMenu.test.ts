@@ -54,6 +54,7 @@ vi.mock("../state/server", () => ({
 }));
 vi.mock("../state/session", () => ({ readEnvironmentScope: mocks.canOperate }));
 vi.mock("../state/entities", () => ({
+  readEnvironmentCaptainsEnabled: () => false,
   readThreadShell: mocks.readThreadShell,
   readProject: (ref: ScopedProjectRef) => ({ workspaceRoot: `/${ref.environmentId}/project` }),
 }));
@@ -63,6 +64,12 @@ vi.mock("../state/use-atom-command", () => ({
   useAtomCommand: (command: unknown) =>
     command === "refresh" ? mocks.refreshStatus : mocks.update,
 }));
+vi.mock("./useMoveToCaptain", () => ({
+  useMoveToCaptain: () => vi.fn(),
+  captainMenuItem: () => null,
+  readCaptainsFor: () => [],
+}));
+vi.mock("./useSetThreadCaptain", () => ({ useSetThreadCaptain: () => vi.fn() }));
 vi.mock("./useThreadActions", () => ({ useThreadActions: () => mocks.actions }));
 vi.mock("./useHandleNewThread", () => ({ useNewThreadHandler: () => mocks.nextThread }));
 vi.mock("./useSettings", () => ({
@@ -92,6 +99,8 @@ const completedAt = "2026-09-01T15:00:00.000Z";
 const wakeAt = "2026-09-01T17:00:00.000Z";
 const success = { _tag: "Success", value: undefined };
 const shell = (ref: ScopedThreadRef) => ({
+  lineage: { parentThreadId: null, rootThreadId: ref.threadId, relationshipToParent: null },
+  source: {},
   id: ref.threadId,
   environmentId: ref.environmentId,
   projectId: "project",

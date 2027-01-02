@@ -3,6 +3,7 @@ import {
   OrchestrationV2ThreadShell,
   isProviderNativeSubagentThread,
 } from "@t3tools/contracts";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -42,6 +43,43 @@ const isLive = (thread: OrchestrationV2ThreadShell) =>
     ? thread.activityRunStatus !== null
     : ["preparing", "starting", "running", "waiting"].includes(thread.status);
 
+const isWorker = (thread: OrchestrationV2ThreadShell) =>
+  thread.lineage.relationshipToParent === "subagent" &&
+  !thread.lineage.sideChat &&
+  !thread.lineage.workflowStep &&
+  !thread.archivedAt &&
+  !thread.deletedAt;
+
+// A captain keeps its own threads. Of the threads they run, only surface work still in
+// progress, failures and requests. A fork, side chat or workflow breaks the ownership chain.
+function inCaptainRoster(
+  child: OrchestrationV2ThreadShell,
+  captainId: ThreadId,
+  threads: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
+) {
+  if (!isWorker(child)) return false;
+  let owner = child.lineage.parentThreadId;
+  if (owner === captainId) return true;
+  if (
+    !isLive(child) &&
+    child.status !== "failed" &&
+    child.status !== "queued" &&
+    !child.pendingRuntimeRequest &&
+    !child.runningSubagentCount &&
+    !backgroundWorkHoldsCompletion(child.pendingBackgroundTasks ?? [])
+  )
+    return false;
+  const seen = new Set<ThreadId>([child.id]);
+  while (owner !== null && !seen.has(owner)) {
+    const parent = threads.get(owner);
+    if (!parent || !isWorker(parent)) return false;
+    seen.add(owner);
+    owner = parent.lineage.parentThreadId;
+    if (owner === captainId) return true;
+  }
+  return false;
+}
+
 // A child question wakes its parent in a later commit. Wait for that run or an
 // explicit stop. Older servers without request times cannot signal a pending wake.
 function awaitingParent(parent: OrchestrationV2ThreadShell, askedAt: DateTime.Utc) {
@@ -52,7 +90,7 @@ function awaitingParent(parent: OrchestrationV2ThreadShell, askedAt: DateTime.Ut
     return false;
   const stopped = parent.status === "interrupted" || parent.status === "cancelled";
   return !(
-    stopped &&
+    (stopped || parent.captain != null) &&
     parent.latestRunCompletedAt &&
     DateTime.toEpochMillis(parent.latestRunCompletedAt) >= since
   );
@@ -71,6 +109,9 @@ const requestPriority = (request: ChildRequest) =>
 /** Collect each ancestor's actionable children once for lists, chat and notifications. */
 export function pendingSubagentRequestsByThread(
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
+  now?: number,
+  onDeadline?: (at: number) => void,
+  previous?: ReadonlyMap<ThreadId, ReadonlyArray<ChildRequest>>,
 ): ReadonlyMap<ThreadId, ReadonlyArray<ChildRequest>> {
   const requests = new Map<ThreadId, ChildRequest[]>();
   let byId: Map<ThreadId, OrchestrationV2ThreadShell> | undefined;
@@ -84,11 +125,19 @@ export function pendingSubagentRequestsByThread(
       continue;
     const pending = child.pendingRuntimeRequest;
     const direct = child.lineage.sideChat === true;
+    // A worker may have stopped while its question was still open. The worker
+    // is hidden under the captain, so it still needs an entry point for the user.
+    let captainQuestion = false;
+    if (pending?.kind === "user_input" && child.lineage.parentThreadId !== null) {
+      byId ??= new Map(threads.map((thread) => [thread.id, thread]));
+      captainQuestion = !!byId.get(child.lineage.parentThreadId)?.captain;
+    }
     const action = child.pendingBackgroundTasks?.find((task) => task.needsUserAction);
     const live =
       pending &&
       pending.kind !== "auth_refresh" &&
       (direct ||
+        captainQuestion ||
         isLive(child) ||
         pending.userOnly ||
         (pending.kind === "user_input"
@@ -107,6 +156,10 @@ export function pendingSubagentRequestsByThread(
     byId ??= new Map(threads.map((thread) => [thread.id, thread]));
     const seen = new Set<ThreadId>([child.id]);
     let id = child.lineage.parentThreadId;
+    const owner = id === null ? undefined : byId.get(id);
+    const answering =
+      question && owner && (isLive(owner) || awaitingParent(owner, question.createdAt));
+    let heldForAgent = false;
     while (id !== null && !seen.has(id)) {
       const parent = byId.get(id);
       if (
@@ -116,15 +169,26 @@ export function pendingSubagentRequestsByThread(
         isProviderNativeSubagentThread(parent)
       )
         break;
-      if (
-        question &&
-        (isLive(parent) ||
-          (id === child.lineage.parentThreadId && awaitingParent(parent, question.createdAt)))
-      )
-        break;
-      const entries = requests.get(id);
-      if (entries) entries.push(request);
-      else requests.set(id, [request]);
+      // Ordinary ancestors leave a question to the agent answering it. Keep walking:
+      // a captain shows the whole team's open questions after the direct parent's grace period.
+      if (question && parent.captain) {
+        if (answering) {
+          const visible = previous?.get(id)?.some((entry) => entry.threadId === child.id);
+          const deadline = DateTime.toEpochMillis(question.createdAt) + 30_000;
+          if (!visible && (now === undefined || now < deadline)) {
+            onDeadline?.(deadline);
+            break;
+          }
+        }
+        heldForAgent = false;
+      } else if (question && (answering || isLive(parent))) {
+        heldForAgent = true;
+      }
+      if (!heldForAgent) {
+        const entries = requests.get(id);
+        if (entries) entries.push(request);
+        else requests.set(id, [request]);
+      }
       if (isListedThreadLineage(parent.lineage)) break;
       seen.add(id);
       id = parent.lineage.parentThreadId;
@@ -213,7 +277,29 @@ export function createEnvironmentThreadShellAtoms(input: {
   );
 
   const pendingRequestsAtom = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make((get) => pendingSubagentRequestsByThread(get(environmentThreadsAtom(environmentId)))),
+    Atom.make((get) => {
+      const threads = get(environmentThreadsAtom(environmentId));
+      // @effect-diagnostics-next-line globalDate:off - Shell request deadlines follow the local display clock.
+      const now = Date.now();
+      let earliest = Infinity;
+      const previous = Option.getOrUndefined(
+        get.self<ReturnType<typeof pendingSubagentRequestsByThread>>(),
+      );
+      const requests = pendingSubagentRequestsByThread(
+        threads,
+        now,
+        (at) => {
+          earliest = Math.min(earliest, at);
+        },
+        previous,
+      );
+      if (earliest !== Infinity) {
+        // @effect-diagnostics-next-line globalTimers:off - Refresh this registry exactly at the next question deadline.
+        const timer = setTimeout(() => get.refreshSelf(), earliest - now);
+        get.addFinalizer(() => clearTimeout(timer));
+      }
+      return requests;
+    }),
   );
 
   const environmentThreadIndexAtom = Atom.family((environmentId: EnvironmentId) =>
@@ -413,15 +499,47 @@ export function createEnvironmentThreadShellAtoms(input: {
       const children = requests.get(parent.threadId);
       if (children === undefined) return [];
       const threads = get(environmentThreadIndexAtom(parent.environmentId));
-      return children.map(({ threadId }) =>
-        scopedThread(parent.environmentId, threads.get(threadId)!, requests),
-      );
+      const next = children.flatMap(({ threadId }) => {
+        const thread = threads.get(threadId);
+        return thread ? [scopedThread(parent.environmentId, thread, requests)] : [];
+      });
+      // Keep priority order for badges and ordinary threads. In the captain's
+      // carousel, an arriving approval must never replace a card under the pointer.
+      if (!threads.get(parent.threadId)?.captain || next.length < 2) return next;
+      const previous = Option.getOrUndefined(get.self<ReadonlyArray<EnvironmentThreadShell>>());
+      if (!previous?.length) return next;
+      const incoming = new Map(next.map((row) => [row.id, row]));
+      const known: EnvironmentThreadShell[] = [];
+      for (const { id } of previous) {
+        const row = incoming.get(id);
+        if (row && incoming.delete(id)) known.push(row);
+      }
+      return [...known, ...incoming.values()];
     }).pipe(Atom.withEquality(arrayElementsEqual<EnvironmentThreadShell>));
+  });
+
+  // Subscribe to summaries only. A roster never loads any worker transcripts.
+  const captainWorkersAtomFamily = Atom.family((key: string) => {
+    const parent = parseThreadKey(key);
+    return Atom.make((get) => {
+      const requests = get(pendingRequestsAtom(parent.environmentId));
+      const index = get(environmentThreadIndexAtom(parent.environmentId));
+      return get(environmentThreadsAtom(parent.environmentId))
+        .filter((child) => inCaptainRoster(child, parent.threadId, index))
+        .map((child) => scopedThread(parent.environmentId, child, requests));
+    }).pipe(
+      Atom.withEquality(
+        (a: ReadonlyArray<EnvironmentThreadShell>, b: ReadonlyArray<EnvironmentThreadShell>) =>
+          a.length === b.length && a.every((row, i) => sameQuietThreadShell(row, b[i]!)),
+      ),
+    );
   });
 
   const noInputs = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([]);
   return {
     environmentThreadsAtom,
+    captainWorkersAtom: (ref: ScopedThreadRef | null) =>
+      ref === null ? noInputs : captainWorkersAtomFamily(threadKey(ref)),
     childThreadInputsAtom: (ref: ScopedThreadRef | null) =>
       ref === null ? noInputs : childThreadInputsAtomFamily(threadKey(ref)),
     environmentThreadIndexAtom,

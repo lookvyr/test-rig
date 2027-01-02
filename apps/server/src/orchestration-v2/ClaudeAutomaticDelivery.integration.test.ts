@@ -1,3 +1,4 @@
+import { layerTest as worktreeRestoreTest } from "../workspace/restoreMissingWorktree.ts";
 import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -313,6 +314,7 @@ it.effect.each(["child completion", "scheduled message", "user steering"] as con
                 ScheduledTaskService.layer.pipe(
                   Layer.provide(
                     ThreadManagementService.layerWithLegacyImporter.pipe(
+                      Layer.provide(worktreeRestoreTest),
                       Layer.provide(
                         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
                       ),

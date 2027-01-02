@@ -1,3 +1,4 @@
+import { selectCaptainConversation } from "@t3tools/client-runtime/state/captain";
 import { createWorktreeHandoffProjector } from "@t3tools/client-runtime/state/worktreeHandoff";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 import { useMemo, useRef, useState } from "react";
@@ -11,6 +12,7 @@ import type { ChatMessage } from "../../types";
 export function useThreadTimeline(
   thread: OrchestrationV2ThreadProjection | null | undefined,
   messages: ReadonlyArray<ChatMessage>,
+  hideCaptainWork = false,
 ) {
   const [projectHandoffs] = useState(createWorktreeHandoffProjector);
   const previous = useRef<{
@@ -31,7 +33,9 @@ export function useThreadTimeline(
     }
     const projection = deriveTimelineEntriesFromVisibleTurnItemsWithState(
       {
-        visibleTurnItems: projectHandoffs(thread?.visibleTurnItems ?? [], thread?.turnItems ?? []),
+        visibleTurnItems: hideCaptainWork
+          ? selectCaptainConversation(thread?.visibleTurnItems ?? [], thread?.thread.captain)
+          : projectHandoffs(thread?.visibleTurnItems ?? [], thread?.turnItems ?? []),
         optimisticMessages: messages.filter((message) => !committedIds.has(message.id)),
         attachmentUrlById,
         attempts: thread?.attempts ?? [],
@@ -42,5 +46,5 @@ export function useThreadTimeline(
     );
     previous.current = { threadId: thread?.thread.id, projection };
     return projection.entries;
-  }, [thread, messages, projectHandoffs]);
+  }, [thread, messages, projectHandoffs, hideCaptainWork]);
 }

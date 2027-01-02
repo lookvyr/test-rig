@@ -204,6 +204,51 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     });
   });
 
+  for (const resume of [false, true]) {
+    it(
+      "restricts Claude captains to the supplied MCP tools on " + (resume ? "resume" : "launch"),
+      () => {
+        const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+          modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+          nativeThreadId: "captain",
+          resume,
+          cwd: "/workspace",
+          environment: { OTHER: "kept", ENABLE_CLAUDEAI_MCP_SERVERS: "true" },
+          workspace: {
+            folders: [{ name: "infra", path: "/infra", isGitRepository: true }],
+            extraRoots: ["/infra"],
+          },
+          mcpServers: {},
+          toolScope: { browser: true, githubEnabled: true, backgroundWait: true },
+          skillCatalogue: "Run code directly.",
+          toolSearchOverride: "true",
+          tools: ["Bash", "Write"],
+          captain: true,
+        });
+        assert.deepEqual(options.tools, []);
+        assert.isTrue(options.strictMcpConfig);
+        assert.equal(
+          (options.settings as { env: Record<string, string> }).env.ENABLE_TOOL_SEARCH,
+          "false",
+        );
+        assert.deepEqual(options.env, { OTHER: "kept", ENABLE_CLAUDEAI_MCP_SERVERS: "false" });
+        const prompt = options.systemPrompt as { append: string };
+        assert.include(prompt.append, "through the Claude Code harness");
+        assert.include(prompt.append, "absolute path");
+        assert.include(prompt.append, "- infra (Git repository): /infra");
+        for (const ordinary of [
+          "Run code directly",
+          "pull_request_linking",
+          "delegate_task",
+          "preview_status",
+          "t3_background_wait",
+        ]) {
+          assert.notInclude(prompt.append, ordinary);
+        }
+      },
+    );
+  }
+
   it("grants a multi-folder thread's outside folders and lists them in the system prompt", () => {
     const workspace = {
       folders: [{ name: "infra", path: "/infra", isGitRepository: true }],

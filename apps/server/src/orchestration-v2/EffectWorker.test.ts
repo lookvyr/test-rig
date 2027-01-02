@@ -1,3 +1,4 @@
+import { cleanupSchedulesTest } from "./testkit/ScheduledTaskCleanup.ts";
 import * as EffectExecutor from "./EffectExecutor.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import { assert, it } from "@effect/vitest";
@@ -152,6 +153,7 @@ function makeExecutorLayer(input: {
       Layer.mergeAll(
         dependencies,
         RuntimePolicy.layer,
+        cleanupSchedulesTest,
         Layer.mock(ThreadManagementService.ThreadManagementService)({}),
         ServerSettings.layerTest(),
       ),

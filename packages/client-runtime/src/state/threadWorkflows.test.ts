@@ -12,6 +12,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 import {
   canRunIdleThreadCommand,
+  getUserQueuedThreadRuns,
   canSendThreadFollowUp,
   deriveThreadQueueWorkflowState,
   resolveLatestForkTarget,
@@ -58,6 +59,41 @@ describe("interactive thread follow-up readiness", () => {
     expect(canSendThreadFollowUp(v2Projection)).toBe(true);
     const p = runningProjection();
     expect(canSendThreadFollowUp({ ...p, runs: [{ ...p.runs[0]!, status: "queued" }] })).toBe(true);
+  });
+  it("lets a captain accept a message before the provider is ready", () => {
+    const p = runningProjection();
+    expect(
+      canSendThreadFollowUp({
+        ...p,
+        thread: { ...p.thread, captain: { promotedAt: "2027-01-01T00:00:00Z" } },
+        runs: [{ ...p.runs[0]!, status: "starting" }],
+      }),
+    ).toBe(true);
+  });
+  it("keeps worker reports and runs awaiting attribution out of a captain’s editable queue", () => {
+    const p = runningProjection();
+    const runs = ["user", "worker", "missing"].map((id, ordinal) => ({
+      ...p.runs[0]!,
+      ordinal,
+      id: RunId.make(id),
+      userMessageId: MessageId.make(id),
+      status: "queued" as const,
+    }));
+    const messages = [
+      { ...v2Projection.messages[0]!, id: runs[0]!.userMessageId, createdBy: "user" as const },
+      { ...v2Projection.messages[0]!, id: runs[1]!.userMessageId, createdBy: "agent" as const },
+    ];
+    const projection = {
+      ...p,
+      thread: { ...p.thread, captain: { promotedAt: "2027-01-01T00:00:00Z" } },
+      runs,
+      messages,
+    };
+    expect(getUserQueuedThreadRuns(projection)).toEqual([runs[0]]);
+    expect(deriveThreadQueueWorkflowState(projection).queuedRuns.map((r) => r.run.id)).toEqual([
+      "user",
+    ]);
+    expect(getUserQueuedThreadRuns({ ...projection, thread: p.thread })).toHaveLength(3);
   });
   it("allows native steering on the active root turn", () => {
     expect(canSendThreadFollowUp(runningProjection())).toBe(true);

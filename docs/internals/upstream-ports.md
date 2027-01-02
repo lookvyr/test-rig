@@ -1,5 +1,50 @@
 # Selected upstream ports
 
+## Captains
+
+Adapted [Captains](https://github.com/pingdotgg/t3code/pull/67294)
+for projects on a single Test Rig server, with the
+[Capy credit](https://github.com/pingdotgg/t3code/pull/71044),
+[group moves and undo](https://github.com/pingdotgg/t3code/pull/71072),
+[stable sidebar order](https://github.com/pingdotgg/t3code/pull/71104),
+[startup message delivery](https://github.com/pingdotgg/t3code/pull/71123)
+and [settlement behavior](https://github.com/pingdotgg/t3code/pull/71162).
+The port preserves local permissions, Jira and historical forks. Direct
+workers monitor their own PRs. The [linked machine extension](https://github.com/pingdotgg/t3code/pull/71131)
+depends on server linking and peer claims, which Test Rig omits.
+
+Follow-ups include [working captains](https://github.com/pingdotgg/t3code/pull/71290),
+[returning workers](https://github.com/pingdotgg/t3code/pull/71300),
+[PR updates behind queued work](https://github.com/pingdotgg/t3code/pull/71167),
+[nested worker visibility](https://github.com/pingdotgg/t3code/pull/71614),
+[stable folds](https://github.com/pingdotgg/t3code/pull/71699),
+[screen reader turn announcements](https://github.com/pingdotgg/t3code/pull/71743),
+[failure times](https://github.com/pingdotgg/t3code/pull/71395),
+[steered background work](https://github.com/pingdotgg/t3code/pull/71854),
+[refused follow-ups](https://github.com/pingdotgg/t3code/pull/71878),
+[scratch delegation](https://github.com/pingdotgg/t3code/pull/71893),
+[recovery after worker deletion](https://github.com/pingdotgg/t3code/pull/71918)
+and [deduplicating comments after restarting a PR watch](https://github.com/pingdotgg/t3code/pull/71930).
+The captain’s status line tracks the active run because Test Rig’s timeline
+hides the captain’s internal work. Only the most detailed announcement level
+reads individual steps.
+[Reports after usage limits](https://github.com/pingdotgg/t3code/pull/71266)
+already reach idle captains here, so a regression test covers that case.
+[Suggested replies](https://github.com/pingdotgg/t3code/pull/71353) depend
+on a separate prompt suggestion service absent from Test Rig.
+The [captain details card](https://github.com/pingdotgg/t3code/pull/67294)
+replaces the workspace panel while coordinating. A worker opens beside the
+captain, with files and diffs scoped to the worker’s checkout. The shared
+request card shows questions and approvals above the composer. The roster
+keeps Test Rig’s broader search and batch undo. The system brief describes
+one server, with local project selection, mid-turn updates and worker-owned
+PR watches. A worker can stay open after a merge without dropping its PR
+link. A finished worker can settle after delivering its result. Worktree
+cleanup now defaults to retaining settled checkouts and honors saved settings.
+
+See [using Captains](../user/captains.md) and
+[ownership and delivery](captain-mode-preparation.md#how-captains-work-in-test-rig).
+
 ## Nightly 7137
 
 Adapted five changes from [nightly 7137](https://github.com/pingdotgg/t3code/releases/tag/v0.1.19-nightly.20270101.7137).
@@ -110,9 +155,8 @@ Based on [nightly 6978](https://github.com/pingdotgg/t3code/tree/aeb0d6df6cba499
 
 ## Captain prerequisites
 
-[Captain preparation and port checklist](captain-mode-preparation.md) records
-the upstream revisions, delegation and watch changes, local decisions and
-the work that still belongs with [#67294](https://github.com/pingdotgg/t3code/pull/67294).
+[Captain preparation](captain-mode-preparation.md) records the changes to
+delegation and watches that preceded the feature.
 
 Adapted the common base's
 [PR watch service](https://github.com/pingdotgg/t3code/blob/6cadd6aeecf0a98843c777144a0c96f13f7c4ad4/apps/server/src/pullRequest/PullRequestWatchService.ts)

@@ -21,7 +21,13 @@ export function recordSettlement(sql: SqlClient.SqlClient, event: OrchestrationV
   switch (event.type) {
     case "thread.settled": {
       const thread = event.payload;
-      if (thread.worktreePath === null || thread.settledAt === null || thread.deletedAt !== null)
+      // A settled captain can still use this checkout.
+      if (
+        thread.captain != null ||
+        thread.worktreePath === null ||
+        thread.settledAt === null ||
+        thread.deletedAt !== null
+      )
         return sql`DELETE FROM pending_settle_scripts WHERE thread_id = ${event.threadId}`;
       return sql`
         INSERT INTO pending_settle_scripts (thread_id, event_id, project_id, worktree_path, settled_at)

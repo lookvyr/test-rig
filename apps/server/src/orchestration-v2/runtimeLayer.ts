@@ -42,6 +42,7 @@ import { layer as providerSessionManagerLayer } from "./ProviderSessionManager.t
 import { layer as providerRuntimeRecoveryLayer } from "./ProviderRuntimeRecoveryService.ts";
 import { layer as providerSwitchServiceLayer } from "./ProviderSwitchService.ts";
 import { layer as providerTurnControlServiceLayer } from "./ProviderTurnControlService.ts";
+import { layer as threadWorktreeRestoreLayer } from "../workspace/restoreMissingWorktree.ts";
 import { layer as providerTurnStartServiceLayer } from "./ProviderTurnStartService.ts";
 import { layer as runExecutionServiceLayer } from "./RunExecutionService.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
@@ -173,10 +174,23 @@ export const RunExecutionServiceLayerLive = runExecutionServiceLayer.pipe(
 const taskFoldersProvided = TaskFolders.layer.pipe(
   Layer.provide(Layer.merge(ProjectStore.layer, projectionStoreLayer)),
 );
-const providerTurnStartServiceProvided = providerTurnStartServiceLayer.pipe(
+export const ProjectSetupScriptRunnerLayerLive = projectSetupScriptRunnerLayer.pipe(
+  Layer.provide(WorktreeSetupTracker.layer),
+  Layer.provide(ProjectServiceLayerLive),
+);
+const worktreeRestoreProvided = threadWorktreeRestoreLayer.pipe(
   Layer.provide(
     Layer.mergeAll(
       taskFoldersProvided,
+      projectionStoreLayer,
+      ProjectServiceLayerLive,
+      ProjectSetupScriptRunnerLayerLive,
+    ),
+  ),
+);
+const providerTurnStartServiceProvided = providerTurnStartServiceLayer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
       contextHandoffServiceProvided,
       eventSinkProvided,
       idAllocatorLayer,
@@ -262,10 +276,6 @@ const threadManagementProvided = threadManagementServiceLayer.pipe(
       providerSessionManagerProvided,
     ),
   ),
-);
-export const ProjectSetupScriptRunnerLayerLive = projectSetupScriptRunnerLayer.pipe(
-  Layer.provide(WorktreeSetupTracker.layer),
-  Layer.provide(ProjectServiceLayerLive),
 );
 const managedProjectFoldersProvided = ManagedProjectFolders.layer.pipe(
   Layer.provide(ProjectServiceLayerLive),
@@ -358,7 +368,9 @@ export const OrchestrationV2LayerLive = Layer.mergeAll(
 
 export const OrchestrationV2ProductionLayerLive = Layer.mergeAll(
   eventSinkProvided,
-  OrchestrationV2LayerLive.pipe(Layer.provide(ProjectServiceLayerLive)),
+  OrchestrationV2LayerLive.pipe(
+    Layer.provide(Layer.merge(ProjectServiceLayerLive, scheduledTaskProvided)),
+  ),
   ProjectServiceLayerLive,
   managedProjectFoldersProvided,
   taskFoldersProvided,
@@ -373,6 +385,7 @@ export const OrchestrationV2ProductionLayerLive = Layer.mergeAll(
   providerContinuationWorkerProvided,
   agentSessionImporterProvided,
 ).pipe(
+  Layer.provide(worktreeRestoreProvided),
   Layer.provideMerge(providerAdapterRegistryProvided),
   Layer.provideMerge(providerContinuationRequestsLayer),
   Layer.provideMerge(storesLayer),

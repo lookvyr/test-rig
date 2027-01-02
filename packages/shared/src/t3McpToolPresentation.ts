@@ -88,6 +88,7 @@ export type T3McpToolSummaryAction =
   | "browser"
   | "html-preview"
   | "send-to-user"
+  | "status-update"
   | "html-render"
   | "device";
 
@@ -113,6 +114,8 @@ const T3_MCP_SERVER_ALIASES = new Set(["t3-code", "t3_code", "t3code", "test_rig
 const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
+  message_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
+  user_status_update: tool(["Update", "Updating", "Updated", "its status"], "status-update"),
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
   link_pull_request: tool(
     ["Link", "Linking", "Linked", "a pull request"],
@@ -404,6 +407,11 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   t3_thread_search: tool(["Search", "Searching", "Searched", "thread content"], "thread-search"),
   t3_thread_transfers: tool(["Read", "Reading", "Read", "thread transfers"], "thread-transfers"),
   t3_submit_output: tool(["Submit", "Submitting", "Submitted", "the result"], "submit-result"),
+  t3_captain_thread: tool(["Take over", "Taking over", "Took over", "a thread"], "thread-organize"),
+  t3_captain_thread_give_back: tool(
+    ["Give back", "Giving back", "Gave back", "a thread"],
+    "thread-organize",
+  ),
   t3_thread_group: tool(["Group", "Grouping", "Grouped", "a thread"], "thread-organize"),
   t3_thread_organize: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
   t3_thread_update: tool(["Update", "Updating", "Updated", "thread metadata"], "thread-update"),
@@ -511,6 +519,7 @@ const actionToolName = (name: string, input: unknown): string | undefined => {
   const action = (input as { readonly action?: unknown }).action;
   if (typeof action !== "string") return undefined;
   if (name === "preview_act") return "preview_" + action;
+  if (name === "t3_captain_thread" && action === "give_back") return "t3_captain_thread_give_back";
   if (name === "t3_queue" || name === "t3_pending_request") return name + "_" + action;
   if (name === "t3_thread_transfer") {
     if (action === "fork") return "t3_thread_fork";

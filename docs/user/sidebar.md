@@ -246,6 +246,9 @@ mentions, and direct links can still find and open those older conversations.
 thread title menu, choose **Auto-settle behavior → Never** to disable automatic
 settlement for this thread or **Follow settings** to restore it.
 
+You can [settle a captain](./captains.md#pull-requests-and-settling) while it works.
+Captains are excluded from automatic settlement.
+
 If you ask an agent to settle its own thread, settlement waits until its current
 turn completes successfully. A failed or interrupted turn leaves the thread active,
 as does a queued message waiting for a response. The pending request expires after
@@ -267,8 +270,11 @@ configured.
 
 To be asked before unpinning a thread, turn on **Settings → General → Unpin
 confirmation**.
-Worktree cleanup never settles a thread; it only considers threads already
-settled or archived.
+
+[Worktree cleanup](./source-control.md#worktree-cleanup) runs separately from
+settlement. An idle worker can inherit its parent’s eligibility for cleanup.
+[Captain workers](./captains.md#pull-requests-and-settling) can settle as soon
+as they deliver their results.
 
 Choose **Snooze → Indefinitely** to hide a thread without setting a timer.
 The ∞ symbol marks it in Snoozed. Choose **Custom…** for a date and time

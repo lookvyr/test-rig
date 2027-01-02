@@ -151,6 +151,7 @@ export interface EnvironmentThreadShell {
   readonly activeOrderKey: string | null;
   readonly activeOrderAt?: string | null;
   readonly group?: OrchestrationV2ThreadShell["group"];
+  readonly captain?: OrchestrationV2ThreadShell["captain"];
   readonly issues?: OrchestrationV2ThreadShell["issues"];
   readonly pullRequests: ReadonlyArray<import("@t3tools/contracts").ThreadPullRequestLink>;
   readonly linkedPullRequest?: ThreadLinkedPullRequest | null;
@@ -324,6 +325,7 @@ export function presentThreadShell(
     group: thread.group ?? null,
     activeOrderKey: thread.activeOrderKey ?? null,
     activeOrderAt: nullableIso(thread.activeOrderAt ?? null),
+    ...(thread.captain ? { captain: thread.captain } : {}),
     ...(thread.lastVisitedAt === undefined
       ? {}
       : { lastVisitedAt: nullableIso(thread.lastVisitedAt) }),

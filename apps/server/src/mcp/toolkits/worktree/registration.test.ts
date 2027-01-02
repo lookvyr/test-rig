@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { CAPTAIN_TOOLS } from "../../captainTools.ts";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import budget from "../../../provider/agentContextBudget.json" with { type: "json" };
 import { READ_ONLY_T3_MCP_TOOLS } from "../../AppMcpConfig.ts";
@@ -217,12 +218,24 @@ it.effect(
             .map((t) => t.name)
             .sort(),
         ).toEqual(["request_secret", "send_to_user", "t3_background_wait"]);
+        const captain = yield* McpSessionRegistry.issueActiveMcpCredential({
+          threadId: ThreadId.make("thread-captain"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          capabilities: new Set(["captain", "orchestration", "pull-requests"]),
+        });
+        const captainAuth = captain!.config.authorizationHeader;
+        const captainList = yield* listFor(captainAuth);
+        expect(captainList.map((tool) => tool.name).toSorted()).toEqual([...CAPTAIN_TOOLS].sort());
         expect(
-          fullList
+          yield* request(captainAuth, "tools/call", { name: "pull_request_create", arguments: {} }),
+        ).toContain("Captains cannot use this tool");
+        // Claude's preapprovals cover both roles. Only the active role is advertised.
+        const readOnly = new Set(
+          [...fullList, ...captainList]
             .filter((t) => t.annotations?.readOnlyHint === true && !t.name.startsWith("preview_"))
-            .map((t) => t.name)
-            .sort(),
-        ).toEqual([...READ_ONLY_T3_MCP_TOOLS].sort());
+            .map((t) => t.name),
+        );
+        expect([...readOnly].sort()).toEqual([...READ_ONLY_T3_MCP_TOOLS].sort());
         const send = request(auth, "tools/call", {
           name: "send_to_user",
           arguments: { message: "live message" },

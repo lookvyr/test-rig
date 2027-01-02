@@ -8,6 +8,7 @@ import {
   isCollapsedCursorAdjacentToInlineToken,
   parseSideChatCommand,
   parseThreadSlashCommand,
+  parseCaptainCommand,
   parseStandaloneComposerSlashCommand,
   prepareComposerChipInsertion,
   replaceTextRange,
@@ -25,6 +26,12 @@ describe("local thread commands", () => {
     expect(parseThreadSlashCommand("explain /clear")).toBeNull();
     expect(parseThreadSlashCommand("/forking")).toBeNull();
     expect(parseThreadSlashCommand("/clear extra")).toBeNull();
+    expect(parseThreadSlashCommand("/captain")).toBeNull();
+    expect(parseThreadSlashCommand("/captain", true)).toBe("captain");
+    expect(parseCaptainCommand("  /CAPTAIN  organize my release\n")).toEqual({
+      prompt: "organize my release",
+    });
+    expect(parseCaptainCommand("/captains")).toBeNull();
   });
 });
 

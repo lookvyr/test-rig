@@ -4,7 +4,7 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
-import type * as DateTime from "effect/DateTime";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type { EffectOutboxV2 } from "./EffectOutbox.ts";
 import type { ProjectionStoreV2 } from "./ProjectionStore.ts";
@@ -31,6 +31,14 @@ export const wasStoppedByAncestor = Effect.fnUntraced(function* (
   while (current.lineage.parentThreadId !== null) {
     const parentId = current.lineage.parentThreadId;
     if (!isAppOwnedChildOf(current, parentId) || visited.has(parentId)) break;
+    if (
+      current.takenOver != null &&
+      Date.parse(current.takenOver.at) > DateTime.toEpochMillis(requestedAt)
+    ) {
+      // A stop before the handoff could not have included this worker. Work
+      // already in progress may, however, have been stopped *after* the handoff.
+      requestedAt = DateTime.makeUnsafe(current.takenOver.at);
+    }
     if (
       yield* effectOutbox.hasDelegatedStopSince(
         parentId,

@@ -1,3 +1,13 @@
+import * as Struct from "effect/Struct";
+import {
+  markMovesTold,
+  captainBrief,
+  makeReadCaptainInstructions,
+  readCompactedAt,
+  readUntoldMoves,
+  withCaptainNote,
+  withUntoldMoves,
+} from "./captain.ts";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -16,18 +26,13 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
-import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
+import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
-import * as GitWorkflowService from "../git/GitWorkflowService.ts";
-import * as ProjectService from "../project/ProjectService.ts";
-import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { isBlockingRun } from "./CommandPolicy.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
@@ -171,25 +176,20 @@ export const layer: Layer.Layer<
   | EventSink.EventSinkV2
   | ContextHandoffService.ContextHandoffServiceV2
   | IdAllocator.IdAllocatorV2
-  | FileSystem.FileSystem
-  | GitWorkflowService.GitWorkflowService
-  | ProjectService.ProjectService
+  | ThreadWorktreeRestore
   | ProjectionStore.ProjectionStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
   | RunExecutionService.RunExecutionServiceV2
   | RuntimePolicy.RuntimePolicyV2
-  | TaskFolders.TaskFolders
 > = Layer.effect(
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
-    const fileSystem = yield* FileSystem.FileSystem;
-    const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
-    const projects = yield* ProjectService.ProjectService;
-    const taskFolders = yield* TaskFolders.TaskFolders;
+    const worktreeRestore = yield* ThreadWorktreeRestore;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+    const readCaptainInstructions = yield* makeReadCaptainInstructions;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
@@ -556,93 +556,35 @@ export const layer: Layer.Layer<
         });
         return;
       }
-      const { worktreePath, branch } = projection.thread;
-      // A task folder can miss its project folder or one repository's worktree, for example
-      // after storage cleanup; each comes back on the thread's branch.
-      const taskFolder =
-        worktreePath !== null && branch !== null
-          ? Option.getOrUndefined(yield* taskFolders.find(worktreePath))
-          : undefined;
-      if (taskFolder !== undefined && branch !== null) {
-        // The agent must not start in a folder that is not the thread's own: a worktree that came
-        // back as a link would put its edits in the original checkout.
-        const restoreFailure = yield* taskFolders.restore({ taskFolder, branch }).pipe(
-          Effect.tap((restored) =>
-            restored
-              ? Effect.logWarning("provider turn start recreated missing task folder checkouts", {
-                  threadId: projection.thread.id,
-                  root: taskFolder.root,
-                })
-              : Effect.void,
-          ),
-          Effect.as(null),
-          Effect.catch((error) => Effect.succeed(error)),
-        );
-        if (restoreFailure !== null) {
-          const now = yield* DateTime.now;
-          yield* Effect.logWarning("provider turn start failed to recreate task folder", {
-            threadId: projection.thread.id,
-            root: taskFolder.root,
-            detail: restoreFailure.detail,
-          });
-          yield* settleRunBeforeStart({
-            signal: "task-folder-restore-failure",
-            status: "failed",
-            now,
-            startedAt: now,
-            providerInstanceId: run.providerInstanceId,
-            itemProviderThreadId: providerThread.id,
-            item: {
-              type: "error",
-              title: "Could not lay out the thread's folder",
-              failure: makeProviderFailure({
-                class: "validation_error",
-                message: restoreFailure.detail,
-              }),
-            },
-            providerThreadUpdate: {
-              ...providerThread,
-              status: providerThread.nativeThreadRef === null ? "not_loaded" : "idle",
-              updatedAt: now,
-            },
-          });
-          return;
-        }
-      } else if (worktreePath !== null && branch !== null) {
-        const exists = yield* fileSystem
-          .exists(worktreePath)
-          .pipe(Effect.orElseSucceed(() => true));
-        if (!exists) {
-          const project = yield* projects.getById(projection.thread.projectId).pipe(
-            Effect.map(Option.getOrUndefined),
-            Effect.orElseSucceed(() => undefined),
-          );
-          if (project !== undefined) {
-            yield* Effect.logWarning("provider turn start recreating missing worktree", {
-              threadId: projection.thread.id,
-              worktreePath,
-              branch,
-            });
-            yield* gitWorkflow.pruneWorktrees({ cwd: project.workspaceRoot }).pipe(
-              Effect.andThen(
-                gitWorkflow.createWorktree({
-                  cwd: project.workspaceRoot,
-                  refName: branch,
-                  path: worktreePath,
-                }),
-              ),
-              Effect.catchCause((cause) =>
-                Cause.hasInterruptsOnly(cause)
-                  ? Effect.failCause(cause)
-                  : Effect.logWarning("provider turn start failed to recreate worktree", {
-                      threadId: projection.thread.id,
-                      worktreePath,
-                      cause: Cause.pretty(cause),
-                    }),
-              ),
-            );
-          }
-        }
+      const prepared = yield* Effect.result(worktreeRestore.prepare(projection.thread, run.id));
+      if (prepared._tag === "Failure") {
+        const now = yield* DateTime.now;
+        yield* Effect.logWarning("provider turn could not prepare the workspace", {
+          threadId: projection.thread.id,
+          cause: prepared.failure,
+        });
+        yield* settleRunBeforeStart({
+          signal: "worktree-restore-failure",
+          status: "failed",
+          now,
+          startedAt: now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: {
+            type: "error",
+            title: "Could not restore the thread's workspace",
+            failure: makeProviderFailure({
+              class: "validation_error",
+              message: prepared.failure.message,
+            }),
+          },
+          providerThreadUpdate: {
+            ...providerThread,
+            status: providerThread.nativeThreadRef === null ? "not_loaded" : "idle",
+            updatedAt: now,
+          },
+        });
+        return;
       }
       const selectInheritedBackgroundItems = (
         current: ProjectionStore.ProjectionRuntimeRecoveryState,
@@ -1186,7 +1128,8 @@ export const layer: Layer.Layer<
           nodeId: rootNode.id,
           providerInstanceId: run.providerInstanceId,
           occurredAt: now,
-          payload: runningRun,
+          // The thread can have moved to a captain since this start read its run.
+          payload: Struct.omit(runningRun, ["delegatedTaskId"]),
         },
         {
           id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
@@ -1222,7 +1165,7 @@ export const layer: Layer.Layer<
       const routableSubagents = projection.subagents.filter((subagent) =>
         RunExecutionService.canRouteRelatedSubagent(subagent.status),
       );
-      const userText = projectComposerContextForProvider({
+      const plainText = projectComposerContextForProvider({
         text: message.text,
         records: message.context?.records ?? [],
       });
@@ -1317,6 +1260,48 @@ export const layer: Layer.Layer<
       const deliveredAttemptIds = new Set(
         projection.providerTurns.map((turn) => turn.runAttemptId),
       );
+      const { thread } = projection;
+      const needsBrief =
+        (thread.captain != null || thread.captainEndedAt != null) && !isProviderCommand(message);
+      const tellCaptain = needsBrief && thread.captain != null;
+      const moves = tellCaptain
+        ? yield* readUntoldMoves(projectionStore, thread.id, message.id)
+        : [];
+      const instructions = tellCaptain ? yield* readCaptainInstructions() : null;
+      const brief = needsBrief
+        ? captainBrief(
+            thread,
+            projection.attempts.flatMap((attempt) => {
+              if (!deliveredAttemptIds.has(attempt.id)) return [];
+              const earlier = projection.runs.find((candidate) => candidate.id === attempt.runId);
+              if (
+                !earlier ||
+                earlier.ordinal >= run.ordinal ||
+                earlier.status === "rolled_back" ||
+                compactionMessageIds.has(earlier.userMessageId)
+              )
+                return [];
+              return [
+                {
+                  startedAt: attempt.startedAt ?? earlier.requestedAt,
+                  sameConversation:
+                    attempt.providerThreadId === runningProviderThread.id &&
+                    (attempt.nativeThreadId === undefined ||
+                      attempt.nativeThreadId === runningProviderThread.nativeThreadRef?.nativeId),
+                },
+              ];
+            }),
+            tellCaptain
+              ? yield* readCompactedAt(projectionStore, thread.id, runningProviderThread.id)
+              : null,
+            yield* DateTime.now,
+            instructions,
+          )
+        : "";
+      const notedText = tellCaptain
+        ? withUntoldMoves(withCaptainNote(plainText, message, instructions), moves)
+        : plainText;
+      const userText = brief === "" ? notedText : notedText + "\n\n" + brief;
       const acceptedAttempts = projection.attempts.filter(
         (source) =>
           source.providerThreadId === providerThread.id && deliveredAttemptIds.has(source.id),
@@ -1518,7 +1503,7 @@ export const layer: Layer.Layer<
               : question + "\n\n" + outputInstructions(run.outputSchema);
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
           yield* start({
-            ...(noteContinuation ? promptedInput : turnInput),
+            ...(noteContinuation || brief !== "" || moves.length > 0 ? promptedInput : turnInput),
             message: {
               ...turnInput.message,
               text: prompt,
@@ -1538,6 +1523,21 @@ export const layer: Layer.Layer<
                 : Effect.void,
             ),
           );
+          if (moves.length > 0) {
+            yield* markMovesTold(projectionStore, message, moves).pipe(
+              Effect.flatMap((updates) =>
+                updates.length === 0
+                  ? Effect.void
+                  : Effect.asVoid(eventSink.write({ events: updates })),
+              ),
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Could not record what a captain was told", {
+                  threadId: input.threadId,
+                  cause,
+                }),
+              ),
+            );
+          }
           // The provider already accepted the turn. A stale pending marker
           // can force a fresh thread later, but must not stop live ingestion.
           const nativeThreadId = runningProviderThread.nativeThreadRef?.nativeId;
@@ -1579,6 +1579,8 @@ export const layer: Layer.Layer<
           ),
         );
       const deliverySession =
+        brief === "" &&
+        moves.length === 0 &&
         effectiveHandoffs.length === 0 &&
         missedItems.length === 0 &&
         sideChatHandoff === undefined &&

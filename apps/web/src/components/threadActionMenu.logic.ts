@@ -23,6 +23,11 @@ export type ThreadActionMenuId =
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
+  | "leave-captain"
+  | "make-captain"
+  | "end-captain"
+  | "captains"
+  | `captain:${string}`
   | "rename"
   | "regenerate-title"
   | "mark-unread"
@@ -75,6 +80,10 @@ export interface ThreadActionMenuState extends ThreadActionState {
   readonly autoSettleEnabled: boolean;
   readonly canArchive: boolean;
   readonly confirmsDelete: boolean;
+  readonly captain?: boolean | undefined;
+  readonly captainBusy?: boolean;
+  readonly captainMove?: ContextMenuItem<ThreadActionMenuId> | null;
+  readonly canLeaveCaptain?: boolean;
   readonly membership?: ContextMenuItem<ThreadActionMenuId> | undefined;
   readonly snoozePresets: ReadonlyArray<SnoozePreset>;
   /** Only the open thread may advertise commands that act on the current route. */
@@ -170,6 +179,22 @@ export function buildThreadActionMenuItems(state: ThreadActionMenuState): Thread
     );
   }
   if (state.membership) status.push(state.membership);
+  if (state.captainMove && !locked) status.push(state.captainMove);
+  if (state.canLeaveCaptain)
+    status.push({
+      id: "leave-captain",
+      label: "Remove from captain",
+      icon: "ship-wheel",
+      disabled: locked,
+    });
+  if (state.captain !== undefined) {
+    status.push({
+      id: state.captain ? "end-captain" : "make-captain",
+      label: state.captain ? "Stop being captain" : "Make captain",
+      icon: "ship-wheel",
+      disabled: locked || !!state.captainBusy,
+    });
+  }
   if (state.canToggleRead) {
     status.push(
       state.isUnread

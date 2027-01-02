@@ -957,11 +957,8 @@ export const StorageCleanupReport = Schema.Struct({
 });
 export type StorageCleanupReport = typeof StorageCleanupReport.Type;
 
-/**
- * Test Rig removes a worktree as soon as its threads settle unless the user
- * changes this rule, so settled cleanup defaults to 0 days rather than off.
- */
-export const DEFAULT_WORKTREE_SETTLED_AFTER_DAYS = 0;
+/** Settling a worker keeps its checkout ready for follow-ups unless cleanup is enabled. */
+export const DEFAULT_WORKTREE_SETTLED_AFTER_DAYS = null;
 
 export const StorageCleanupSettings = Schema.Struct({
   worktreeKeepWhen: WorktreeKeepWhen.pipe(
@@ -1013,6 +1010,11 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Labs. Membership stays on this machine when disabled. */
   threadGroupsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /**
+   * Beta: captains, threads that delegate their work and message the user on purpose. Off stops new
+   * promotions; a thread that is already a captain stays one.
+   */
+  captainsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Server-maintained history keeps old worktree folders eligible for cleanup. */
   previousWorktreesDirectories: Schema.Array(TrimmedString).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
@@ -1263,6 +1265,7 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   worktreesDirectory: Schema.optionalKey(TrimmedString),
   fastWorktreeCheckout: Schema.optionalKey(Schema.Boolean),
+  captainsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
   threadGroupsEnabled: Schema.optionalKey(Schema.Boolean),

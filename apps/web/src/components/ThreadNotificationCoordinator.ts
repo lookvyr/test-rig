@@ -272,63 +272,81 @@ export function startThreadNotifications(registry: AtomRegistry.AtomRegistry, ro
       const state = previous.get(id);
       if (live && state) present(environmentId, id, state, kind);
     });
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    let visibleRequests: ReturnType<typeof pendingSubagentRequestsByThread> | undefined;
+    const observe = (rows: ReadonlyArray<OrchestrationV2ThreadShell>) => {
+      const resumed = live === null;
+      live = rows;
+      const now = Date.now();
+      clearTimeout(deadline);
+      let earliest = Infinity;
+      const children = pendingSubagentRequestsByThread(
+        rows,
+        now,
+        (at) => {
+          earliest = Math.min(earliest, at);
+        },
+        visibleRequests,
+      );
+      visibleRequests = children;
+      if (earliest !== Infinity) {
+        deadline = setTimeout(() => observe(rows), earliest - now);
+      }
+      const next = new Map<ThreadId, ObservedThread>();
+      const changed: Array<[ObservedThread | undefined, ObservedThread]> = [];
+      for (const row of rows) {
+        if (!isListedThreadLineage(row.lineage) || row.deletedAt !== null) continue;
+        const prior = previous.get(row.id);
+        const childRequest = children.get(row.id)?.[0] ?? null;
+        if (
+          !resumed &&
+          prior?.source === row &&
+          prior.childRequest?.id === childRequest?.id &&
+          prior.childRequest?.kind === childRequest?.kind
+        ) {
+          next.set(row.id, prior);
+          continue;
+        }
+        const state = readThread(environmentId, row, childRequest, prior, now);
+        next.set(row.id, state);
+        changed.push([prior, state]);
+        if (
+          row.archivedAt !== null ||
+          !inScope(environmentId, state) ||
+          (prior && state.visitedAt > prior.visitedAt)
+        )
+          close(threadKey({ environmentId, threadId: row.id }));
+      }
+      for (const id of previous.keys())
+        if (!next.has(id)) close(threadKey({ environmentId, threadId: id }));
+      previous = next;
+      gate.retain(new Set(next.keys()));
+      for (const [prior, state] of changed) {
+        gate.observe(state.source.id, prior, state, {
+          archived: state.source.archivedAt !== null,
+          snoozed: state.snoozed,
+          // Interrupted, rolled-back and cancelled runs never reach the completed state.
+          quiet:
+            !inScope(environmentId, state) ||
+            state.source.latestRunStopRequested === true ||
+            state.source.latestRunQuiet === true ||
+            state.source.status === "interrupted" ||
+            state.source.status === "cancelled" ||
+            state.source.status === "rolled_back",
+        });
+      }
+    };
     const unsubscribe = registry.subscribe(
       environmentShell.stateValueAtom(environmentId),
       (shell) => {
         if (shell.status !== "live" || Option.isNone(shell.snapshot)) {
+          clearTimeout(deadline);
           live = null;
           gate.pause();
           return;
         }
         const rows = shell.snapshot.value.threads;
-        if (rows === live) return;
-        const resumed = live === null;
-        live = rows;
-        const children = pendingSubagentRequestsByThread(rows);
-        const next = new Map<ThreadId, ObservedThread>();
-        const changed: Array<[ObservedThread | undefined, ObservedThread]> = [];
-        const now = Date.now();
-        for (const row of rows) {
-          if (!isListedThreadLineage(row.lineage) || row.deletedAt !== null) continue;
-          const prior = previous.get(row.id);
-          const childRequest = children.get(row.id)?.[0] ?? null;
-          if (
-            !resumed &&
-            prior?.source === row &&
-            prior.childRequest?.id === childRequest?.id &&
-            prior.childRequest?.kind === childRequest?.kind
-          ) {
-            next.set(row.id, prior);
-            continue;
-          }
-          const state = readThread(environmentId, row, childRequest, prior, now);
-          next.set(row.id, state);
-          changed.push([prior, state]);
-          if (
-            row.archivedAt !== null ||
-            !inScope(environmentId, state) ||
-            (prior && state.visitedAt > prior.visitedAt)
-          )
-            close(threadKey({ environmentId, threadId: row.id }));
-        }
-        for (const id of previous.keys())
-          if (!next.has(id)) close(threadKey({ environmentId, threadId: id }));
-        previous = next;
-        gate.retain(new Set(next.keys()));
-        for (const [prior, state] of changed) {
-          gate.observe(state.source.id, prior, state, {
-            archived: state.source.archivedAt !== null,
-            snoozed: state.snoozed,
-            // Interrupted, rolled-back and cancelled runs never reach the completed state.
-            quiet:
-              !inScope(environmentId, state) ||
-              state.source.latestRunStopRequested === true ||
-              state.source.latestRunQuiet === true ||
-              state.source.status === "interrupted" ||
-              state.source.status === "cancelled" ||
-              state.source.status === "rolled_back",
-          });
-        }
+        if (rows !== live) observe(rows);
       },
       { immediate: true },
     );
@@ -341,6 +359,7 @@ export function startThreadNotifications(registry: AtomRegistry.AtomRegistry, ro
       close: () => {
         unsubscribe();
         gate.clear();
+        clearTimeout(deadline);
         for (const id of previous.keys()) close(threadKey({ environmentId, threadId: id }));
         previous.clear();
       },

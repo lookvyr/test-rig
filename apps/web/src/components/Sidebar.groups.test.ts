@@ -25,7 +25,7 @@ describe("manual groups", () => {
     const all = [one, ungrouped, two, other, three];
     expect(groupShelf(all, null, new Set([group.id]))).toBe(all);
     expect(groupShelf(all, local, new Set())).toEqual([
-      { heading: group, count: 3, collapsed: false, attention: 0 },
+      { heading: group, members: [one, two, three], collapsed: false, attention: 0 },
       one,
       two,
       three,
@@ -33,7 +33,7 @@ describe("manual groups", () => {
       other,
     ]);
     expect(groupShelf(all, local, new Set([group.id]))).toEqual([
-      { heading: group, count: 3, collapsed: true, attention: 0 },
+      { heading: group, members: [one, two, three], collapsed: true, attention: 0 },
       ungrouped,
       other,
     ]);
@@ -57,7 +57,12 @@ describe("manual groups", () => {
     expect(
       groupShelf([approval, question, plan, thread("quiet")], local, new Set([group.id])),
     ).toEqual([
-      { heading: group, count: 4, collapsed: true, attention: 3 },
+      {
+        heading: group,
+        members: [approval, question, plan, thread("quiet")],
+        collapsed: true,
+        attention: 3,
+      },
       approval,
       question,
       plan,

@@ -7,7 +7,14 @@ import { splitPromptIntoComposerSegments } from "./composer-editor-mentions";
 import { INLINE_TERMINAL_CONTEXT_PLACEHOLDER } from "./lib/terminalContext";
 
 export type ComposerTriggerKind = "path" | "slash-command" | "skill";
-export type ComposerSlashCommand = "model" | "plan" | "default" | "side" | "fork" | "clear";
+export type ComposerSlashCommand =
+  | "model"
+  | "plan"
+  | "default"
+  | "side"
+  | "fork"
+  | "clear"
+  | "captain";
 
 export interface ComposerTrigger {
   kind: ComposerTriggerKind;
@@ -289,9 +296,22 @@ export function detectComposerTrigger(text: string, cursorInput: number): Compos
   };
 }
 
-/** These commands are local. A dismissed menu must not turn them into provider messages. */
-export function parseThreadSlashCommand(text: string): "fork" | "clear" | null {
+/**
+ * `/captain [prompt]` as the whole message: the thread becomes a captain, or starts as one, and
+ * the prompt is sent to it.
+ */
+export function parseCaptainCommand(text: string): { prompt: string } | null {
+  const match = /^\/captain(?=\s|$)([\s\S]*)$/i.exec(text.trim());
+  return match ? { prompt: (match[1] ?? "").trim() } : null;
+}
+
+/** Keep installed provider commands available when the local action is off. */
+export function parseThreadSlashCommand(
+  text: string,
+  captainAvailable = false,
+): "fork" | "clear" | "captain" | null {
   const command = text.trim().toLowerCase();
+  if (captainAvailable && command === "/captain") return "captain";
   return command === "/fork" ? "fork" : command === "/clear" ? "clear" : null;
 }
 

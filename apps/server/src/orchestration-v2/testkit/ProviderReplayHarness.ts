@@ -1,3 +1,5 @@
+import { cleanupSchedulesTest } from "./ScheduledTaskCleanup.ts";
+import { layerTest as worktreeRestoreTest } from "../../workspace/restoreMissingWorktree.ts";
 import * as CommandOutputHub from "../CommandOutputHub.ts";
 import type { V2DatabaseImportError } from "../../persistence/initializeV2Database.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -367,6 +369,7 @@ export function makeOrchestratorV2ReplayLayerWithRegistry<Error>(
     ),
   );
   const providerTurnStartServiceProvided = ProviderTurnStartService.layer.pipe(
+    Layer.provide(worktreeRestoreTest),
     Layer.provide(
       Layer.mergeAll(
         TaskFolders.layerTest,
@@ -459,6 +462,7 @@ export function makeOrchestratorV2ReplayLayerWithRegistry<Error>(
         providerTurnStartServiceProvided,
         runtimeRequestServiceProvided,
         threadTitleRegenerationTestLayer,
+        cleanupSchedulesTest,
         runtimeLayer,
         serverSettingsLayer,
         threadManagementProvided,

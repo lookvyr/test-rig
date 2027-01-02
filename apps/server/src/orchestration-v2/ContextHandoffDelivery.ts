@@ -7,6 +7,21 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { historyCost, renderHistory, selectHistory } from "./ContextHandoffBudget.ts";
 
+// A first word with a second slash is a path, not a command.
+const SLASH_COMMAND = /^\s*\/[^\s/]+(?:\s|$)/u;
+// Keep commands in quoted user text inert.
+const QUOTED_SLASH_COMMAND = /(?<=^|\s)\/(?=[^\s/]+(?:\s|$))/gu;
+/** A raw DEL in a prompt can make Claude Code send a cut-off request (anthropics/claude-code#94055). */
+export const withVisibleDel = (text: string) => text.replaceAll("\u007f", "␡");
+export const quoteStoredText = (text: string) =>
+  withVisibleDel(text.replace(QUOTED_SLASH_COMMAND, "/\u2060"));
+
+/** Providers only run a native command that opens the prompt, so its turn defers inline context to the next one. */
+export const isSlashCommandMessage = (message: {
+  readonly role: string;
+  readonly text: string;
+}): boolean => message.role === "user" && SLASH_COMMAND.test(message.text);
+
 /**
  * Persist before/after injection: an ambiguous pending delivery requires a fresh native thread.
  * Run `unsent` when the provider refused the turn before reading the prompt, so that

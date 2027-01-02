@@ -225,9 +225,21 @@ export function buildCodexDeveloperInstructions(
 /** Stable app context survives model-provided collaboration-mode prompts. */
 export function buildCodexAdditionalContext(
   runtime: CodexRuntimeInfo,
-  toolsAvailable: boolean | { readonly browser: boolean; readonly device: boolean } = true,
+  toolsAvailable:
+    | boolean
+    | { readonly browser: boolean; readonly device: boolean; readonly captain?: boolean } = true,
   sideChat = false,
 ): Record<string, V2TurnStartParams__AdditionalContextEntry> {
+  const captain = typeof toolsAvailable !== "boolean" && toolsAvailable.captain;
+  const runtimeEntry = {
+    kind: "application" as const,
+    value: buildRuntimeInstructions({
+      harness: "Codex",
+      ...runtime,
+      tools: captain ? undefined : runtime.tools,
+    }),
+  };
+  if (captain) return { test_rig_runtime: runtimeEntry };
   const browser = typeof toolsAvailable === "boolean" ? toolsAvailable : toolsAvailable.browser;
   return {
     // Separate keys keep each value under Codex's per-entry cap. Codex emits
@@ -238,10 +250,7 @@ export function buildCodexAdditionalContext(
         { kind: "application" as const, value: section },
       ]),
     ),
-    test_rig_runtime: {
-      kind: "application",
-      value: buildRuntimeInstructions({ harness: "Codex", ...runtime }),
-    },
+    test_rig_runtime: runtimeEntry,
     ...(browser
       ? {
           test_rig_tools: {

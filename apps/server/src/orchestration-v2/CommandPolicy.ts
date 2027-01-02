@@ -1,5 +1,5 @@
 import {
-  type ChatAttachment,
+  isNativeMaintenanceCommand,
   CommandId,
   ModelSelection,
   type OrchestrationV2Command,
@@ -133,16 +133,7 @@ type MessageDispatchMode = Extract<
   { readonly type: "message.dispatch" }
 >["dispatchMode"];
 
-export function isNativeMaintenanceCommand(message: {
-  readonly text: string;
-  readonly attachments: ReadonlyArray<ChatAttachment>;
-  readonly context?: import("@t3tools/contracts").OrchestrationMessageContext | undefined;
-}): boolean {
-  return (
-    message.attachments.length === 0 &&
-    ["/compact", "/logout"].includes(message.text.trim().toLowerCase())
-  );
-}
+export { isNativeMaintenanceCommand };
 
 export function providerTurnCapabilities(
   projection: Pick<OrchestrationV2ThreadProjection, "providerThreads" | "providerSessions">,

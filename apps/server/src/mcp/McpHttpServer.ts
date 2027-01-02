@@ -49,6 +49,7 @@ import {
 import packageJson from "../../package.json" with { type: "json" };
 import type * as ServerConfig from "../config.ts";
 import { saveScreenshot, savedScreenshotMetadata, snapshotMetadata } from "./PreviewSnapshot.ts";
+import { CAPTAIN_TOOL_REFUSAL, CAPTAIN_TOOLS } from "./captainTools.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
@@ -430,7 +431,39 @@ const AttachmentRegistrationLive = compactToolkit(AttachmentHandlersLive);
 
 export const PullRequestsToolkitRegistrationLive = compactToolkit(PullRequestsToolkitHandlersLive);
 
+const isCaptain = Effect.map(
+  Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+  Option.exists((scope) => scope.capabilities.has("captain")),
+);
+
+/** A thread that became a captain can still name a tool from its earlier turns. */
+const layerCaptainCalls = McpServer.middleware()(
+  (effect, { method, target }) =>
+    method !== "tools/call" || CAPTAIN_TOOLS.has(target)
+      ? effect
+      : Effect.flatMap(isCaptain, (captain) =>
+          captain
+            ? Effect.fail(new McpSchema.InvalidParams({ message: CAPTAIN_TOOL_REFUSAL }))
+            : effect,
+        ),
+  { global: true },
+);
+
+// Discovery and direct calls both enforce the role, even for a resumed provider
+// with a cached list of tools from before the promotion.
+export const captainToolRestrictions = Layer.mergeAll(
+  layerCaptainCalls,
+  McpServer.visibility(
+    ({ method, target }) =>
+      method !== "tools/list" || CAPTAIN_TOOLS.has(target)
+        ? Effect.succeed(true)
+        : Effect.map(isCaptain, (captain) => !captain),
+    { global: true },
+  ),
+);
+
 const registrations = Layer.mergeAll(
+  captainToolRestrictions,
   PreviewToolkitRegistrationLive,
   OrchestratorToolkitRegistrationLive,
   ThreadToolkitRegistrationLive,

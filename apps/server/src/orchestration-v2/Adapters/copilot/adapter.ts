@@ -486,17 +486,20 @@ export function copilotSystemMessage(
   mcp: McpProviderSession.McpProviderSessionConfig | undefined,
   policy: Pick<ProviderAdapter.ProviderAdapterV2RuntimePolicy, "cwd" | "workspace">,
 ): string {
-  const tools = runtimeToolScope(mcp);
+  const captain = McpProviderSession.isCaptainSession(mcp);
+  const tools = captain ? undefined : runtimeToolScope(mcp);
+  const runtime = buildRuntimeInstructions({
+    harness: "GitHub Copilot CLI",
+    tools,
+    runtimePolicy: policy,
+  });
+  if (captain) return runtime;
   return [
     t3OrchestrationSystemPrompt(mcp !== undefined),
     mcp?.skillCatalogue,
     tools?.browser ? T3_CODE_BROWSER_TOOL_INSTRUCTIONS : undefined,
     tools?.backgroundWait ? BACKGROUND_WAIT_INSTRUCTIONS : undefined,
-    buildRuntimeInstructions({
-      harness: "GitHub Copilot CLI",
-      tools,
-      runtimePolicy: policy,
-    }),
+    runtime,
   ]
     .filter((part) => part !== undefined)
     .join("\n\n");
@@ -1901,6 +1904,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         /** What the user allowed for a running call: Copilot asks for a path, then for the call itself. */
         const approved = new Map<string, string>();
         const autoTier = copilotAutoTier(selection);
+        const captain = McpProviderSession.isCaptainSession(config.mcp);
         return {
           model: copilotModel(selection),
           ...(needsExperimentalMode(autoTier)
@@ -1911,7 +1915,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
           ...(autoTier === undefined ? {} : { github: { capi: { autoTier } } }),
           clientName: "test_rig",
           workingDirectory: config.cwd,
-          enableConfigDiscovery: true,
+          enableConfigDiscovery: !captain,
           systemMessage: { mode: "append", content: config.systemMessage },
           inference: copilotInference(selection, models),
           events: {
@@ -2098,7 +2102,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             disabledServers: [...withheldServers],
           },
           skills: {
-            enabled: true,
+            enabled: !captain,
             directories: config.user.skillDirectories,
             disabledSkills: [...config.user.disabledSkills],
           },
@@ -2111,6 +2115,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
               : { programmaticToolCalling: { enabled: config.user.programmaticToolCalling } }),
             // It starts whatever command the project's `.github/lsp.json` names.
             ...(config.trusted ? {} : { excludedTools: ["lsp"] }),
+            ...(captain ? { availableTools: ["mcp:*"] } : {}),
           },
           hooks: { enableRepositoryHooks: config.trusted },
           filesystem: {
@@ -2149,9 +2154,10 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         state.policy = policy;
         const threadCwd = policy.cwd ?? cwd;
         const mcp = McpProviderSession.readMcpProviderSession(state.appThreadId);
+        const captain = McpProviderSession.isCaptainSession(mcp);
         const config: SessionConfig = {
           cwd: threadCwd,
-          trusted: policy.runtimeMode === "full-access",
+          trusted: !captain && policy.runtimeMode === "full-access",
           extraRoots: policy.workspace?.extraRoots ?? [],
           mcp,
           user: copilotUserSettings(
@@ -2225,7 +2231,10 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         state.rules = config.user.rules;
         const agent = state.created ? null : undefined;
         state.created = true;
-        if (!config.trusted) {
+        if (captain) {
+          // Even an already trusted checkout cannot add hooks or agent tools to a captain.
+          yield* copilotCall("project.commands", () => session.withholdAgentServers());
+        } else if (!config.trusted) {
           const trusted = yield* copilotCall("folderTrust.isTrusted", () =>
             session.trustsProject(config.cwd),
           ).pipe(

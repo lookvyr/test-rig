@@ -1,6 +1,6 @@
 import * as DateTime from "effect/DateTime";
-import { makeTestThread } from "../test/threadFixtures";
-import type { ThreadRunSummary } from "@t3tools/client-runtime/state/models";
+import { makeTestThread, v2ThreadShell } from "../test/threadFixtures";
+import { presentThreadShell, type ThreadRunSummary } from "@t3tools/client-runtime/state/models";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   archiveSelectedThreadEntries,
@@ -25,6 +25,7 @@ import {
   resolveProjectStatusIndicator,
   resolveSidebarStageBadgeLabel,
   resolveThreadRowClassName,
+  resolveCaptainSidebarStatus,
   resolveSidebarV2Status,
   resolveThreadStatusPill,
   resolveWorkingStartedAt,
@@ -835,8 +836,37 @@ describe("Working shelf", () => {
     },
   });
 
+  it("shows a captain’s live worker clock between turns and keeps input ahead of work", () => {
+    const captain = makeTestThread({ id: ThreadId.make("captain") });
+    const worker = {
+      ...presentThreadShell(busy.environmentId, v2ThreadShell),
+      runtime: busy.runtime,
+      lineage: {
+        ...busy.lineage,
+        parentThreadId: captain.id,
+        relationshipToParent: "subagent" as const,
+      },
+    };
+    expect(resolveCaptainSidebarStatus("ready", captain, [worker], [])).toEqual({
+      status: "working",
+      workingSince: worker.runtime!.updatedAt,
+    });
+    expect(resolveCaptainSidebarStatus("input", captain, [worker], [])).toEqual({
+      status: "input",
+      workingSince: null,
+    });
+    expect(resolveCaptainSidebarStatus("ready", captain, [worker], [worker]).status).toBe("ready");
+    expect(
+      resolveCaptainSidebarStatus("ready", captain, [{ ...worker, blockedOnThreadWait: true }], [])
+        .status,
+    ).toBe("ready");
+  });
+
   it("folds active and background work but keeps attention and failures visible", () => {
     expect(isSidebarThreadWorking(busy)).toBe(true);
+    expect(isSidebarThreadWorking({ ...busy, captain: { promotedAt: busy.createdAt } })).toBe(
+      false,
+    );
     for (const status of ["queued", "preparing", "starting", "waiting"] as const) {
       expect(isSidebarThreadWorking({ ...busy, runtime: { ...busy.runtime!, status } })).toBe(true);
     }

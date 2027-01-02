@@ -1,3 +1,4 @@
+import { originalTaskId } from "../orchestration-v2/captain.ts";
 import * as Digest from "effect/crypto/Digest";
 import { withDispatchModeLimit, loadAfterPendingWake } from "./dispatchAccess.ts";
 import type { OrchestratorV2DispatchResult } from "../orchestration-v2/Orchestrator.ts";
@@ -27,6 +28,7 @@ import {
   liveQuestionRequestIds,
   latestProviderTurnForAttempt,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+  orchestratorMcpQueueSendNext,
   ProviderRequestKind,
   SECRET_REQUEST_UNSAVED_NOTE,
   TurnItemId,
@@ -264,6 +266,7 @@ function threadManagementFailure(error: unknown): OrchestratorMcpFailure {
     case "ThreadManagementRunOutputRejectedError":
       return failure("invalid_request", error.message);
     case "ThreadManagementThreadArchivedError":
+    case "WorktreeRestoreError":
     case "ThreadManagementNoSteerableRunError":
       return failure("thread_not_sendable", error.message);
     case "ThreadManagementThreadNotInterruptibleError":
@@ -649,7 +652,8 @@ function directChildTaskIds(
   returnedRunIds: ReadonlySet<RunId | null>,
 ): ReadonlyArray<NodeId> {
   const ids = new Set<NodeId>();
-  if (target.thread.forkedFrom?.type === "node") ids.add(target.thread.forkedFrom.nodeId);
+  const firstTaskId = originalTaskId(target.thread);
+  if (firstTaskId !== undefined) ids.add(firstTaskId);
   for (const run of target.runs) {
     if (returnedRunIds.has(run.id) && run.delegatedTaskId !== undefined) {
       ids.add(run.delegatedTaskId);
@@ -673,8 +677,7 @@ function directAppOwnedChildTasks(
     (task) =>
       task.origin === "app_owned" &&
       task.threadId === parent.thread.id &&
-      task.id ===
-        (target.thread.forkedFrom?.type === "node" ? target.thread.forkedFrom.nodeId : undefined) &&
+      task.id === originalTaskId(target.thread) &&
       task.childThreadId === target.thread.id,
   );
   const taskIds = new Set(
@@ -966,8 +969,6 @@ function taskPrompt(input: OrchestratorMcpDelegateTaskInput): string {
     : `Act as the ${input.role} sub-agent for this task.\n\n${input.task}`;
 }
 
-const encodeQueueAction = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
-
 function queueSendNext(
   callerId: ThreadId,
   input: OrchestratorMcpThreadSendInput,
@@ -981,17 +982,16 @@ function queueSendNext(
   ) {
     return undefined;
   }
-  if (result.delivery === "started") {
-    return "The thread was idle, so this started immediately. Omit mode on the next send unless it should wait for a later turn.";
-  }
   // A retry can find a queued message that has since started or finished.
-  if (result.delivery !== "queued" || result.run.status !== "queued") return undefined;
-  const action = encodeQueueAction({
-    action: "promote_to_steer",
+  if (
+    result.delivery !== "started" &&
+    (result.delivery !== "queued" || result.run.status !== "queued")
+  )
+    return undefined;
+  return orchestratorMcpQueueSendNext(result.delivery, {
     threadId: input.threadId,
     queuedRunId: result.run.id,
   });
-  return `The current turn cannot see this queued message. If it needs the information now, call t3_queue with ${action}. Leave later work queued. Omit mode on the next send unless it should wait for a later turn.`;
 }
 
 function threadSettlement(
@@ -2896,8 +2896,7 @@ const make = Effect.gen(function* () {
                     runSetupScript:
                       workspaceStrategy.type === "worktree" &&
                       interactionMode === "default" &&
-                      isOfferedRuntimeMode(runtimeMode) &&
-                      input.runSetupScript !== false,
+                      isOfferedRuntimeMode(runtimeMode),
                   }),
             })
             .pipe(
@@ -3018,8 +3017,7 @@ const make = Effect.gen(function* () {
               run.id === current.childRunId ||
               (run.delegatedTaskId === undefined &&
                 run.userMessageId.startsWith("async-answer:") &&
-                child.thread.forkedFrom?.type === "node" &&
-                child.thread.forkedFrom.nodeId === input.taskId)),
+                originalTaskId(child.thread) === input.taskId)),
         );
         const orphan =
           cancellation !== undefined &&
@@ -3537,9 +3535,7 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.mapError(threadManagementFailure));
         const status = result.run?.status ?? "idle";
-        const taskId =
-          result.run?.delegatedTaskId ??
-          (target.thread.forkedFrom?.type === "node" ? target.thread.forkedFrom.nodeId : undefined);
+        const taskId = result.run?.delegatedTaskId ?? originalTaskId(target.thread);
         // A task this thread delegated wakes it when it ends, so a timed-out wait need not repeat.
         // Read tasks and requests again: either can change while the wait runs.
         const ownedTask =

@@ -24,6 +24,7 @@ export const RIGHT_PANEL_KINDS = [
   "terminal",
   "agents",
   "side-chat",
+  "thread",
   "pull-request",
   "issues",
 ] as const;
@@ -40,10 +41,11 @@ export type RightPanelSurface =
       activeTerminalId: string;
       splitDirection?: "horizontal" | "vertical";
     }
-  | { id: "diff"; kind: "diff" }
+  | { id: "diff" | `diff:${string}`; kind: "diff"; sourceThreadId?: ThreadId }
   | { id: "files"; kind: "files" }
   | {
-      id: `file:${string}` | `attachment:${string}`;
+      id: `file:${string}` | `thread-file:${string}` | `attachment:${string}`;
+      sourceThreadId?: ThreadId;
       attachment?: ChatFileAttachment;
       kind: "file";
       relativePath: string;
@@ -51,8 +53,13 @@ export type RightPanelSurface =
       revealRequestId: number;
     }
   | { id: "agents"; kind: "agents" }
+  | { id: `thread:${string}`; kind: "thread"; threadId: ThreadId }
   | { id: `side-chat:${string}`; kind: "side-chat"; threadId: ThreadId }
-  | { id: "pull-request"; kind: "pull-request" }
+  | {
+      id: "pull-request" | `pull-request:${string}`;
+      kind: "pull-request";
+      sourceThreadId?: ThreadId;
+    }
   | { id: "issues"; kind: "issues" };
 
 const RIGHT_PANEL_STORAGE_KEY = "t3code:right-panel-state:v2";
@@ -69,12 +76,20 @@ interface RightPanelStoreState {
   byThreadKey: Record<string, ThreadRightPanelState>;
   open: (
     ref: ScopedThreadRef,
-    kind: Exclude<RightPanelKind, "file" | "terminal" | "side-chat">,
+    kind: Exclude<RightPanelKind, "file" | "terminal" | "side-chat" | "thread">,
   ) => void;
+  openDiff: (ref: ScopedThreadRef, sourceThreadId: ThreadId) => void;
+  openPullRequest: (ref: ScopedThreadRef, sourceThreadId: ThreadId) => void;
+  openThread: (ref: ScopedThreadRef, threadId: ThreadId) => void;
   openSideChat: (ref: ScopedThreadRef, threadId: ThreadId) => void;
   openBrowser: (ref: ScopedThreadRef, tabId: string | null) => void;
   openAttachment: (ref: ScopedThreadRef, attachment: ChatFileAttachment) => void;
-  openFile: (ref: ScopedThreadRef, relativePath: string, line?: number) => void;
+  openFile: (
+    ref: ScopedThreadRef,
+    relativePath: string,
+    line?: number,
+    sourceThreadId?: ThreadId,
+  ) => void;
   openTerminal: (ref: ScopedThreadRef, terminalId: string) => void;
   splitTerminal: (
     ref: ScopedThreadRef,
@@ -103,7 +118,7 @@ interface RightPanelStoreState {
   toggleVisibility: (ref: ScopedThreadRef) => void;
   toggle: (
     ref: ScopedThreadRef,
-    kind: Exclude<RightPanelKind, "file" | "terminal" | "side-chat">,
+    kind: Exclude<RightPanelKind, "file" | "terminal" | "side-chat" | "thread">,
   ) => void;
   removeThread: (ref: ScopedThreadRef) => void;
 }
@@ -115,7 +130,7 @@ const EMPTY_THREAD_STATE: ThreadRightPanelState = {
 };
 
 const singletonSurface = (
-  kind: Exclude<RightPanelKind, "file" | "preview" | "terminal" | "side-chat">,
+  kind: Exclude<RightPanelKind, "file" | "preview" | "terminal" | "side-chat" | "thread">,
 ): RightPanelSurface => {
   switch (kind) {
     case "diff":
@@ -136,12 +151,33 @@ const browserSurface = (tabId: string | null): RightPanelSurface =>
     ? { id: `browser:${tabId}`, kind: "preview", resourceId: tabId }
     : { id: "browser:new", kind: "preview", resourceId: null };
 
+// A side pane has no panel of its own. Keep the source thread on the surface, so a
+// file in another project never opens against the Captain's checkout.
+const panelHosts = new Map<string, ScopedThreadRef>();
+export const rightPanelHostRef = (ref: ScopedThreadRef) =>
+  panelHosts.get(scopedThreadKey(ref)) ?? ref;
+
+export function hostRightPanel(guest: ScopedThreadRef, host: ScopedThreadRef): () => void {
+  const key = scopedThreadKey(guest);
+  panelHosts.set(key, host);
+  return () => {
+    if (panelHosts.get(key) === host) panelHosts.delete(key);
+  };
+}
+
+export const fileSurfaceId = (path: string, sourceThreadId?: ThreadId) =>
+  sourceThreadId
+    ? (`thread-file:${encodeURIComponent(sourceThreadId)}:${path}` as const)
+    : (`file:${path}` as const);
+
 const fileSurface = (
   relativePath: string,
   revealLine: number | null,
   revealRequestId: number,
+  sourceThreadId?: ThreadId,
 ): RightPanelSurface => ({
-  id: `file:${relativePath}`,
+  id: fileSurfaceId(relativePath, sourceThreadId),
+  ...(sourceThreadId ? { sourceThreadId } : {}),
   kind: "file",
   relativePath,
   revealLine,
@@ -233,14 +269,21 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                     // Dropped surface kind: plans now render inline in the
                     // transcript (v9).
                     if ((surface as { kind?: string }).kind === "plan") return [];
-                    if (surface.kind === "side-chat") {
+                    if (surface.kind === "side-chat" || surface.kind === "thread") {
                       return typeof surface.threadId === "string" &&
-                        surface.id === `side-chat:${surface.threadId}`
+                        surface.id === `${surface.kind}:${surface.threadId}`
                         ? [surface]
                         : [];
                     }
                     if (surface.kind === "issues") return [singletonSurface("issues")];
-                    if (surface.kind === "pull-request") return [singletonSurface("pull-request")];
+                    if (surface.kind === "pull-request" || surface.kind === "diff") {
+                      if (surface.sourceThreadId === undefined)
+                        return [singletonSurface(surface.kind)];
+                      return typeof surface.sourceThreadId === "string" &&
+                        surface.id === `${surface.kind}:${surface.sourceThreadId}`
+                        ? [surface]
+                        : [];
+                    }
                     if (surface.kind === "file") {
                       const revealLine =
                         typeof surface.revealLine === "number" &&
@@ -316,9 +359,11 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
 
 export const useRightPanelStore = create<RightPanelStoreState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       byThreadKey: {},
-      open: (ref, kind) =>
+      open: (ref, kind) => {
+        const host = panelHosts.get(scopedThreadKey(ref));
+        if (host && kind === "diff") return get().openDiff(host, ref.threadId);
         set((state) => ({
           byThreadKey: updateThread(state.byThreadKey, scopedThreadKey(ref), (current) => {
             if (kind === "preview") {
@@ -327,7 +372,32 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             }
             return upsertSurface(current, singletonSurface(kind));
           }),
+        }));
+      },
+      openDiff: (ref, sourceThreadId) =>
+        set((state) => ({
+          byThreadKey: updateThread(state.byThreadKey, scopedThreadKey(ref), (current) =>
+            upsertSurface(current, { id: `diff:${sourceThreadId}`, kind: "diff", sourceThreadId }),
+          ),
         })),
+      openPullRequest: (ref, sourceThreadId) =>
+        set((state) => ({
+          byThreadKey: updateThread(state.byThreadKey, scopedThreadKey(ref), (current) =>
+            upsertSurface(current, {
+              id: `pull-request:${sourceThreadId}`,
+              kind: "pull-request",
+              sourceThreadId,
+            }),
+          ),
+        })),
+      openThread: (ref, threadId) => {
+        if (ref.threadId === threadId) return;
+        set((state) => ({
+          byThreadKey: updateThread(state.byThreadKey, scopedThreadKey(ref), (current) =>
+            upsertSurface(current, { id: `thread:${threadId}`, kind: "thread", threadId }),
+          ),
+        }));
+      },
       openSideChat: (ref, threadId) =>
         set((state) => ({
           byThreadKey: updateThread(state.byThreadKey, scopedThreadKey(ref), (current) =>
@@ -346,25 +416,32 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         })),
       openAttachment: (ref, attachment) =>
         set((state) => ({
-          byThreadKey: updateThread(state.byThreadKey, scopedThreadKey(ref), (current) => {
-            const surface: RightPanelSurface = {
-              id: `attachment:${attachment.id}`,
-              kind: "file",
-              relativePath: attachment.name,
-              revealLine: null,
-              revealRequestId: 0,
-              attachment,
-            };
-            return upsertSurface(current, surface);
-          }),
+          byThreadKey: updateThread(
+            state.byThreadKey,
+            scopedThreadKey(rightPanelHostRef(ref)),
+            (current) => {
+              const surface: RightPanelSurface = {
+                id: `attachment:${attachment.id}`,
+                kind: "file",
+                relativePath: attachment.name,
+                revealLine: null,
+                revealRequestId: 0,
+                attachment,
+              };
+              return upsertSurface(current, surface);
+            },
+          ),
         })),
-      openFile: (ref, relativePath, line) =>
+      openFile: (ref, relativePath, line, sourceThreadId) => {
+        const host = panelHosts.get(scopedThreadKey(ref));
+        if (host && sourceThreadId === undefined)
+          return get().openFile(host, relativePath, line, ref.threadId);
         set((state) => ({
           byThreadKey: updateThread(state.byThreadKey, scopedThreadKey(ref), (current) => {
             const withoutStandaloneExplorer = current.surfaces.filter(
               (surface) => surface.kind !== "files",
             );
-            const surfaceId = `file:${relativePath}` as const;
+            const surfaceId = fileSurfaceId(relativePath, sourceThreadId);
             const existing = withoutStandaloneExplorer.find(
               (surface): surface is Extract<RightPanelSurface, { kind: "file" }> =>
                 surface.id === surfaceId && surface.kind === "file",
@@ -373,6 +450,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               relativePath,
               normalizeRevealLine(line),
               (existing?.revealRequestId ?? 0) + 1,
+              sourceThreadId,
             );
             return {
               isOpen: true,
@@ -384,7 +462,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                 : [...withoutStandaloneExplorer, surface],
             };
           }),
-        })),
+        }));
+      },
       openTerminal: (ref, terminalId) =>
         set((state) => ({
           byThreadKey: updateThread(state.byThreadKey, scopedThreadKey(ref), (current) =>

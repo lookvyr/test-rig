@@ -51,6 +51,7 @@ import { SkillLibraryService } from "../skills/SkillLibrary.ts";
 import { ToolsProjectScopesService } from "../skills/ToolsProjectScopes.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import { originalTaskId } from "./captain.ts";
 import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
 import { pullRequestWatchWillWake } from "./pullRequestWatch.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
@@ -601,10 +602,26 @@ export const layerWithOptions = (
                       : Effect.succeed(undefined),
                   ),
                 );
+                // A direct worker of a captain is responsible for its own PRs.
+                const parentId =
+                  thread?.lineage.relationshipToParent === "subagent"
+                    ? thread.lineage.parentThreadId
+                    : null;
                 const subagent =
                   thread === undefined
                     ? existing?.subagent === true
-                    : thread.lineage.relationshipToParent === "subagent";
+                    : thread.lineage.relationshipToParent === "subagent" &&
+                      (parentId === null ||
+                        (yield* projectionStore.getThread(parentId).pipe(
+                          Effect.map(
+                            (parent) => parent.captain == null || parent.deletedAt !== null,
+                          ),
+                          Effect.orElseSucceed(() => true),
+                        )));
+                const captain =
+                  thread === undefined
+                    ? McpProviderSession.isCaptainSession(existing)
+                    : thread.captain != null;
                 const settings = Option.isSome(serverSettings)
                   ? yield* serverSettings.value.getSettings.pipe(
                       Effect.catch((cause) =>
@@ -615,16 +632,20 @@ export const layerWithOptions = (
                       ),
                     )
                   : undefined;
-                const { browser: browserToolsAvailable, device: deviceToolsAvailable } =
-                  yield* agentAccessSettings(thread, settings);
+                const { browser: browserToolsAvailable, device: deviceToolsAvailable } = captain
+                  ? { browser: false, device: false }
+                  : yield* agentAccessSettings(thread, settings);
                 const capabilities = new Set<
                   import("../mcp/McpInvocationContext.ts").McpCapability
                 >(["orchestration", "worktree", "pull-requests"]);
                 if (browserToolsAvailable) capabilities.add("preview");
                 if (deviceToolsAvailable) capabilities.add("device");
+                if (captain) capabilities.add("captain");
                 const backgroundWait = yield* registry.get(providerInstanceId).pipe(
                   Effect.flatMap((adapter) => adapter.getCapabilities()),
-                  Effect.map((adapter) => adapter.tools.supportsBackgroundWait === true),
+                  Effect.map(
+                    (adapter) => !captain && adapter.tools.supportsBackgroundWait === true,
+                  ),
                   Effect.option,
                 );
                 if (Option.getOrElse(backgroundWait, () => false))
@@ -632,7 +653,7 @@ export const layerWithOptions = (
                 // Resolve user-configured tools on every reopen, even when the same
                 // provider process must keep the credential it started with.
                 const toolSnapshot = yield* Effect.gen(function* () {
-                  if (!thread) return { appMcpServers: [] };
+                  if (!thread || captain) return { appMcpServers: [] };
                   const adapter = yield* registry.get(providerInstanceId);
                   const toolsScope = Option.isSome(toolsProjectScopes)
                     ? yield* toolsProjectScopes.value.resolve(thread.projectId)
@@ -717,6 +738,7 @@ export const layerWithOptions = (
                     resolved.providerInstanceId === providerInstanceId &&
                     resolved.providerSessionId === existing.providerSessionId &&
                     (resolved.subagent === true) === subagent &&
+                    resolved.capabilities.has("captain") === captain &&
                     (Option.isNone(backgroundWait) ||
                       resolved.capabilities.has("background-wait") === backgroundWait.value) &&
                     // An idle session can already be detached when the user
@@ -1987,13 +2009,15 @@ export const layerWithOptions = (
             includeLatestRun: true,
           });
           const parentThreadId = thread.lineage.parentThreadId;
-          if (thread.lineage.relationshipToParent !== "subagent" || parentThreadId === null) {
+          if (
+            thread.lineage.relationshipToParent !== "subagent" ||
+            thread.takenOver != null ||
+            parentThreadId === null
+          ) {
             return undefined;
           }
           // A follow-up run names its task. The initial task is where the thread forked from.
-          const taskId =
-            runs.at(-1)?.delegatedTaskId ??
-            (thread.forkedFrom?.type === "node" ? thread.forkedFrom.nodeId : undefined);
+          const taskId = runs.at(-1)?.delegatedTaskId ?? originalTaskId(thread);
           if (taskId === undefined) return undefined;
           const {
             subagents: [task],
@@ -3046,42 +3070,37 @@ export const layerWithOptions = (
             // servers) resident until the whole runtime is released.
             const unloadThread = detached.value.exposedRuntime.unloadThread;
             if (detached.value.supportsMultipleProviderThreads && unloadThread !== undefined) {
-              // Serialized with re-attachment: a thread whose next turn
-              // attaches first stays loaded, and one that attaches during the
-              // unload waits for it, so its resume reloads the native thread.
-              yield* threadAttachment.withLock(
-                threadAttachmentKey(input),
-                Effect.gen(function* () {
-                  const entry = (yield* Ref.get(sessions)).get(key);
-                  if (
-                    entry?.runtime !== detached.value.runtime ||
-                    entry.attachedThreadIds.has(input.threadId)
-                  ) {
-                    return;
-                  }
-                  yield* Effect.forEach(
-                    detachedProviderThreads.filter((thread) => thread.nativeThreadRef !== null),
-                    (providerThread) =>
-                      unloadThread({ providerThread }).pipe(
-                        // Bounded so a wedged provider cannot hold up the
-                        // thread's next attach.
-                        Effect.timeout(UNLOAD_THREAD_TIMEOUT_MS),
-                        Effect.catchCause((cause) =>
-                          Effect.logWarning(
-                            "orchestration-v2.driver-session.detach-unload-failed",
-                            {
-                              providerSessionId: input.providerSessionId,
-                              threadId: input.threadId,
-                              providerThreadId: providerThread.id,
-                              cause,
-                            },
-                          ),
-                        ),
+              // A parent's projection also references its workers. Lock each native
+              // thread by its own application thread so settling the parent cannot
+              // unsubscribe an attached worker or race its next turn.
+              for (const providerThread of detachedProviderThreads) {
+                if (providerThread.nativeThreadRef === null) continue;
+                const threadId = providerThread.appThreadId ?? input.threadId;
+                yield* threadAttachment.withLock(
+                  threadAttachmentKey({ providerSessionId: input.providerSessionId, threadId }),
+                  Effect.gen(function* () {
+                    const entry = (yield* Ref.get(sessions)).get(key);
+                    if (
+                      entry?.runtime !== detached.value.runtime ||
+                      entry.attachedThreadIds.has(threadId)
+                    ) {
+                      return;
+                    }
+                    yield* unloadThread({ providerThread }).pipe(
+                      // Bound the wait so a wedged provider cannot block re-attachment.
+                      Effect.timeout(UNLOAD_THREAD_TIMEOUT_MS),
+                      Effect.catchCause((cause) =>
+                        Effect.logWarning("orchestration-v2.driver-session.detach-unload-failed", {
+                          providerSessionId: input.providerSessionId,
+                          threadId,
+                          providerThreadId: providerThread.id,
+                          cause,
+                        }),
                       ),
-                    { concurrency: 1, discard: true },
-                  );
-                }),
-              );
+                    );
+                  }),
+                );
+              }
             }
             yield* scheduleIdleRelease(input.providerSessionId);
           }).pipe(

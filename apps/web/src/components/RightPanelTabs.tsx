@@ -397,7 +397,11 @@ function surfaceTitle(
     case "issues":
       return "Issues";
     case "pull-request":
-      return "Pull requests";
+      return (
+        (surface.sourceThreadId && sideChatTitles?.get(surface.sourceThreadId)) || "Pull requests"
+      );
+    case "thread":
+      return sideChatTitles?.get(surface.threadId) ?? "Thread";
     case "side-chat":
       return sideChatTitles?.get(surface.threadId) ?? "Side chat";
     case "preview": {
@@ -438,6 +442,7 @@ function SurfaceIcon({ surface, theme }: { surface: RightPanelSurface; theme: "l
       return <ListChecks className="size-3 shrink-0" />;
     case "pull-request":
       return <GitPullRequest className="size-3 shrink-0" />;
+    case "thread":
     case "side-chat":
       return <MessageSquare className="size-3 shrink-0" />;
   }

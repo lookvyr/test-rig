@@ -1,4 +1,5 @@
 import { expect, it } from "@effect/vitest";
+import * as Schema from "effect/Schema";
 import * as ServerSettings from "../../../serverSettings.ts";
 import {
   EnvironmentId,
@@ -28,6 +29,12 @@ import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.t
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { ProjectHandlersLive } from "./handlers.ts";
 import { ProjectToolkit } from "./tools.ts";
+
+it("clamps an oversized project page for a captain choosing a worker’s project", () => {
+  const read = Schema.decodeUnknownSync(ProjectToolkit.tools.t3_project_list.parametersSchema);
+  expect(read({ limit: 200, cursor: 10 })).toEqual({ limit: 100, cursor: 10 });
+  expect(() => read({ limit: 0 })).toThrow();
+});
 
 it.effect("attributes a launched thread's first message to the calling thread", () =>
   Effect.gen(function* () {

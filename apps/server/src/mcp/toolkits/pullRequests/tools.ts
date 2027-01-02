@@ -158,11 +158,11 @@ const PullRequestIdentity = {
 };
 
 export const CHILD_PULL_REQUEST_REPORT_NEXT =
-  "End your reply with PR <full URL>, head <SHA>, checks and reviews <state>. Your parent handles the watch.";
+  "End your reply with PR <full URL>, head <SHA>, checks and reviews <state>.";
 export const OPENED_PULL_REQUEST_NEXT =
-  "Test Rig linked the PR. If the user wants no links, unlink it. If they want the thread open after merge, call unlink_pull_request and t3_thread_organize with action unsettle before merging.";
+  "Already linked. Use unlink_pull_request only if the user wants no links. To keep the thread open, pass settleThread:false on pull_request_merge.";
 export const UNLINKED_PULL_REQUEST_NEXT =
-  "Leave the PR unlinked. If the user wants this thread open after merging, call t3_thread_organize with action unsettle before merging.";
+  "Do not relink. A branch merge can still settle this thread. To keep it open, pass settleThread:false on pull_request_merge.";
 
 export const LinkPullRequestResult = Schema.Struct({
   ...PullRequestIdentity,
@@ -337,19 +337,24 @@ const ListThreadPullRequestsTool = Tool.make("list_thread_pull_requests", {
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false);
 
-const WatchPullRequestInput = Schema.Struct({
+const WatchTargetInput = Schema.Struct({
   ...PullRequestTargetInput.fields,
+  number: Schema.optional(PositiveInt.annotate({ description: "Default: branch PR." })),
+});
+
+const WatchPullRequestInput = Schema.Struct({
+  ...WatchTargetInput.fields,
   until: Schema.optional(
     PullRequestWatchUntil.annotate({
       description:
-        'How long to keep the thread Working. Use "checks" for handoff after checks finish and "merged" when responsible for merging or waiting for merge. Omit to keep the current setting. New watches default to "checks". Both continue monitoring until merge, close or unwatch.',
+        'How long this thread stays working. Omit to keep the current value; a new watch starts at "checks". "checks": until checks finish, for a PR you hand to the user. "merged": until it merges, closes or is unwatched, when you act on it yourself, such as merging after approval.',
     }),
   ),
 });
 
 const WatchPullRequestTool = Tool.make("watch_pull_request", {
   description:
-    "Watch an open GitHub PR for this thread, linking it if needed. Omit the target for the thread’s branch PR. Handle existing comments first. Test Rig wakes you on new comments and reviews, check results, conflicts, approval and merge readiness changes, and when the PR ends. After registering, end your turn. Act on a returned final state or passing checks immediately. Verify the head, reviews, comments and requirements before any authorized merge. Unwatch before handoff. Delegated tasks report to the parent.",
+    "Watch an open GitHub PR for this thread, linking it if needed. Omit the target for the thread’s branch PR. Handle existing comments first. Test Rig wakes you on new comments and reviews, check results, conflicts, approval and merge readiness changes, and when the PR ends. After registering, end your turn. The watch stays on: do not call this again on a wake. Act on a returned final state or passing checks immediately. Verify the head, reviews, comments and requirements before any authorized merge. Unwatch before handoff. A child watches only if the tool is available.",
   parameters: WatchPullRequestInput,
   success: WatchPullRequestResult,
   failure: PullRequestToolError,
@@ -362,9 +367,8 @@ const WatchPullRequestTool = Tool.make("watch_pull_request", {
   .annotate(Tool.OpenWorld, false);
 
 const UnwatchPullRequestTool = Tool.make("unwatch_pull_request", {
-  description:
-    "Stop watching a PR for this thread. Omit the target for its branch PR. It stays linked.",
-  parameters: PullRequestTargetInput,
+  description: "Stop watching a PR. It stays linked.",
+  parameters: WatchTargetInput,
   success: WatchPullRequestResult,
   failure: PullRequestToolError,
   dependencies,

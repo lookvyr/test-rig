@@ -1,3 +1,11 @@
+import { THREAD_CONTEXT_DRAG_TYPE, THREAD_GROUP_DRAG_TYPE } from "./chat/threadContextDrag";
+import { captainOfMenu, groupThreadsFor } from "@t3tools/client-runtime/state/captain";
+import {
+  useMoveToCaptain,
+  captainMenuItem,
+  readCaptains,
+  threadRefsOf,
+} from "../hooks/useMoveToCaptain";
 import {
   scopeProjectRef,
   scopedThreadKey,
@@ -221,6 +229,7 @@ export function useSidebarGroups({
     [setFolded],
   );
   const roster = useMemo(() => groupRoster(threads, environmentId), [threads, environmentId]);
+  const moveToCaptain = useMoveToCaptain();
   const setGroup = useAtomCommand(threadEnvironment.setGroup, { reportFailure: false });
   const changeMembership = useCallback(
     async (members: readonly Thread[], change: SetThreadGroupCommand["change"]) => {
@@ -334,6 +343,9 @@ export function useSidebarGroups({
           })),
         });
       }
+      const captains = readCaptains().filter((lead) => groupThreadsFor(members, lead).length > 0);
+      const moveItem = captainMenuItem(captains);
+      if (moveItem) items.push(moveItem);
       for (const action of ["pin", "unpin", "snooze", "wake", "settle", "unsettle"] as const) {
         const eligible = members.filter((_, index) =>
           eligibleForGroupAction(action, states[index]!),
@@ -354,6 +366,16 @@ export function useSidebarGroups({
       const result = await settlePromise(() => api.contextMenu.show(items, position));
       if (result._tag === "Failure" || !result.value) return;
       const choice = result.value;
+      if (choice.startsWith("captain:")) {
+        const lead = captainOfMenu(choice, readCaptains());
+        if (!lead) return;
+        const current = members.flatMap((member) => {
+          const thread = readThreadShell(refOf(member));
+          return thread && sameThreadGroup(group, thread.group) ? [thread] : [];
+        });
+        await moveToCaptain(threadRefsOf(groupThreadsFor(current, lead)), { to: lead.id });
+        return;
+      }
       if (choice.startsWith("draft:")) {
         const project = destinations[Number(choice.slice("draft:".length))];
         if (!project) return;
@@ -463,7 +485,15 @@ export function useSidebarGroups({
         },
       });
     },
-    [actions, changeMembership, environmentId, handleNewThread, roster, timestampFormat],
+    [
+      actions,
+      changeMembership,
+      environmentId,
+      handleNewThread,
+      roster,
+      timestampFormat,
+      moveToCaptain,
+    ],
   );
 
   return {
@@ -491,7 +521,8 @@ export function SidebarThreadGroup({
   onToggle: (id: string) => void;
   onMenu: (group: ThreadGroup, position: { x: number; y: number }) => void;
 }) {
-  const { heading, collapsed, count, attention } = item;
+  const { heading, collapsed, members, attention } = item;
+  const count = members.length;
   const attentionLabel =
     attention === 1 ? "1 thread needs attention" : `${attention} threads need attention`;
   return (
@@ -508,6 +539,15 @@ export function SidebarThreadGroup({
         type="button"
         className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md py-2 pl-2 pr-1 text-left text-[13px] font-medium text-sidebar-foreground"
         onClick={() => onToggle(heading.id)}
+        draggable
+        onDragStart={(event) => {
+          event.dataTransfer.setData(
+            THREAD_CONTEXT_DRAG_TYPE,
+            JSON.stringify(threadRefsOf(members)),
+          );
+          event.dataTransfer.setData(THREAD_GROUP_DRAG_TYPE, heading.id);
+          event.dataTransfer.effectAllowed = "copyMove";
+        }}
         aria-expanded={!collapsed}
         aria-label={heading.name}
         aria-description={`${count} ${count === 1 ? "thread" : "threads"}, ${attentionLabel}`}

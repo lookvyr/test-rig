@@ -343,6 +343,30 @@ describe("resolveAutoSettlementAt", () => {
     ).toBeNull();
   });
 
+  it("never auto-settles a captain for inactivity or a terminal pull request", () => {
+    const ordinary = shell({ latestUserMessageAt: at(-10 * DAY_MS) });
+    const terminalAt = DateTime.formatIso(at(-DAY_MS));
+    const captain = { ...ordinary, captain: { promotedAt: DateTime.formatIso(at(-9 * DAY_MS)) } };
+    for (const pullRequest of [
+      null,
+      { state: "merged" as const, mergedAt: terminalAt },
+      { state: "closed" as const, closedAt: terminalAt },
+    ]) {
+      const input = {
+        pullRequest,
+        nowMs: NOW_MS,
+        autoSettleAfterDays: pullRequest ? null : 7,
+        autoSettleOnMerge: true,
+      };
+      expect(
+        ThreadSettlementService.resolveAutoSettlementAt({ ...input, thread: ordinary }),
+      ).not.toBeNull();
+      expect(
+        ThreadSettlementService.resolveAutoSettlementAt({ ...input, thread: captain }),
+      ).toBeNull();
+    }
+  });
+
   it("settles on merge only after the user's last action and preserves the activity time", () => {
     const thread = shell({
       latestUserMessageAt: at(-2 * 60 * 60 * 1_000),
@@ -416,6 +440,22 @@ describe("resolveAutoSettlementAt", () => {
         autoSettleAfterDays: null,
         autoSettleOnMerge: true,
       });
+    const withPreference = (pr: ThreadPullRequestLink, value: boolean, enabled = true) =>
+      ThreadSettlementService.resolveAutoSettlementAt({
+        thread: {
+          ...shell({ latestUserMessageAt: at(-600_000), pullRequests: [pr] }),
+          settleOnMerge: { "github.com/owner/repo#1": value },
+        },
+        pullRequest: null,
+        nowMs: NOW_MS,
+        autoSettleAfterDays: null,
+        autoSettleOnMerge: enabled,
+      });
+    expect(withPreference(review, false)).toBeNull();
+    expect(withPreference(merged, true)).toEqual(at(-600_000));
+    expect(withPreference(merged, true, false)).toBeNull();
+    expect(withPreference(link(2, "merged"), false)).toEqual(at(-600_000));
+    expect(withPreference(link(1, "closed"), false)).toEqual(at(-600_000));
     expect(settle(merged)).toBeNull();
     expect(settle(review)).toEqual(at(-600_000));
     expect(
@@ -896,6 +936,55 @@ const startHarness = Effect.fn("startThreadSettlementHarness")(function* (
 });
 
 describe("ThreadSettlementServiceV2 worker", () => {
+  it.effect(
+    "settles delivered workers even with ordinary auto-settlement off, sparing moved and busy threads",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse(NOW));
+          const captain = makeThread("captain", { captain: { promotedAt: NOW } });
+          const worker = makeThread("delivered", {
+            lineage: {
+              parentThreadId: captain.id,
+              rootThreadId: captain.id,
+              relationshipToParent: "subagent",
+            },
+          });
+          const moved = {
+            ...worker,
+            id: ThreadId.make("moved"),
+            takenOver: { at: NOW, lineage: captain.lineage },
+          };
+          const fixture = yield* makeHarness({
+            settings: {
+              ...DEFAULT_SERVER_SETTINGS,
+              sidebarAutoSettleAfterDays: null,
+              sidebarAutoSettleOnMerge: false,
+            },
+            snapshot: makeSnapshot([
+              captain,
+              worker,
+              moved,
+              {
+                ...worker,
+                id: ThreadId.make("busy"),
+                pendingBackgroundTasks: [{ taskId: "test", kind: "subagent" }],
+              },
+              { ...worker, id: ThreadId.make("pinned"), pinnedAt: worker.createdAt },
+              { ...worker, id: ThreadId.make("terminal") },
+            ]),
+            hasActiveSubprocess: ({ threadId }) => Effect.succeed(threadId === "terminal"),
+          });
+          yield* Effect.gen(function* () {
+            const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+            yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
+            expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
+              worker.id,
+            ]);
+          }).pipe(Effect.provide(fixture.layer));
+        }),
+      ),
+  );
   it.effect("skips inactive and merged threads with a live terminal command, then retries", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -970,7 +1059,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
     ),
   );
 
-  it.effect("settles a merged pull request stored only in the thread links", () =>
+  it.effect("settles a linked merged PR on an ordinary thread but keeps a captain active", () =>
     Effect.scoped(
       Effect.gen(function* () {
         yield* TestClock.setTime(Date.parse(NOW));
@@ -997,8 +1086,12 @@ describe("ThreadSettlementServiceV2 worker", () => {
             },
           ],
         });
+        const captain = makeThread("captain", {
+          captain: { promotedAt: NOW },
+          pullRequests: thread.pullRequests,
+        });
         const fixture = yield* makeHarness({
-          snapshot: makeSnapshot([thread]),
+          snapshot: makeSnapshot([thread, captain]),
           settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
         });
 
@@ -1482,23 +1575,29 @@ describe("ThreadSettlementServiceV2 terminals", () => {
     ),
   );
 
-  it.effect("skips the settle action for a thread in the project checkout", () =>
+  it.effect("skips the settle action for captains and threads in the project checkout", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const local = appThread("local-thread", "settled");
+        const captain = {
+          ...appThread("captain", "settled"),
+          worktreePath: "/wt/c",
+          captain: { promotedAt: NOW },
+        };
         const marker = { ...appThread("marker-worktree", "settled"), worktreePath: "/wt/m" };
         const fixture = yield* makeHarness({
           snapshot: makeSnapshot([]),
-          currentThreads: [local, marker],
-          existingWorktreePaths: ["/wt/m"],
+          currentThreads: [local, captain, marker],
+          existingWorktreePaths: ["/wt/c", "/wt/m"],
         });
 
         yield* Effect.gen(function* () {
           const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
           yield* startHarness(service, fixture.activation, fixture.snapshotReads);
           yield* fixture.publishEvent(settledEvent(local));
+          yield* fixture.publishEvent(settledEvent(captain));
           yield* fixture.publishEvent(settledEvent(marker));
-          // Events run in order, so the first run belongs to the marker only if the local thread skipped.
+          // Events run in order, so the first run belongs to the marker only if both skipped.
           assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, marker.id);
         }).pipe(Effect.provide(fixture.layer));
       }),

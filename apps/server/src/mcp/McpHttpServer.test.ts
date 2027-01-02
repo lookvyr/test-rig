@@ -129,13 +129,16 @@ const recordingTools = (calls: Array<unknown>) => {
       ),
     ),
   );
-  return compactToolkit(
-    Access.toLayer(toolkit, {
-      delegate_task: record,
-      create_threads: record,
-      t3_thread_read: record,
-      t3_thread_organize: record,
-    }),
+  return Layer.merge(
+    McpHttpServer.captainToolRestrictions,
+    compactToolkit(
+      Access.toLayer(toolkit, {
+        delegate_task: record,
+        create_threads: record,
+        t3_thread_read: record,
+        t3_thread_organize: record,
+      }),
+    ),
   ).pipe(
     Layer.provide(Layer.mock(OrchestratorMcpService)({})),
     Layer.provide(Layer.mock(ThreadManagementService)({})),
@@ -194,6 +197,26 @@ it.effect(
     }).pipe(Effect.provide(recordingTools(calls)));
   },
 );
+
+it.effect("a captain cannot call a tool remembered from before promotion", () => {
+  const calls: Array<unknown> = [];
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const invoke = (name: string, args: Record<string, unknown>) =>
+      server.callTool({ name, arguments: args }).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          ...invocation,
+          capabilities: new Set(["captain", "orchestration"] as const),
+        }),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    const refusal = yield* Effect.flip(invoke("t3_thread_organize", { action: "archive" }));
+    expect(refusal.message).toContain("delegate the work");
+    expect(calls).toHaveLength(0);
+    yield* invoke("delegate_task", { task: "Inspect the source" });
+    expect(calls).toHaveLength(1);
+  }).pipe(Effect.provide(recordingTools(calls)));
+});
 
 it.effect("accepts advertised nulls, provider options and JSON-encoded targets", () => {
   const calls: Array<unknown> = [];

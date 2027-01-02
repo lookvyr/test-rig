@@ -23,6 +23,7 @@ import {
   type ServerSettings,
   ProviderSessionId,
   ThreadId,
+  RunId,
   ProjectId,
   type TaskFolder,
   type TerminalSummary,
@@ -107,7 +108,10 @@ const fixtureWith = (taskFoldersLayer: Layer.Layer<TaskFolders.TaskFolders>) =>
       hasActionableProposedPlan: false,
     });
     let threads = [thread];
-    let settings: ServerSettings = DEFAULT_SERVER_SETTINGS;
+    let settings: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      storageCleanup: { ...DEFAULT_SERVER_SETTINGS.storageCleanup, worktreeSettledAfterDays: 0 },
+    };
     let merged = false;
     let terminals: TerminalSummary[] = [];
     let afterStop = () => {};
@@ -322,12 +326,12 @@ const fixtureWith = (taskFoldersLayer: Layer.Layer<TaskFolders.TaskFolders>) =>
       terminal: (value: TerminalSummary) => {
         terminals = [value];
       },
-      onStop: (callback: () => void) => {
+      onStop: (callback: () => void, ownerId = thread.id) => {
         afterStop = callback;
         sessions = [
           {
             providerSessionId: ProviderSessionId.make("session1"),
-            threadIds: [thread.id],
+            threadIds: [ownerId],
             cwd: checkout,
             busy: false,
             closing: false,
@@ -622,6 +626,71 @@ describe("settled worktree cleanup", () => {
       f.setThreads([f.thread, { ...f.thread, id: decodeThreadId("thread-2") }]);
       yield* f.sweep();
       expect(NodeFS.existsSync(f.checkout)).toBe(false);
+    }),
+  );
+  it.effect("lets an idle worker with a separate checkout follow its settled parent", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const parent = { ...f.thread, worktreePath: null };
+      const worker = {
+        ...f.thread,
+        id: decodeThreadId("worker"),
+        settledOverride: null,
+        settledAt: null,
+        lineage: {
+          parentThreadId: parent.id,
+          rootThreadId: parent.id,
+          relationshipToParent: "subagent" as const,
+        },
+      };
+      const limitedRun = RunId.make("limited-worker");
+      const resetAt = "2027-03-08T14:00:00.000Z";
+      for (const threads of [
+        [
+          parent,
+          {
+            ...worker,
+            status: "failed" as const,
+            lastErrorClass: "usage_limit" as const,
+            latestRunId: limitedRun,
+            usageLimitResetAt: resetAt,
+            limitRecovery: { runId: limitedRun, resetAt, autoResume: true },
+          },
+        ],
+        [parent, { ...worker, settledOverride: "active" as const }],
+        [parent, { ...worker, pinnedAt: worker.createdAt }],
+        [
+          { ...parent, pendingBackgroundTasks: [{ taskId: "task", kind: "subagent" as const }] },
+          worker,
+        ],
+        [{ ...parent, settledOverride: null, settledAt: null }, worker],
+        [parent, { ...worker, lineage: { ...worker.lineage, rootThreadId: worker.id } }],
+        [worker],
+      ]) {
+        f.setThreads(threads);
+        yield* f.sweep();
+        expect(NodeFS.existsSync(f.checkout)).toBe(true);
+      }
+      f.setThreads([parent, worker]);
+      f.onStop(
+        () => f.setThreads([{ ...parent, settledOverride: null, settledAt: null }, worker]),
+        worker.id,
+      );
+      yield* f.sweep();
+      expect(NodeFS.existsSync(f.checkout)).toBe(true);
+      f.residencies([]);
+      f.setThreads([parent, worker]);
+      const head = git(f.checkout, "rev-parse", "HEAD").trim();
+      yield* f.sweep();
+      expect(NodeFS.existsSync(f.checkout)).toBe(false);
+      expect(
+        git(
+          f.repo,
+          "for-each-ref",
+          "--format=%(objectname)",
+          "refs/test-rig/removed-worktrees",
+        ).trim(),
+      ).toBe(head);
     }),
   );
   it.effect("lets a side chat follow its settled parent", () =>

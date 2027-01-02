@@ -43,10 +43,24 @@ function validEntry(value: unknown): value is ClosedViewEntry {
   if (!("kind" in value) || value.kind !== "panel-tab" || !("surface" in value)) return false;
   const surface = value.surface as Partial<RightPanelSurface> | null;
   if (!surface || typeof surface.id !== "string") return false;
+  if (surface.kind === "thread")
+    return typeof surface.threadId === "string" && surface.id === `thread:${surface.threadId}`;
+  if (
+    (surface.kind === "diff" || surface.kind === "pull-request") &&
+    surface.sourceThreadId !== undefined
+  )
+    return (
+      typeof surface.sourceThreadId === "string" &&
+      surface.id === `${surface.kind}:${surface.sourceThreadId}`
+    );
   if (surface.kind === "file")
     return (
       typeof surface.relativePath === "string" &&
-      surface.id === `file:${surface.relativePath}` &&
+      (surface.sourceThreadId === undefined
+        ? surface.id === `file:${surface.relativePath}`
+        : typeof surface.sourceThreadId === "string" &&
+          surface.id ===
+            `thread-file:${encodeURIComponent(surface.sourceThreadId)}:${surface.relativePath}`) &&
       (surface.revealLine === null || Number.isSafeInteger(surface.revealLine)) &&
       Number.isSafeInteger(surface.revealRequestId)
     );

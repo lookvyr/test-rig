@@ -1,7 +1,7 @@
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
+import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 
 const at = (time: string) => DateTime.makeUnsafe(`2026-01-01T${time}Z`);
 const delegatedCompletion = {
@@ -16,6 +16,35 @@ const notification = {
 };
 
 describe("queued run delivery order", () => {
+  it("delivers stamped PR updates after manual messages, workers and other notifications", () => {
+    const pullRequest = {
+      notification: { ...notification, source: { kind: "monitor", pullRequest: { number: 42 } } },
+    };
+    const messages = [
+      { id: "pr-1", ...pullRequest },
+      { id: "worker", delegatedCompletion },
+      { id: "pr-2", ...pullRequest },
+      { id: "other", notification: { ...notification, source: { kind: "monitor" } } },
+      { id: "user" },
+    ];
+    const runs = messages.map(({ id }, ordinal) => ({
+      id,
+      userMessageId: id,
+      ordinal,
+      requestedAt: at(`10:00:0${ordinal}`),
+      status: "queued",
+    }));
+    const projection = { messages, runs } as never;
+    expect(queuedRunsInDeliveryOrder(projection).map((run) => run.id)).toEqual([
+      "worker",
+      "other",
+      "user",
+      "pr-1",
+      "pr-2",
+    ]);
+    expect(isAutomaticCompletionRun(projection, runs[0] as never)).toBe(true);
+  });
+
   it.each([
     ["completions", { delegatedCompletion }],
     ["wake notifications", { notification }],

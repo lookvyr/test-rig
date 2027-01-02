@@ -1,5 +1,6 @@
 import {
   CommandId,
+  canManageIssueLinks,
   JiraAccount,
   JiraBinding,
   type JiraCatalog,
@@ -291,7 +292,13 @@ export const make = Effect.gen(function* () {
     const thread = yield* threads
       .getThreadShell(input.threadId)
       .pipe(Effect.mapError(storageError));
-    if (!thread || thread.deletedAt !== null || thread.lineage.relationshipToParent === "subagent")
+    const parentId =
+      thread?.lineage.relationshipToParent === "subagent" ? thread.lineage.parentThreadId : null;
+    const parent =
+      parentId === null
+        ? null
+        : yield* threads.getThreadShell(parentId).pipe(Effect.mapError(storageError));
+    if (!thread || thread.deletedAt !== null || !canManageIssueLinks(thread, parent))
       return yield* fail("denied", "Choose a writable thread.");
     let issue: ThreadIssueLink | undefined;
     if (input.linked) {

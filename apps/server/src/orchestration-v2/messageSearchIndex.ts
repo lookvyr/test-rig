@@ -67,3 +67,21 @@ export const rebuildMessageSearch = Effect.fn("MessageSearchIndex.rebuild")(func
     }),
   );
 });
+
+/** Only finished messages added while the thread was a worker are missing from the index. */
+export const indexReleasedThreadMessages = Effect.fn("MessageSearchIndex.release")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: string,
+) {
+  const index =
+    yield* sql`SELECT 1 FROM sqlite_master WHERE name = 'orchestration_v2_message_search'`;
+  if (index.length === 0) return;
+  yield* sql`
+    INSERT INTO orchestration_v2_message_search (rowid, text)
+    SELECT messages.rowid, ${indexedMessageText(sql, "messages.payload_json")}
+    FROM orchestration_v2_projection_messages AS messages
+    WHERE messages.thread_id = ${threadId} AND ${indexedMessageCondition(sql)}
+      AND json_extract(messages.payload_json, '$.text') IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM orchestration_v2_message_search AS existing WHERE existing.rowid = messages.rowid)
+  `;
+});

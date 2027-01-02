@@ -4,6 +4,7 @@ import * as NodeUtil from "node:util";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
+  ThreadId,
   ScheduledTaskError,
   ScheduledTaskId,
   ScheduledTaskUpsertInput,
@@ -667,6 +668,42 @@ const slowLaunchLayer = ScheduledTaskService.layer.pipe(
       Scheduler.layer,
     ),
   ),
+);
+
+it.effect(
+  "deleting a thread removes its own schedules and only ends the pending run of a reusable schedule",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const at = "2026-11-01T09:00:00.000Z";
+      for (const id of ["bound", "moved", "fresh"])
+        yield* insertRow(sql, { id, next: null, enabled: 0, status: "never" }, at);
+      yield* sql`UPDATE scheduled_tasks SET thread_id='worker' WHERE task_id='bound'`;
+      yield* sql`UPDATE scheduled_tasks SET thread_id='another' WHERE task_id='moved'`;
+      yield* sql`UPDATE scheduled_tasks SET last_run_status='succeeded', pending_outcome_thread_id='worker',
+      pending_outcome_message_id='message' WHERE task_id='fresh'`;
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        yield* service.deleteForThread(ThreadId.make("worker"));
+        yield* service.deleteForThread(ThreadId.make("worker"));
+      }).pipe(Effect.provide(slowLaunchLayer));
+      const rows =
+        yield* sql`SELECT task_id, thread_id, last_run_status, pending_outcome_thread_id FROM scheduled_tasks ORDER BY task_id`;
+      assert.deepEqual(rows, [
+        {
+          task_id: "fresh",
+          thread_id: null,
+          last_run_status: "failed",
+          pending_outcome_thread_id: null,
+        },
+        {
+          task_id: "moved",
+          thread_id: "another",
+          last_run_status: "never",
+          pending_outcome_thread_id: null,
+        },
+      ]);
+    }).pipe(Effect.provide(SqlitePersistenceMemory)),
 );
 
 it.effect(

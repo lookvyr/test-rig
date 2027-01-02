@@ -2,6 +2,7 @@ import * as Digest from "effect/crypto/Digest";
 import { McpAttachmentInput } from "../attachment/input.ts";
 import {
   NonNegativeInt,
+  clampedPositiveInt,
   ModelSelection,
   TrimmedNonEmptyString,
   ThreadId,
@@ -58,7 +59,7 @@ const ProjectListTool = Tool.make("t3_project_list", {
   description: "List projects. Pages can shift.",
   parameters: Schema.Struct({
     cursor: Schema.optional(NonNegativeInt),
-    limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+    limit: Schema.optional(clampedPositiveInt(100)),
   }),
   success: Schema.Struct({
     projects: Schema.Array(Project),

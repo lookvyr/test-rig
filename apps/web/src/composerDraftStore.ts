@@ -1,3 +1,5 @@
+import { threadContextReference } from "./lib/composerContextRecords";
+import { ensureInlineContextReferences } from "./lib/composerContextReferences";
 import {
   DEFAULT_MODEL,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
@@ -267,6 +269,7 @@ const PersistedDraftThreadState = Schema.Struct({
   envMode: DraftThreadEnvModeSchema,
   startFromOrigin: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   pullRequestReference: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  captain: Schema.optionalKey(Schema.Boolean),
   promotedTo: Schema.optionalKey(
     Schema.NullOr(
       Schema.Struct({
@@ -355,6 +358,8 @@ export interface DraftSessionState {
   envMode: DraftThreadEnvMode;
   startFromOrigin: boolean;
   pullRequestReference?: string | null;
+  /** The thread starts as a captain when this draft is sent. */
+  captain?: true;
   promotedTo?: ScopedThreadRef | null;
 }
 
@@ -456,6 +461,7 @@ interface ComposerDraftStoreState {
       pullRequestReference?: string | null;
       runtimeMode?: RuntimeMode;
       interactionMode?: ProviderInteractionMode;
+      captain?: boolean;
     },
   ) => void;
   clearProjectDraftThreadId: (projectRef: ScopedProjectRef) => void;
@@ -563,6 +569,7 @@ interface ComposerDraftStoreState {
     annotations: ReadonlyArray<PreviewAnnotationPayload>,
   ) => void;
   removePreviewAnnotation: (threadRef: ComposerThreadTarget, annotationId: string) => void;
+  addThreadContext: (target: ScopedThreadRef, record: ThreadContextRecord) => void;
   setThreadContexts: (
     threadRef: ComposerThreadTarget,
     records: ReadonlyArray<ThreadContextRecord>,
@@ -1593,6 +1600,7 @@ function createDraftThreadState(
       options?.envMode ?? (nextWorktreePath ? "worktree" : (existingThread?.envMode ?? "local")),
     startFromOrigin: nextStartFromOrigin,
     ...initialGroupFields(existingThread, projectChanged, options?.initialGroup),
+    ...(existingThread?.captain ? { captain: true as const } : {}),
     pullRequestReference:
       options?.pullRequestReference === undefined
         ? projectChanged
@@ -1633,6 +1641,7 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     left.envMode === right.envMode &&
     left.startFromOrigin === right.startFromOrigin &&
     left.pullRequestReference === right.pullRequestReference &&
+    left.captain === right.captain &&
     scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
   );
 }
@@ -1788,6 +1797,7 @@ function normalizePersistedDraftThreads(
           typeof candidateDraftThread.pullRequestReference === "string"
             ? candidateDraftThread.pullRequestReference
             : null,
+        ...(candidateDraftThread.captain === true ? { captain: true } : {}),
         promotedTo,
       };
     }
@@ -2563,6 +2573,7 @@ function toHydratedDraftThreadState(
       ? { initialGroup: persistedDraftThread.initialGroup }
       : {}),
     pullRequestReference: persistedDraftThread.pullRequestReference ?? null,
+    ...(persistedDraftThread.captain ? { captain: true } : {}),
     promotedTo: persistedDraftThread.promotedTo
       ? scopeThreadRef(
           persistedDraftThread.promotedTo.environmentId as EnvironmentId,
@@ -2786,8 +2797,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               interactionMode: options.interactionMode ?? existing.interactionMode,
               branch: nextBranch,
               worktreePath: nextWorktreePath,
-              envMode:
-                options.envMode ?? (nextWorktreePath ? "worktree" : (existing.envMode ?? "local")),
+              envMode: options.envMode ?? (options.worktreePath ? "worktree" : existing.envMode),
               startFromOrigin: nextStartFromOrigin,
               ...initialGroupFields(existing, projectChanged, options.initialGroup),
               pullRequestReference:
@@ -2796,6 +2806,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                     ? null
                     : (existing.pullRequestReference ?? null)
                   : options.pullRequestReference,
+              ...((options.captain ?? existing.captain) ? { captain: true as const } : {}),
               promotedTo: existing.promotedTo ?? null,
             };
             const isUnchanged =
@@ -2810,6 +2821,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               nextDraftThread.worktreePath === existing.worktreePath &&
               nextDraftThread.envMode === existing.envMode &&
               nextDraftThread.startFromOrigin === existing.startFromOrigin &&
+              nextDraftThread.captain === existing.captain &&
               nextDraftThread.pullRequestReference === existing.pullRequestReference &&
               scopedThreadRefsEqual(nextDraftThread.promotedTo, existing.promotedTo);
             if (isUnchanged) {
@@ -3610,6 +3622,31 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             if (shouldRemoveDraft(nextDraft)) delete nextDraftsByThreadKey[threadKey];
             else nextDraftsByThreadKey[threadKey] = nextDraft;
             return { draftsByThreadKey: nextDraftsByThreadKey };
+          });
+        },
+        // The destination composer may be unmounted. Keep the chip and its inline position together.
+        addThreadContext: (target, record) => {
+          if (target.environmentId !== record.environmentId) return;
+          const key = resolveComposerDraftKey(get(), target);
+          if (!key) return;
+          set((state) => {
+            const draft = state.draftsByThreadKey[key] ?? createEmptyThreadDraft();
+            const existing = draft.threadContexts.find(
+              (item) => item.contextId === record.contextId,
+            );
+            const prompt = ensureInlineContextReferences(draft.prompt, [
+              threadContextReference(existing ?? record),
+            ]);
+            if (existing && draft.prompt === prompt) return state;
+            const threadContexts = existing
+              ? draft.threadContexts
+              : [...draft.threadContexts, record];
+            return {
+              draftsByThreadKey: {
+                ...state.draftsByThreadKey,
+                [key]: { ...draft, prompt, threadContexts },
+              },
+            };
           });
         },
         setThreadContexts: (threadRef, records) => {

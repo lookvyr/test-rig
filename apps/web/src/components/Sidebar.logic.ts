@@ -525,8 +525,10 @@ export function resolveSidebarV2Status(thread: SidebarV2StatusInput): SidebarV2S
   return "ready";
 }
 
-type WorkingThreadInput = SidebarV2StatusInput &
-  Pick<SidebarThreadSummary, "interactionMode" | "hasActionableProposedPlan" | "latestRun">;
+type WorkingThreadInput = SidebarV2StatusInput & { readonly captain?: unknown } & Pick<
+    SidebarThreadSummary,
+    "interactionMode" | "hasActionableProposedPlan" | "latestRun"
+  >;
 
 export function needsThreadAttention(thread: WorkingThreadInput): boolean {
   return (
@@ -542,6 +544,8 @@ export function needsThreadAttention(thread: WorkingThreadInput): boolean {
 
 /** Busy threads can fold away only while they need no human attention. */
 export function isSidebarThreadWorking(thread: WorkingThreadInput): boolean {
+  // Worker reports repeatedly start a captain. Keep its row in place through each one.
+  if (thread.captain) return false;
   const status = resolveSidebarV2Status(thread);
   return (status === "working" || status === "waiting") && !needsThreadAttention(thread);
 }
@@ -691,6 +695,40 @@ export function resolveWorkingStartedAt(
   return thread.runtime?.activityStartedAt === undefined
     ? (started ?? firstValidTimestamp(thread.runtime?.updatedAt))
     : started;
+}
+
+/** A captain between turns is still working if a worker is carrying out its request. */
+export function resolveCaptainSidebarStatus(
+  status: SidebarV2Status,
+  captain: Pick<SidebarThreadSummary, "id" | "latestRun" | "latestUserMessageAt" | "runtime">,
+  workers: ReadonlyArray<SidebarThreadSummary>,
+  needsYou: ReadonlyArray<SidebarThreadSummary>,
+) {
+  const active = workers.filter(
+    (worker) =>
+      worker.lineage.parentThreadId === captain.id &&
+      worker.lineage.sideChat !== true &&
+      worker.archivedAt === null &&
+      threadRuntimeIsActive(worker.runtime) &&
+      !worker.blockedOnThreadWait &&
+      !needsYou.some((request) => request.id === worker.id),
+  );
+  const own = status === "working";
+  if (!own && !(active.length > 0 && (status === "waiting" || status === "ready")))
+    return { status, workingSince: null };
+  const since =
+    active
+      .map(resolveWorkingStartedAt)
+      .filter((start) => start !== null)
+      .sort()[0] ?? null;
+  const turnEnd = captain.latestRun?.completedAt;
+  const requested =
+    turnEnd != null && since !== null && since <= turnEnd ? captain.latestUserMessageAt : null;
+  const starts = [own ? resolveWorkingStartedAt(captain) : requested, since];
+  return {
+    status: "working" as const,
+    workingSince: starts.filter((start) => start != null).sort()[0] ?? null,
+  };
 }
 
 export function formatWorkingDurationLabel(elapsedMs: number): string {

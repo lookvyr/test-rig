@@ -1,3 +1,5 @@
+import { cleanupSchedulesTest } from "./testkit/ScheduledTaskCleanup.ts";
+import { layerTest as worktreeRestoreTest } from "../workspace/restoreMissingWorktree.ts";
 import { runFinalizationDependenciesTestLayer } from "./RunFinalizationService.testkit.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -143,7 +145,10 @@ const makeRuntimeLayer = (dbPath: string) => {
     ),
   );
   return Layer.mergeAll(
-    OrchestrationV2LayerLive.pipe(Layer.provide(ProjectServiceLayerLive)),
+    OrchestrationV2LayerLive.pipe(
+      Layer.provide(Layer.merge(worktreeRestoreTest, cleanupSchedulesTest)),
+      Layer.provide(ProjectServiceLayerLive),
+    ),
     ProjectServiceLayerLive,
   ).pipe(
     Layer.provide(

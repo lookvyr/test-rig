@@ -42,6 +42,7 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
 } from "@t3tools/contracts";
 import type { EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
+import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import { createModelSelection, normalizeModelSlug } from "@t3tools/shared/model";
 import {
@@ -540,7 +541,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
 // --------------------------------------------------------------------------
 
 export interface ChatComposerHandle {
-  focusAtEnd: () => void;
+  focusAtEnd: (options?: { expandMobile?: boolean }) => void;
   focusAt: (cursor: number) => void;
   insertTextAtEnd: (text: string, options?: { ensureLeadingBoundary?: boolean }) => boolean;
   openModelPicker: () => void;
@@ -615,6 +616,8 @@ export interface ChatComposerProps {
   isSendBusy: boolean;
   sendDisabledReason: string | null;
   isPreparingWorktree: boolean;
+  /** Makes this thread or draft a captain; absent where `/captain` is unavailable. */
+  onBecomeCaptain?: (() => unknown) | undefined;
   environmentUnavailable: {
     readonly label: string;
     readonly connection: EnvironmentConnectionPresentation;
@@ -775,6 +778,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerElementContextsRef,
     onSend,
     sideChatAvailable,
+    onBecomeCaptain,
     onForkLatest,
     onFreshSession,
     onCancelFreshSession,
@@ -1318,6 +1322,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }
     if (composerTrigger.kind === "slash-command") {
       const builtInSlashCommandItems = [
+        ...(onBecomeCaptain
+          ? ([
+              {
+                id: "slash:captain",
+                type: "slash-command",
+                command: "captain",
+                label: "/captain",
+                description: "Make this thread a captain to coordinate other threads",
+              },
+            ] as const)
+          : []),
         ...(onForkLatest
           ? ([
               {
@@ -1385,7 +1400,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         selectedProviderStatus?.slashCommands ?? [],
         slashMenuSkills,
       )
-        .filter((command) => parseThreadSlashCommand("/" + command.name) === null)
+        .filter(
+          (command) => parseThreadSlashCommand("/" + command.name, !!onBecomeCaptain) === null,
+        )
         .map((command) => ({
           id: `provider-slash-command:${selectedProvider}:${command.name}`,
           type: "provider-slash-command" as const,
@@ -1406,7 +1423,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           (skill.scope ? `${skill.scope} skill` : "Run provider skill"),
       }));
       const query = composerTrigger.query.trim().toLowerCase();
-      const exactThreadCommand = parseThreadSlashCommand("/" + query);
+      const exactThreadCommand = parseThreadSlashCommand("/" + query, !!onBecomeCaptain);
       if (exactThreadCommand)
         return builtInSlashCommandItems.filter((item) => item.command === exactThreadCommand);
       const slashCommandItems = [
@@ -1438,6 +1455,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   }, [
     composerTrigger,
     sideChatAvailable,
+    onBecomeCaptain,
     onForkLatest,
     onFreshSession,
     planModeUiEnabled,
@@ -1965,15 +1983,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   }, [readComposerSnapshot]);
 
   const runThreadCommand = useCallback(
-    (command: "fork" | "clear", text: string, start: number, end: number) => {
-      const execute = command === "fork" ? onForkLatest : onFreshSession;
+    (command: "fork" | "clear" | "captain", text: string, start: number, end: number) => {
+      const execute =
+        command === "fork"
+          ? onForkLatest
+          : command === "captain"
+            ? onBecomeCaptain
+            : onFreshSession;
       if (!execute) {
         toastManager.add({
           type: "info",
           title:
             command === "fork"
               ? "Fork needs a completed reply in an idle chat"
-              : "A fresh session needs an idle chat on a supported server",
+              : command === "captain"
+                ? "Enable Captains in Labs and choose an idle thread"
+                : "A fresh session needs an idle chat on a supported server",
         });
         return;
       }
@@ -1982,7 +2007,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         execute();
       }
     },
-    [applyPromptReplacement, onForkLatest, onFreshSession],
+    [applyPromptReplacement, onForkLatest, onFreshSession, onBecomeCaptain],
   );
 
   const onSelectComposerItem = useCallback(
@@ -2035,7 +2060,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         return;
       }
       if (item.type === "slash-command") {
-        if (item.command === "fork" || item.command === "clear") {
+        if (item.command === "fork" || item.command === "clear" || item.command === "captain") {
           if (trigger.kind === "slash-command") {
             runThreadCommand(item.command, snapshot.value, trigger.rangeStart, trigger.rangeEnd);
           }
@@ -2189,7 +2214,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (event?: { preventDefault: () => void }) => {
       // A pasted command, the Send button, or a dismissed menu uses this path.
       const localCommand = !activePendingProgress
-        ? parseThreadSlashCommand(promptRef.current)
+        ? parseThreadSlashCommand(promptRef.current, !!onBecomeCaptain)
         : null;
       if (localCommand) {
         event?.preventDefault();
@@ -2222,6 +2247,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     [
       activeThreadId,
       activePendingProgress,
+      onBecomeCaptain,
       promptRef,
       blurMobileComposerAfterSend,
       draftKey,
@@ -3017,7 +3043,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   useImperativeHandle(
     composerRef,
     () => ({
-      focusAtEnd: () => {
+      focusAtEnd: (options) => {
+        if (options?.expandMobile && showCollapsedMobilePromptRow) {
+          expandMobileComposer();
+          return;
+        }
         composerEditorRef.current?.focusAtEnd();
       },
       focusAt: (cursor: number) => {
@@ -3142,6 +3172,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     [
       activeThread,
       activePendingProgress,
+      expandMobileComposer,
+      showCollapsedMobilePromptRow,
       pendingApprovals,
       heldRequestIds,
       composerDraftTarget,
@@ -3387,7 +3419,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       ? "••••••••"
                       : activePendingProgress.customAnswer) ||
                     "Type your own answer, or leave this blank to use the selected option"
-                  : prompt.trim() ||
+                  : replaceComposerContextReferences(
+                      prompt.trim(),
+                      (reference) => reference.label,
+                    ) ||
                     (noProviderAvailable
                       ? "Select an available provider"
                       : DEFAULT_COMPOSER_PLACEHOLDER)}
